@@ -36,6 +36,12 @@ describe('mergePreferences', () => {
         enabled: true,
         keepOpenGroupIds: [],
       },
+      grouping: {
+        mode: 'assisted',
+        autoThreshold: 75,
+        minMargin: 20,
+        suggestThreshold: 45,
+      },
     });
   });
 
@@ -56,6 +62,12 @@ describe('mergePreferences', () => {
         enabled: 'true',
         keepOpenGroupIds: ['g-1', 42, 'g-2'],
       },
+      grouping: {
+        mode: 'auto',
+        autoThreshold: 200,
+        minMargin: 1,
+        suggestThreshold: 90,
+      },
     });
 
     expect(merged).toEqual({
@@ -74,6 +86,27 @@ describe('mergePreferences', () => {
         enabled: false,
         keepOpenGroupIds: ['g-1', 'g-2'],
       },
+      grouping: {
+        mode: 'assisted',
+        autoThreshold: 75,
+        minMargin: 20,
+        suggestThreshold: 45,
+      },
+    });
+
+    const clamped = mergePreferences({
+      grouping: {
+        mode: 'manual',
+        autoThreshold: 55,
+        minMargin: 15,
+        suggestThreshold: 70,
+      },
+    });
+    expect(clamped.grouping).toEqual({
+      mode: 'manual',
+      autoThreshold: 55,
+      minMargin: 15,
+      suggestThreshold: 55,
     });
   });
 
@@ -333,6 +366,74 @@ describe('protocol parsing', () => {
     expect(parseServerMessage({ type: 'snapshot', state: importedState })).toEqual({
       type: 'snapshot',
       state: importedState,
+    });
+
+    // v1.1 Assisted Grouping commands & suggestions payload
+    const sugCommands = [
+      { type: 'acceptSuggestion', suggestionId: 'sug-1' },
+      { type: 'dismissSuggestion', suggestionId: 'sug-1' },
+      { type: 'dismissAllSuggestions', windowId: 1 },
+    ];
+    sugCommands.forEach((payload, i) => {
+      expect(
+        parseClientMessage({ type: 'command', commandId: `sg-${i}`, payload }),
+      ).toEqual({ type: 'command', commandId: `sg-${i}`, payload });
+    });
+
+    const withSugState = {
+      ...importedState,
+      suggestions: [
+        {
+          id: 'sug-1',
+          windowId: 1,
+          tabNodeId: 't-9',
+          tabId: 9,
+          tabTitle: 'Issue #51',
+          tabUrl: 'https://github.com/acme/nested-tabs/issues/51',
+          targetGroupNodeId: 'g-1',
+          targetGroupTitle: 'Development',
+          targetGroupColor: 'blue' as const,
+          score: 86,
+          runnerUpScore: 18,
+          margin: 68,
+          band: 'would-auto' as const,
+          reasons: ['Same repo acme/nested-tabs'],
+          signals: [{ id: 'workspace' as const, label: 'Structured Workspace', points: 35, max: 35 }],
+          dismissKey: 't-9|https://github.com/acme/nested-tabs/issues/51|grp:g-1',
+        },
+      ],
+    };
+    expect(parseServerMessage({ type: 'snapshot', state: withSugState })).toEqual({
+      type: 'snapshot',
+      state: withSugState,
+    });
+
+    // Cross-field check: snapshot with suggestThreshold > autoThreshold must be rejected
+    const invalidGroupingState = {
+      ...withSugState,
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        grouping: {
+          mode: 'assisted' as const,
+          autoThreshold: 55,
+          minMargin: 20,
+          suggestThreshold: 70,
+        },
+      },
+    };
+    expect(parseServerMessage({ type: 'snapshot', state: invalidGroupingState })).toBeNull();
+
+    // Partial client updatePreferences patch with autoThreshold alone remains valid
+    expect(
+      parseClientMessage({
+        type: 'command',
+        commandId: 'gp-1',
+        payload: { type: 'updatePreferences', patch: { grouping: { autoThreshold: 55 } } },
+      }),
+    ).toEqual({
+      type: 'command',
+      commandId: 'gp-1',
+      payload: { type: 'updatePreferences', patch: { grouping: { autoThreshold: 55 } } },
     });
   });
 });

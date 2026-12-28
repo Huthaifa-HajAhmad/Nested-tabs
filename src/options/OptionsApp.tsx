@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { DEFERRED_OAUTH_HOSTS } from '../core/grouping-intelligence';
 import {
   analyzeRuleDiagnostics,
   compileGroupingRules,
@@ -75,9 +76,6 @@ const STUDIO_TABS: Array<{ id: StudioTabId; label: string; phase?: string; descr
   {
     id: 'control',
     label: 'Decision Control',
-    phase: 'v1.1',
-    description:
-      'Zero-AI 0–100 score & margin gating (Auto >= 75 / +20 margin, Assisted >= 45, No Action < 45) with manual-override locks.',
   },
   {
     id: 'simulator',
@@ -113,6 +111,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
   const [activeTab, setActiveTab] = useState<StudioTabId>('appearance');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
+  const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
   const [rulePattern, setRulePattern] = useState('');
   const [ruleTarget, setRuleTarget] = useState('');
   const [ruleColor, setRuleColor] = useState<TabGroupColor>('blue');
@@ -130,9 +129,10 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const tabRefs = useRef(new Map<StudioTabId, HTMLButtonElement>());
 
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
-  const { appearance, behavior, focus } = preferences;
+  const { appearance, behavior, focus, grouping } = preferences;
   const densityMeta = DENSITY_CONFIG[appearance.density];
   const groupingRules = state?.groupingRules ?? [];
+  const pendingSuggestions = state?.suggestions ?? [];
   const autoRecoverySnapshots = useMemo(
     () => (state?.recoverySnapshots ?? []).filter((s) => s.reason === 'ambiguous_restart'),
     [state?.recoverySnapshots],
@@ -361,7 +361,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v1.0 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v1.1 · {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -1068,6 +1068,254 @@ export function OptionsApp({ store }: OptionsAppProps) {
                   <code className={styles.codeChip}>chrome://*</code>
                   <code className={styles.codeChip}>chrome-extension://*</code>
                 </div>
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'control' && (
+            <section
+              id="studio-panel-control"
+              tabIndex={-1}
+              className={styles.card}
+              role="tabpanel"
+              aria-labelledby="studio-tab-control"
+            >
+              <div>
+                <h1 className={styles.title}>Decision Control</h1>
+                <p className={styles.subtitle}>
+                  Transparent deterministic zero-AI scoring (0–100) and runner-up margin gating.
+                  Assisted mode shows explainable cards and never moves tabs without approval.
+                </p>
+              </div>
+
+              <div className={styles.modeGrid} role="group" aria-label="Grouping automation mode">
+                <button
+                  type="button"
+                  className={`${styles.modeCard} ${grouping.mode === 'manual' ? styles.modeCardActive : ''}`}
+                  aria-pressed={grouping.mode === 'manual'}
+                  onClick={() => updatePrefs({ grouping: { mode: 'manual' } })}
+                >
+                  <strong>Manual Only</strong>
+                  <span>Pure tree &amp; Focus Mode. Rules run on explicit command.</span>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.modeCard} ${grouping.mode === 'assisted' ? styles.modeCardActive : ''}`}
+                  aria-pressed={grouping.mode === 'assisted'}
+                  onClick={() => updatePrefs({ grouping: { mode: 'assisted' } })}
+                >
+                  <strong>Assisted (Recommended)</strong>
+                  <span>Shows explainable suggestion cards; never moves tabs silently.</span>
+                </button>
+                <button type="button" className={styles.modeCard} disabled aria-pressed={false}>
+                  <strong>
+                    Smart Auto (New Only){' '}
+                    <span className={styles.phaseTag}>v1.2</span>
+                  </strong>
+                  <span>Opt-in auto-grouping for new ungrouped tabs arrives in v1.2.</span>
+                </button>
+              </div>
+
+              <div className={styles.subSection}>
+                <div className={styles.sliderRow}>
+                  <div className={styles.sliderHead}>
+                    <label htmlFor="nt-gate-auto">Auto-assign score gate</label>
+                    <span>{grouping.autoThreshold}</span>
+                  </div>
+                  <input
+                    id="nt-gate-auto"
+                    type="range"
+                    min={55}
+                    max={95}
+                    step={1}
+                    value={grouping.autoThreshold}
+                    onChange={(e) =>
+                      updatePrefs({ grouping: { autoThreshold: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+                <div className={styles.sliderRow}>
+                  <div className={styles.sliderHead}>
+                    <label htmlFor="nt-gate-margin">Minimum margin vs runner-up</label>
+                    <span>{grouping.minMargin}</span>
+                  </div>
+                  <input
+                    id="nt-gate-margin"
+                    type="range"
+                    min={5}
+                    max={40}
+                    step={1}
+                    value={grouping.minMargin}
+                    onChange={(e) =>
+                      updatePrefs({ grouping: { minMargin: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+                <div className={styles.sliderRow}>
+                  <div className={styles.sliderHead}>
+                    <label htmlFor="nt-gate-suggest">Assisted suggestion gate</label>
+                    <span>
+                      {grouping.suggestThreshold}
+                      {grouping.autoThreshold < 70 ? ` (capped by Auto ${grouping.autoThreshold})` : ''}
+                    </span>
+                  </div>
+                  <input
+                    id="nt-gate-suggest"
+                    type="range"
+                    min={20}
+                    max={Math.min(70, grouping.autoThreshold)}
+                    step={1}
+                    value={grouping.suggestThreshold}
+                    onChange={(e) =>
+                      updatePrefs({ grouping: { suggestThreshold: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className={styles.smallBtn}
+                    onClick={() =>
+                      updatePrefs({
+                        grouping: {
+                          autoThreshold: DEFAULT_PREFERENCES.grouping.autoThreshold,
+                          minMargin: DEFAULT_PREFERENCES.grouping.minMargin,
+                          suggestThreshold: DEFAULT_PREFERENCES.grouping.suggestThreshold,
+                        },
+                      })
+                    }
+                  >
+                    Reset thresholds
+                  </button>
+                </div>
+              </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>Signal Weight Reference</h2>
+                <table className={styles.rulesTable} aria-label="Zero-AI scoring signals">
+                  <thead>
+                    <tr>
+                      <th scope="col">Signal</th>
+                      <th scope="col">Weight</th>
+                      <th scope="col">Purpose</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Explicit Rule</td>
+                      <td>95</td>
+                      <td>Priority-compiled host/path rule match (highest precedence)</td>
+                    </tr>
+                    <tr>
+                      <td>Structured Workspace</td>
+                      <td>+35</td>
+                      <td>Repo owner/repo, localhost:port, or ticket prefix (Jira/Linear)</td>
+                    </tr>
+                    <tr>
+                      <td>Opener Lineage</td>
+                      <td>+25</td>
+                      <td>Tab opened from an existing tab in the candidate group</td>
+                    </tr>
+                    <tr>
+                      <td>eTLD+1 Domain</td>
+                      <td>+15</td>
+                      <td>Registrable domain match (multi-purpose domains require stronger context)</td>
+                    </tr>
+                    <tr>
+                      <td>Path / Title Lexical</td>
+                      <td>+15</td>
+                      <td>Shared non-stopword tokens across title and path</td>
+                    </tr>
+                    <tr>
+                      <td>Conflicting Workspace</td>
+                      <td>-25</td>
+                      <td>Penalizes matching domain when repo, port, or ticket conflicts</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className={styles.exclusionsBox}>
+                <span className={styles.subTitle}>OAuth / SSO Redirect Deferral</span>
+                <div className={styles.exclusionsList}>
+                  {DEFERRED_OAUTH_HOSTS.map((h) => (
+                    <code key={h} className={styles.codeChip}>
+                      {h}/*
+                    </code>
+                  ))}
+                  <code className={styles.codeChip}>sso.*/*</code>
+                  <code className={styles.codeChip}>*/oauth/authorize</code>
+                  <code className={styles.codeChip}>*/oauth2/v*/authorize</code>
+                  <code className={styles.codeChip}>*/saml*</code>
+                </div>
+              </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>
+                  Pending Suggestions ({pendingSuggestions.length})
+                </h2>
+                {pendingSuggestions.length === 0 ? (
+                  <p className={styles.subtitle}>No pending grouping suggestions right now.</p>
+                ) : (
+                  <div className={styles.keepOpenList}>
+                    {pendingSuggestions.map((sug) => {
+                      const dest = sug.targetFolderTitle
+                        ? `${sug.targetGroupTitle} › ${sug.targetFolderTitle}`
+                        : sug.targetGroupTitle;
+                      return (
+                        <div key={sug.id} className={styles.keepOpenRow}>
+                          <div className={styles.keepOpenMeta}>
+                            <strong>{sug.tabTitle || sug.tabUrl}</strong>
+                            <span className={styles.badgeOk}>
+                              {sug.score} · +{sug.margin}
+                            </span>
+                            <span className={styles.subtitle}>
+                              → {dest} ({sug.reasons.join(', ')})
+                            </span>
+                          </div>
+                          <div className={styles.rowBtnGroup}>
+                            <button
+                              type="button"
+                              className={styles.smallBtn}
+                              disabled={busySuggestionId !== null}
+                              aria-label={`Accept ${sug.tabTitle || sug.tabUrl}`}
+                              onClick={() => {
+                                if (busySuggestionId !== null) return;
+                                setBusySuggestionId(sug.id);
+                                void store
+                                  .sendCommand({
+                                    type: 'acceptSuggestion',
+                                    suggestionId: sug.id,
+                                  })
+                                  .finally(() => setBusySuggestionId(null));
+                              }}
+                            >
+                              Accept
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.smallBtn}
+                              disabled={busySuggestionId !== null}
+                              aria-label={`Dismiss ${sug.tabTitle || sug.tabUrl}`}
+                              onClick={() => {
+                                if (busySuggestionId !== null) return;
+                                setBusySuggestionId(sug.id);
+                                void store
+                                  .sendCommand({
+                                    type: 'dismissSuggestion',
+                                    suggestionId: sug.id,
+                                  })
+                                  .finally(() => setBusySuggestionId(null));
+                              }}
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
           )}

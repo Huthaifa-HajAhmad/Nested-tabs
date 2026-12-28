@@ -14,6 +14,7 @@ export type RowActionMode = 'hover' | 'always';
 export type ActiveRowStyle = 'pill' | 'accent-bar';
 export type ThemePreference = 'auto' | 'dark' | 'light';
 export type CloseParentPolicy = 'promote' | 'close-subtree';
+export type GroupingMode = 'manual' | 'assisted';
 
 export interface AppearanceSettings {
   density: DensityPreset;
@@ -33,16 +34,25 @@ export interface FocusSettings {
   keepOpenGroupIds: string[];
 }
 
+export interface GroupingSettings {
+  mode: GroupingMode;
+  autoThreshold: number;
+  minMargin: number;
+  suggestThreshold: number;
+}
+
 export interface Preferences {
   appearance: AppearanceSettings;
   behavior: BehaviorSettings;
   focus: FocusSettings;
+  grouping: GroupingSettings;
 }
 
 export interface PartialPreferences {
   appearance?: Partial<AppearanceSettings>;
   behavior?: Partial<BehaviorSettings>;
   focus?: Partial<FocusSettings>;
+  grouping?: Partial<GroupingSettings>;
 }
 
 export interface ChromeTabSnapshot {
@@ -60,6 +70,8 @@ export interface ChromeTabSnapshot {
   discarded: boolean;
   splitViewId?: number;
   openerTabId?: number;
+  status?: 'loading' | 'complete';
+  pendingUrl?: string;
 }
 
 export interface ChromeGroupSnapshot {
@@ -166,6 +178,44 @@ export interface GroupingRule {
   enabled: boolean;
 }
 
+export type DecisionSignalId =
+  | 'rule'
+  | 'workspace'
+  | 'opener'
+  | 'domain'
+  | 'lexical'
+  | 'conflict';
+
+export interface DecisionSignalContribution {
+  id: DecisionSignalId;
+  label: string;
+  points: number;
+  max: number;
+}
+
+export type GroupingDecisionBand = 'rule-match' | 'would-auto' | 'suggest';
+
+export interface AssistedSuggestion {
+  id: string;
+  windowId: number;
+  tabNodeId: string;
+  tabId: number;
+  tabTitle: string;
+  tabUrl: string;
+  targetGroupNodeId?: string;
+  targetGroupTitle: string;
+  targetGroupColor: TabGroupColor;
+  targetFolderNodeId?: string;
+  targetFolderTitle?: string;
+  score: number;
+  runnerUpScore: number;
+  margin: number;
+  band: GroupingDecisionBand;
+  reasons: string[];
+  signals: DecisionSignalContribution[];
+  dismissKey: string;
+}
+
 export interface WorkspaceState {
   revision: number;
   windows: WindowTreeSnapshot[];
@@ -174,6 +224,7 @@ export interface WorkspaceState {
   recoverySnapshots?: RecoverySnapshotMeta[];
   undoSummary?: UndoSummary;
   groupingRules?: GroupingRule[];
+  suggestions?: AssistedSuggestion[];
 }
 
 export interface FlatTreeRow {

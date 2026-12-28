@@ -51,6 +51,7 @@ export interface ChromeRuntimeLike {
   };
   webNavigation?: {
     onCreatedNavigationTarget: SimpleEvent<(details: { sourceTabId: number; tabId: number }) => void>;
+    onCommitted?: SimpleEvent<(details: { tabId: number; frameId: number; url: string }) => void>;
   };
 }
 
@@ -195,6 +196,16 @@ export function registerServiceWorkerRuntime(
         type: 'navigation.createdTarget',
         sourceTabId: details.sourceTabId,
         tabId: details.tabId,
+      });
+    }
+  });
+  runtime.webNavigation?.onCommitted?.addListener((details) => {
+    if (details.frameId !== 0) return;
+    if (typeof details.tabId === 'number' && typeof details.url === 'string') {
+      pushEvent({
+        type: 'navigation.committed',
+        tabId: details.tabId,
+        url: details.url,
       });
     }
   });

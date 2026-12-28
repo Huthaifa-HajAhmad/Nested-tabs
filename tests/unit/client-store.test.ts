@@ -376,4 +376,57 @@ describe('createWorkspaceClientStore', () => {
     });
     store.dispose();
   });
+
+  it('preserves and replaces suggestions on patch messages', () => {
+    const sug = {
+      id: 'sug-1',
+      windowId: 1,
+      tabNodeId: 't-1',
+      tabId: 1,
+      tabTitle: 'Issue',
+      tabUrl: 'https://github.com/acme/nested-tabs/issues/51',
+      targetGroupNodeId: 'g-1',
+      targetGroupTitle: 'Dev',
+      targetGroupColor: 'blue' as const,
+      score: 86,
+      runnerUpScore: 18,
+      margin: 68,
+      band: 'would-auto' as const,
+      reasons: ['Same repo acme/nested-tabs'],
+      signals: [{ id: 'workspace' as const, label: 'Structured Workspace', points: 35, max: 35 }],
+      dismissKey: 't-1|https://github.com/acme/nested-tabs/issues/51|grp:g-1',
+    };
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge);
+    store.start();
+    fake.ports[0]?.emitMessage({
+      type: 'snapshot',
+      state: { ...makeState(1, 'v1'), suggestions: [sug] },
+    });
+    expect(store.getSnapshot().state?.suggestions).toEqual([sug]);
+
+    // Patch omitting suggestions preserves existing list
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 1,
+      revision: 2,
+      windows: makeState(2, 'v2').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 2,
+    });
+    expect(store.getSnapshot().state?.suggestions).toEqual([sug]);
+
+    // Patch with empty suggestions clears list
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 2,
+      revision: 3,
+      windows: makeState(3, 'v3').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 3,
+      suggestions: [],
+    });
+    expect(store.getSnapshot().state?.suggestions).toEqual([]);
+    store.dispose();
+  });
 });

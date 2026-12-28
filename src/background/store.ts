@@ -1,8 +1,13 @@
+import { hasSplitViewTab } from '../core/dnd';
 import {
   findFocusedRootContainer,
   groupHasSplitViewTab,
   planFocusModeGroupUpdates,
 } from '../core/focus';
+import {
+  evaluateWindowSuggestions,
+  type TabRuntimeHint,
+} from '../core/grouping-intelligence';
 import {
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
@@ -10,6 +15,7 @@ import {
   PORT_NAME,
   SESSION_BINDINGS_KEY,
   SESSION_COLLAPSED_KEY,
+  SESSION_DISMISSED_SUGGESTIONS_KEY,
   SESSION_FOCUS_ROOTS_KEY,
   SESSION_SUMMARY_KEY,
   type CommandError,
@@ -65,8 +71,10 @@ import {
   type UndoWorkspaceCheckpoint,
 } from '../core/undo';
 import type {
+  AssistedSuggestion,
   ChromeGroupSnapshot,
   ChromeTabSnapshot,
+  FolderNode,
   GroupingRule,
   GroupNode,
   LiveBindingMap,
@@ -81,7 +89,10 @@ import type {
 import type { ChromePlatformAdapter, ChromePortLike } from './chrome-adapter';
 import { canMutateChromeGroup, runChromeTabOpWithRetry } from './chrome-retry';
 import type { WorkspacePersistence } from './persistence';
-import { validateDomainWithTldts } from './tldts-parser';
+import {
+  extractRegistrableDomainWithTldts,
+  validateDomainWithTldts,
+} from './tldts-parser';
 
 export type ChromeWorkspaceEvent =
   | { type: 'tabs.created' }
@@ -93,6 +104,7 @@ export type ChromeWorkspaceEvent =
   | { type: 'tabs.updated'; changeInfo: Record<string, unknown> }
   | { type: 'tabs.replaced'; addedTabId: number; removedTabId: number }
   | { type: 'navigation.createdTarget'; sourceTabId: number; tabId: number }
+  | { type: 'navigation.committed'; tabId?: number; url?: string }
   | { type: 'groups.changed' }
   | { type: 'windows.changed' }
   | { type: 'preferences.changed'; value: unknown }
@@ -117,6 +129,7 @@ export interface WorkspaceControllerOptions {
 const RELEVANT_TAB_UPDATE_KEYS = new Set([
   'title',
   'url',
+  'pendingUrl',
   'favIconUrl',
   'pinned',
   'groupId',
@@ -149,6 +162,10 @@ function preferencesSignature(prefs: Preferences): string {
     prefs.behavior.nestUnderOpener,
     prefs.focus.enabled,
     prefs.focus.keepOpenGroupIds,
+    prefs.grouping.mode,
+    prefs.grouping.autoThreshold,
+    prefs.grouping.minMargin,
+    prefs.grouping.suggestThreshold,
   ]);
 }
 
@@ -479,6 +496,9 @@ export function createWorkspaceController(
   const lastFocusedRootByWindow = new Map<number, string>();
   const pendingFocusWindowIds = new Set<number>();
   let pendingFocusAllWindows = false;
+  let dismissedSuggestions = new Set<string>();
+  const knownOpenerByTabId = new Map<number, number>();
+  const tabRuntimeById = new Map<number, TabRuntimeHint>();
 
   let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
   let firstPendingAt: number | null = null;
@@ -516,6 +536,7 @@ export function createWorkspaceController(
       ...(state.recoverySnapshots ? { recoverySnapshots: state.recoverySnapshots } : {}),
       ...(state.undoSummary ? { undoSummary: state.undoSummary } : {}),
       ...(state.groupingRules !== undefined ? { groupingRules: state.groupingRules } : {}),
+      ...(state.suggestions !== undefined ? { suggestions: state.suggestions } : {}),
     });
   }
 
@@ -544,6 +565,35 @@ export function createWorkspaceController(
       SESSION_FOCUS_ROOTS_KEY,
       Object.fromEntries(lastFocusedRootByWindow.entries()),
     );
+  }
+
+  async function persistDismissedSuggestions(): Promise<void> {
+    await safeSetSession(SESSION_DISMISSED_SUGGESTIONS_KEY, Array.from(dismissedSuggestions));
+  }
+
+  function computeWorkspaceSuggestions(
+    windows: WindowTreeSnapshot[],
+    preferences: Preferences,
+    rules: GroupingRule[],
+  ): AssistedSuggestion[] {
+    if (preferences.grouping.mode !== 'assisted') return [];
+    const compiledRules = compileGroupingRules(rules, validateDomainWithTldts);
+    const out: AssistedSuggestion[] = [];
+    for (const win of windows) {
+      out.push(
+        ...evaluateWindowSuggestions({
+          window: win,
+          settings: preferences.grouping,
+          compiledRules,
+          extractDomain: extractRegistrableDomainWithTldts,
+          domainExtractorTag: 'tldts',
+          openerByTabId: knownOpenerByTabId,
+          tabRuntimeById,
+          dismissedKeys: dismissedSuggestions,
+        }),
+      );
+    }
+    return out;
   }
 
   async function saveDurableNow(): Promise<void> {
@@ -586,6 +636,7 @@ export function createWorkspaceController(
       openerTabId: sourceTabId,
       expiresAt: now + OPENER_TTL_MS,
     });
+    knownOpenerByTabId.set(tabId, sourceTabId);
   }
 
   function consumeNavigationOpener(tabId: number): number | undefined {
@@ -594,6 +645,54 @@ export function createWorkspaceController(
     pendingNavigationOpeners.delete(tabId);
     if (entry.expiresAt <= adapter.now()) return undefined;
     return entry.openerTabId;
+  }
+
+  function rebindOpenerMapsOnReplace(addedTabId: number, removedTabId: number) {
+    const oldKnownOpener = knownOpenerByTabId.get(removedTabId);
+    if (oldKnownOpener !== undefined) {
+      knownOpenerByTabId.delete(removedTabId);
+      knownOpenerByTabId.set(addedTabId, oldKnownOpener);
+    }
+    for (const [childId, openerId] of Array.from(knownOpenerByTabId.entries())) {
+      if (openerId === removedTabId) {
+        knownOpenerByTabId.set(childId, addedTabId);
+      }
+    }
+    const oldPending = pendingNavigationOpeners.get(removedTabId);
+    if (oldPending !== undefined) {
+      pendingNavigationOpeners.delete(removedTabId);
+      pendingNavigationOpeners.set(addedTabId, oldPending);
+    }
+    for (const [childId, entry] of Array.from(pendingNavigationOpeners.entries())) {
+      if (entry.openerTabId === removedTabId) {
+        pendingNavigationOpeners.set(childId, {
+          openerTabId: addedTabId,
+          expiresAt: entry.expiresAt,
+        });
+      }
+    }
+  }
+
+  function findFolderByIdInTree(nodes: TreeNode[], nodeId: string): FolderNode | undefined {
+    const stack: TreeNode[] = [];
+    for (let i = nodes.length - 1; i >= 0; i--) stack.push(nodes[i]!);
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.kind === 'folder' && node.nodeId === nodeId) return node;
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+    return undefined;
+  }
+
+  function findFolderByTitleInTree(nodes: TreeNode[], lowerTitle: string): FolderNode | undefined {
+    const stack: TreeNode[] = [];
+    for (let i = nodes.length - 1; i >= 0; i--) stack.push(nodes[i]!);
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.kind === 'folder' && node.title.trim().toLowerCase() === lowerTitle) return node;
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+    return undefined;
   }
 
   function collectDfsTabIds(nodes: TreeNode[]): number[] {
@@ -1073,6 +1172,34 @@ export function createWorkspaceController(
       }
     }
 
+    // Track live opener links & pendingUrl/status runtime hints for v1.1 Assisted Grouping
+    const liveNumericTabIds = new Set<number>();
+    tabRuntimeById.clear();
+    for (const t of liveTabsForCleanup) {
+      liveNumericTabIds.add(t.id);
+      if (t.openerTabId !== undefined) knownOpenerByTabId.set(t.id, t.openerTabId);
+      if (t.status || t.pendingUrl) {
+        tabRuntimeById.set(t.id, {
+          ...(t.status ? { status: t.status } : {}),
+          ...(t.pendingUrl ? { pendingUrl: t.pendingUrl } : {}),
+        });
+      }
+    }
+    for (const [tabId, openerId] of Array.from(knownOpenerByTabId.entries())) {
+      if (!liveNumericTabIds.has(tabId) || !liveNumericTabIds.has(openerId)) {
+        knownOpenerByTabId.delete(tabId);
+      }
+    }
+
+    let dismissedPruned = false;
+    for (const key of Array.from(dismissedSuggestions)) {
+      const tabNodeId = key.split('|')[0] ?? '';
+      if (!liveNodeIds.has(tabNodeId)) {
+        dismissedSuggestions.delete(key);
+        dismissedPruned = true;
+      }
+    }
+
     const enforceAll = pendingFocusAllWindows;
     const enforceWinIds = new Set(pendingFocusWindowIds);
     pendingFocusAllWindows = false;
@@ -1118,11 +1245,17 @@ export function createWorkspaceController(
     const lastUpdatedAt = adapter.now();
 
     bindings = nextBindings;
+    const nextSuggestions = computeWorkspaceSuggestions(
+      nextWindows,
+      state.preferences,
+      state.groupingRules ?? [],
+    );
     state = {
       ...state,
       revision: nextRevision,
       windows: nextWindows,
       preferences: state.preferences,
+      suggestions: nextSuggestions,
       lastUpdatedAt,
     };
 
@@ -1132,6 +1265,9 @@ export function createWorkspaceController(
     }
     if (focusRootsChanged) {
       writes.push(persistFocusRoots());
+    }
+    if (dismissedPruned) {
+      writes.push(persistDismissedSuggestions());
     }
     await Promise.all(writes);
     scheduleDurableSave();
@@ -1285,10 +1421,16 @@ export function createWorkspaceController(
     }
 
     const baseRevision = state.revision;
+    const nextSuggestions = computeWorkspaceSuggestions(
+      state.windows,
+      state.preferences,
+      nextRules,
+    );
     state = {
       ...state,
       revision: baseRevision + 1,
       groupingRules: nextRules,
+      suggestions: nextSuggestions,
       lastUpdatedAt: adapter.now(),
     };
     await persistSessionSummary();
@@ -1352,6 +1494,10 @@ export function createWorkspaceController(
               ...state.preferences.focus,
               ...((rawInput as { focus?: Record<string, unknown> })?.focus ?? {}),
             },
+            grouping: {
+              ...state.preferences.grouping,
+              ...((rawInput as { grouping?: Record<string, unknown> })?.grouping ?? {}),
+            },
           },
           state.preferences,
         )
@@ -1380,11 +1526,17 @@ export function createWorkspaceController(
     const baseRevision = state.revision;
     const nextRevision = baseRevision + 1;
     const lastUpdatedAt = adapter.now();
+    const nextSuggestions = computeWorkspaceSuggestions(
+      state.windows,
+      nextPreferences,
+      state.groupingRules ?? [],
+    );
 
     state = {
       ...state,
       revision: nextRevision,
       preferences: nextPreferences,
+      suggestions: nextSuggestions,
       lastUpdatedAt,
     };
 
@@ -1451,10 +1603,16 @@ export function createWorkspaceController(
     const nextWindows = state.windows.map((w) =>
       w.windowId === result.window.windowId ? result.window : w,
     );
+    const nextSuggestions = computeWorkspaceSuggestions(
+      nextWindows,
+      state.preferences,
+      state.groupingRules ?? [],
+    );
     state = {
       ...state,
       revision: nextRevision,
       windows: nextWindows,
+      suggestions: nextSuggestions,
       lastUpdatedAt,
     };
 
@@ -2689,11 +2847,18 @@ export function createWorkspaceController(
             };
           }
           const baseRevision = state.revision;
+          const nextRulesEffective = validatedRules ?? (state.groupingRules ?? []);
+          const nextSuggestions = computeWorkspaceSuggestions(
+            state.windows,
+            state.preferences,
+            nextRulesEffective,
+          );
           state = {
             ...state,
             revision: baseRevision + 1,
             recoverySnapshots: nextMetas,
             ...(validatedRules !== null ? { groupingRules: validatedRules } : {}),
+            suggestions: nextSuggestions,
             lastUpdatedAt: now,
           };
           await persistSessionSummary();
@@ -3188,10 +3353,16 @@ export function createWorkspaceController(
                 if (w) await syncPhysicalTabProjection(w, undefined, undefined);
               }
               const baseRevision = state.revision;
+              const nextSuggestions = computeWorkspaceSuggestions(
+                nextWindows,
+                state.preferences,
+                state.groupingRules ?? [],
+              );
               state = {
                 ...state,
                 revision: baseRevision + 1,
                 windows: nextWindows,
+                suggestions: nextSuggestions,
                 lastUpdatedAt: adapter.now(),
               };
               const writes: Promise<void>[] = [persistSessionSummary(), saveDurableNow()];
@@ -3206,6 +3377,252 @@ export function createWorkspaceController(
               affectedCount: movedItems.length,
             };
           });
+        }
+        case 'acceptSuggestion': {
+          const sug = (state.suggestions ?? []).find((s) => s.id === command.suggestionId);
+          if (!sug) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'SUGGESTION_NOT_FOUND',
+                message: 'Suggestion is no longer available.',
+              },
+            };
+          }
+          return runUndoable('Accept grouping suggestion', async () => {
+            const win = state.windows.find((w) => w.windowId === sug.windowId);
+            if (!win) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'WINDOW_NOT_FOUND', message: 'Window not found.' },
+              };
+            }
+            const tabNode = win.ungrouped.find(
+              (n) => n.kind === 'tab' && n.nodeId === sug.tabNodeId,
+            );
+            if (!tabNode || tabNode.kind !== 'tab') {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'NODE_NOT_FOUND', message: 'Suggested tab is no longer ungrouped.' },
+              };
+            }
+            if (hasSplitViewTab(tabNode)) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: {
+                  code: 'SPLIT_VIEW_PROTECTED',
+                  message: 'Split-view tabs cannot be auto-moved.',
+                },
+              };
+            }
+
+            if (sug.targetGroupNodeId) {
+              const grp = win.groups.find((g) => g.nodeId === sug.targetGroupNodeId);
+              if (!grp) {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'NODE_NOT_FOUND', message: 'Target group no longer exists.' },
+                };
+              }
+              if (grp.shared) {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'SHARED_GROUP', message: 'Cannot move into a shared group.' },
+                };
+              }
+              const mutability = await resolveGroupMutability(grp.chromeGroupId, grp);
+              if (mutability !== 'mutable') {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'SHARED_GROUP', message: 'Target group is no longer mutable.' },
+                };
+              }
+
+              let workingWin = win;
+              let targetParentId = grp.nodeId;
+              const matchedById = sug.targetFolderNodeId
+                ? findFolderByIdInTree(grp.children, sug.targetFolderNodeId)
+                : undefined;
+              if (matchedById) {
+                targetParentId = matchedById.nodeId;
+              } else if (sug.targetFolderTitle) {
+                const lower = sug.targetFolderTitle.trim().toLowerCase();
+                const existingFolder = findFolderByTitleInTree(grp.children, lower);
+                if (existingFolder) {
+                  targetParentId = existingFolder.nodeId;
+                } else {
+                  const created = createFolderInWindow(workingWin, {
+                    parentId: grp.nodeId,
+                    title: sug.targetFolderTitle.trim(),
+                  });
+                  if (!created.ok || !created.createdNodeId) {
+                    return {
+                      ok: false,
+                      revision: state.revision,
+                      error: created.ok
+                        ? { code: 'INVALID_TARGET', message: 'Failed to create target folder.' }
+                        : created.error,
+                    };
+                  }
+                  workingWin = created.window;
+                  targetParentId = created.createdNodeId;
+                }
+              }
+              const moveRes = moveNodeInWindow(workingWin, {
+                nodeId: tabNode.nodeId,
+                targetParentId,
+                moveMode: 'subtree',
+              });
+              return commitWindowMutation(moveRes, true);
+            }
+
+            // Rule-backed suggestion creating a new native Chrome tab group
+            if (!adapter.groupTabs) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'UNSUPPORTED_OP', message: 'Tab grouping API unavailable.' },
+              };
+            }
+            const subtreeTabIds = collectDfsTabIds([tabNode]);
+            const groupRes = await runChromeTabOpWithRetry(() =>
+              adapter.groupTabs!(subtreeTabIds),
+            );
+            if (!groupRes.ok || groupRes.value === -1) {
+              if (groupRes.ok) {
+                await reconcileFromChromeLocked(undefined, false);
+              }
+              return {
+                ok: false,
+                revision: state.revision,
+                error: {
+                  code: 'GROUP_FAILED',
+                  message: groupRes.ok
+                    ? 'Chrome returned invalid group ID (-1).'
+                    : groupRes.message,
+                },
+              };
+            }
+            const newGroupId = groupRes.value;
+            const rollbackNewGroup = async () => {
+              if (adapter.ungroupTabs) {
+                await runChromeTabOpWithRetry(() => adapter.ungroupTabs!(subtreeTabIds));
+              }
+              await reconcileFromChromeLocked(undefined, false);
+            };
+            if (adapter.updateTabGroupMeta) {
+              const metaRes = await runChromeTabOpWithRetry(() =>
+                adapter.updateTabGroupMeta!(newGroupId, {
+                  title: sug.targetGroupTitle,
+                  color: sug.targetGroupColor,
+                }),
+              );
+              if (!metaRes.ok) {
+                await rollbackNewGroup();
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'GROUP_META_FAILED', message: metaRes.message },
+                };
+              }
+            }
+            await reconcileFromChromeLocked(undefined, false);
+            const updatedWin = state.windows.find((w) => w.windowId === sug.windowId);
+            const newGrp = updatedWin?.groups.find((g) => g.chromeGroupId === newGroupId);
+            if (!updatedWin || !newGrp) {
+              await rollbackNewGroup();
+              return {
+                ok: false,
+                revision: state.revision,
+                error: {
+                  code: 'GROUP_FAILED',
+                  message: 'Newly created tab group could not be reconciled.',
+                },
+              };
+            }
+            if (sug.targetFolderTitle) {
+              const created = createFolderInWindow(updatedWin, {
+                parentId: newGrp.nodeId,
+                title: sug.targetFolderTitle.trim(),
+              });
+              if (!created.ok || !created.createdNodeId) {
+                await rollbackNewGroup();
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: created.ok
+                    ? { code: 'INVALID_TARGET', message: 'Failed to create target folder.' }
+                    : created.error,
+                };
+              }
+              const moved = moveNodeInWindow(created.window, {
+                nodeId: tabNode.nodeId,
+                targetParentId: created.createdNodeId,
+                moveMode: 'subtree',
+              });
+              const commitRes = await commitWindowMutation(moved, true);
+              if (!commitRes.ok) {
+                await rollbackNewGroup();
+              }
+              return commitRes;
+            }
+            return { ok: true, revision: state.revision };
+          });
+        }
+        case 'dismissSuggestion': {
+          const sug = (state.suggestions ?? []).find((s) => s.id === command.suggestionId);
+          if (!sug) {
+            return { ok: true, revision: state.revision };
+          }
+          dismissedSuggestions.add(sug.dismissKey);
+          const baseRevision = state.revision;
+          const nextSuggestions = computeWorkspaceSuggestions(
+            state.windows,
+            state.preferences,
+            state.groupingRules ?? [],
+          );
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            suggestions: nextSuggestions,
+            lastUpdatedAt: adapter.now(),
+          };
+          await Promise.all([persistDismissedSuggestions(), persistSessionSummary()]);
+          broadcastPatch(baseRevision);
+          return { ok: true, revision: state.revision };
+        }
+        case 'dismissAllSuggestions': {
+          const targets = (state.suggestions ?? []).filter(
+            (s) => command.windowId === undefined || s.windowId === command.windowId,
+          );
+          if (targets.length === 0) {
+            return { ok: true, revision: state.revision, affectedCount: 0 };
+          }
+          for (const s of targets) {
+            dismissedSuggestions.add(s.dismissKey);
+          }
+          const baseRevision = state.revision;
+          const nextSuggestions = computeWorkspaceSuggestions(
+            state.windows,
+            state.preferences,
+            state.groupingRules ?? [],
+          );
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            suggestions: nextSuggestions,
+            lastUpdatedAt: adapter.now(),
+          };
+          await Promise.all([persistDismissedSuggestions(), persistSessionSummary()]);
+          broadcastPatch(baseRevision);
+          return { ok: true, revision: state.revision, affectedCount: targets.length };
         }
         case 'updatePreferences': {
           await applyPreferenceUpdateLocked(command.patch, true);
@@ -3237,6 +3654,7 @@ export function createWorkspaceController(
           rawBindings,
           rawCollapsed,
           rawFocusRoots,
+          rawDismissed,
           latestDurable,
           recoveryMetas,
           loadedUndo,
@@ -3246,6 +3664,7 @@ export function createWorkspaceController(
           adapter.getSessionStorage(SESSION_BINDINGS_KEY),
           adapter.getSessionStorage(SESSION_COLLAPSED_KEY),
           adapter.getSessionStorage(SESSION_FOCUS_ROOTS_KEY),
+          adapter.getSessionStorage(SESSION_DISMISSED_SUGGESTIONS_KEY),
           persistence ? persistence.loadLatest() : Promise.resolve(null),
           persistence
             ? persistence.listRecoveryMetas()
@@ -3256,6 +3675,7 @@ export function createWorkspaceController(
         const loadedFocusRoots = parseFocusRoots(rawFocusRoots);
         lastFocusedRootByWindow.clear();
         for (const [k, v] of loadedFocusRoots) lastFocusedRootByWindow.set(k, v);
+        dismissedSuggestions = parseCollapsedIds(rawDismissed);
 
         undoJournal = pruneUndoJournal(loadedUndo, adapter.now());
         state = {
@@ -3271,6 +3691,7 @@ export function createWorkspaceController(
         while (pendingReplacements.length > 0) {
           const rep = pendingReplacements.shift()!;
           loadedBindings = rebindReplacedTab(loadedBindings, rep.addedTabId, rep.removedTabId);
+          rebindOpenerMapsOnReplace(rep.addedTabId, rep.removedTabId);
         }
         bindings = loadedBindings;
         collapsedNodeIds = parseCollapsedIds(rawCollapsed);
@@ -3343,6 +3764,14 @@ export function createWorkspaceController(
                 focused.kind === 'group' ? `group:${focused.groupNodeId}` : focused.kind,
               );
             }
+            state = {
+              ...state,
+              suggestions: computeWorkspaceSuggestions(
+                state.windows,
+                state.preferences,
+                state.groupingRules ?? [],
+              ),
+            };
             await Promise.all([
               persistBindings(),
               persistCollapsed(),
@@ -3378,6 +3807,7 @@ export function createWorkspaceController(
             while (pendingReplacements.length > 0) {
               const rep = pendingReplacements.shift()!;
               updatedBindings = rebindReplacedTab(updatedBindings, rep.addedTabId, rep.removedTabId);
+              rebindOpenerMapsOnReplace(rep.addedTabId, rep.removedTabId);
             }
             bindings = updatedBindings;
             await persistBindings();
@@ -3538,7 +3968,12 @@ export function createWorkspaceController(
         recordNavigationOpener(event.tabId, event.sourceTabId);
         return;
       }
+      if (event.type === 'navigation.committed') {
+        scheduleReconcile();
+        return;
+      }
       if (event.type === 'tabs.replaced') {
+        rebindOpenerMapsOnReplace(event.addedTabId, event.removedTabId);
         if (hydrationState !== 'ready') {
           pendingReplacements.push({
             addedTabId: event.addedTabId,

@@ -490,6 +490,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
+  const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [activePaletteIdx, setActivePaletteIdx] = useState(0);
   const [dropState, setDropState] = useState<
@@ -542,6 +543,12 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   };
   const closeParentPolicy = preferences?.behavior.closeParentPolicy ?? 'promote';
   const focusSettings = preferences?.focus ?? { enabled: false, keepOpenGroupIds: [] };
+  const groupingSettings = preferences?.grouping ?? {
+    mode: 'assisted' as const,
+    autoThreshold: 75,
+    minMargin: 20,
+    suggestThreshold: 45,
+  };
   const densityCfg = DENSITY_CONFIG[appearance.density];
   const undoSummary = state?.undoSummary;
   const isPaletteOpen = searchQuery.trimStart().startsWith('>');
@@ -650,6 +657,11 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     return rows[0]?.nodeId ?? null;
   }, [focusedNodeId, rows]);
 
+  const windowSuggestions = useMemo(() => {
+    if (!activeWindow || groupingSettings.mode !== 'assisted') return [];
+    return (state?.suggestions ?? []).filter((s) => s.windowId === activeWindow.windowId);
+  }, [activeWindow, groupingSettings.mode, state?.suggestions]);
+
   const paletteItems = useMemo(() => {
     if (!isPaletteOpen || !activeWindow || !preferences) return [];
     const focusedRow = rows.find((r) => r.nodeId === effectiveFocusedId);
@@ -662,11 +674,13 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         undoSummary,
         ruleCount: state?.groupingRules?.length ?? 0,
         focusedParentId,
+        ...(windowSuggestions[0] ? { topSuggestion: windowSuggestions[0] } : {}),
+        windowSuggestionCount: windowSuggestions.length,
       },
       paletteQuery,
     );
     return filterPaletteCommands(built, paletteQuery);
-  }, [isPaletteOpen, activeWindow, preferences, undoSummary, state?.groupingRules?.length, rows, effectiveFocusedId, paletteQuery]);
+  }, [isPaletteOpen, activeWindow, preferences, undoSummary, state?.groupingRules?.length, rows, effectiveFocusedId, paletteQuery, windowSuggestions]);
 
   useEffect(() => {
     setActivePaletteIdx((prev) =>
@@ -1474,8 +1488,108 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         )}
       </div>
 
+      {groupingSettings.mode === 'assisted' &&
+        windowSuggestions.length > 0 &&
+        !isSearching &&
+        !isPaletteOpen && (() => {
+          const top = windowSuggestions[0]!;
+          const destLabel = top.targetFolderTitle
+            ? `${top.targetGroupTitle} › ${top.targetFolderTitle}`
+            : top.targetGroupTitle;
+          const isBusy = busySuggestionId !== null;
+          return (
+            <section
+              className={styles.suggestionTray}
+              role="region"
+              aria-label="Assisted grouping suggestions"
+            >
+              <div className={styles.suggestionHead}>
+                <span>Assisted Grouping</span>
+                <span className={styles.suggestionHeadRight}>
+                  <span className={styles.suggestionCount}>
+                    {windowSuggestions.length} pending
+                  </span>
+                  {windowSuggestions.length > 1 && activeWindow && (
+                    <button
+                      type="button"
+                      className={styles.suggestionLinkBtn}
+                      disabled={isBusy}
+                      onClick={() => {
+                        setBusySuggestionId('__all__');
+                        void store
+                          .sendCommand({
+                            type: 'dismissAllSuggestions',
+                            windowId: activeWindow.windowId,
+                          })
+                          .finally(() => setBusySuggestionId(null));
+                      }}
+                    >
+                      Dismiss all
+                    </button>
+                  )}
+                </span>
+              </div>
+              <div className={styles.suggestionCard}>
+                <div className={styles.suggestionTop}>
+                  <span className={styles.suggestionDest}>
+                    <span
+                      className={styles.groupDot}
+                      style={{ background: `var(--nt-grp-${top.targetGroupColor})` }}
+                      aria-hidden="true"
+                    />
+                    <strong>{destLabel}</strong>
+                  </span>
+                  <span className={styles.suggestionScore}>
+                    {top.score} · +{top.margin}
+                  </span>
+                </div>
+                <span className={styles.suggestionUrl} title={top.tabUrl}>
+                  {top.tabUrl}
+                </span>
+                {top.reasons.length > 0 && (
+                  <div className={styles.suggestionReasons}>
+                    {top.reasons.slice(0, 3).map((reason) => (
+                      <span key={reason} className={styles.suggestionChip}>
+                        {reason}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className={styles.suggestionBtns}>
+                  <button
+                    type="button"
+                    className={styles.suggestionAcceptBtn}
+                    disabled={isBusy}
+                    onClick={() => {
+                      setBusySuggestionId(top.id);
+                      void store
+                        .sendCommand({ type: 'acceptSuggestion', suggestionId: top.id })
+                        .finally(() => setBusySuggestionId(null));
+                    }}
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.suggestionDismissBtn}
+                    disabled={isBusy}
+                    onClick={() => {
+                      setBusySuggestionId(top.id);
+                      void store
+                        .sendCommand({ type: 'dismissSuggestion', suggestionId: top.id })
+                        .finally(() => setBusySuggestionId(null));
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </section>
+          );
+        })()}
+
       <footer className={styles.footer}>
-        <span>v1.0 · Zero content scripts</span>
+        <span>v1.1 · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

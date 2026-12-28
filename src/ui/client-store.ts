@@ -207,6 +207,11 @@ export function createWorkspaceClientStore(
               : snapshot.state.groupingRules !== undefined
                 ? { groupingRules: snapshot.state.groupingRules }
                 : {}),
+            ...(msg.suggestions !== undefined
+              ? { suggestions: msg.suggestions }
+              : snapshot.state.suggestions !== undefined
+                ? { suggestions: snapshot.state.suggestions }
+                : {}),
           },
           connectionState: 'connected',
         });

@@ -566,12 +566,12 @@ describe('OptionsApp', () => {
     const win2Pill = screen.getByRole('button', { name: /Window 2/i });
     fireEvent.click(win2Pill);
     expect(screen.getByText('Second Window Tab')).toBeInTheDocument();
-    expect(screen.getByText(/v1\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.1/)).toBeInTheDocument();
     unmount();
 
     const optMock = createMockStore(state);
     render(<OptionsApp store={optMock.store} />);
-    expect(screen.getByText(/v1\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.1/)).toBeInTheDocument();
   });
 
   it('ignores Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y when disabled and ignores Ctrl+Alt+Z (AltGr)', () => {
@@ -1069,5 +1069,190 @@ describe('OptionsApp', () => {
       await Promise.resolve();
     });
     expect(screen.getByRole('status')).toHaveTextContent(/failed to read selected json file/i);
+  });
+
+  it('renders Popup Assisted Grouping suggestion tray and hides when manual or searching', async () => {
+    const state = makeSampleState();
+    state.suggestions = [
+      {
+        id: 'sug-1',
+        windowId: 1,
+        tabNodeId: 't-301',
+        tabId: 301,
+        tabTitle: 'Issue #51 nested-tabs',
+        tabUrl: 'https://github.com/acme/nested-tabs/issues/51',
+        targetGroupNodeId: 'g-res',
+        targetGroupTitle: 'Research',
+        targetGroupColor: 'cyan',
+        targetFolderNodeId: 'f-lit',
+        targetFolderTitle: 'Lit Review',
+        score: 86,
+        runnerUpScore: 18,
+        margin: 68,
+        band: 'would-auto',
+        reasons: ['Same repo acme/nested-tabs'],
+        signals: [{ id: 'workspace', label: 'Structured Workspace', points: 35, max: 35 }],
+        dismissKey: 't-301|https://github.com/acme/nested-tabs/issues/51|grp:g-res',
+      },
+      {
+        id: 'sug-2',
+        windowId: 1,
+        tabNodeId: 't-302',
+        tabId: 302,
+        tabTitle: 'Other PR',
+        tabUrl: 'https://github.com/acme/nested-tabs/pull/88',
+        targetGroupNodeId: 'g-res',
+        targetGroupTitle: 'Research',
+        targetGroupColor: 'cyan',
+        score: 60,
+        runnerUpScore: 10,
+        margin: 50,
+        band: 'suggest',
+        reasons: ['Same repo acme/nested-tabs'],
+        signals: [{ id: 'workspace', label: 'Structured Workspace', points: 35, max: 35 }],
+        dismissKey: 't-302|https://github.com/acme/nested-tabs/pull/88|grp:g-res',
+      },
+    ];
+    const mock = createMockStore(state);
+    const { rerender } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const tray = screen.getByRole('region', { name: /assisted grouping suggestions/i });
+    expect(within(tray).getByText(/Research › Lit Review/i)).toBeInTheDocument();
+    expect(within(tray).getByText(/86 · \+68/)).toBeInTheDocument();
+    expect(within(tray).getByText(/Same repo acme\/nested-tabs/i)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(within(tray).getByRole('button', { name: /^Accept$/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'acceptSuggestion',
+      suggestionId: 'sug-1',
+    });
+
+    await act(async () => {
+      fireEvent.click(within(tray).getByRole('button', { name: /^Dismiss$/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'dismissSuggestion',
+      suggestionId: 'sug-1',
+    });
+
+    await act(async () => {
+      fireEvent.click(within(tray).getByRole('button', { name: /dismiss all/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'dismissAllSuggestions',
+      windowId: 1,
+    });
+
+    // Hides when searching
+    fireEvent.change(screen.getByLabelText(/search tabs or groups/i), { target: { value: 'valibot' } });
+    expect(screen.queryByRole('region', { name: /assisted grouping suggestions/i })).not.toBeInTheDocument();
+
+    // Hides when grouping mode is manual
+    fireEvent.change(screen.getByLabelText(/search tabs or groups/i), { target: { value: '' } });
+    const manualState = {
+      ...state,
+      preferences: {
+        ...state.preferences,
+        grouping: { ...state.preferences.grouping, mode: 'manual' as const },
+      },
+    };
+    const mockManual = createMockStore(manualState);
+    rerender(<PopupApp store={mockManual.store} currentWindowId={1} />);
+    expect(screen.queryByRole('region', { name: /assisted grouping suggestions/i })).not.toBeInTheDocument();
+  });
+
+  it('renders graduated Decision Studio Decision Control panel with mode switch, sliders, signal table, and pending suggestions', async () => {
+    const state = makeSampleState();
+    state.suggestions = [
+      {
+        id: 'sug-1',
+        windowId: 1,
+        tabNodeId: 't-301',
+        tabId: 301,
+        tabTitle: 'Issue #51 nested-tabs',
+        tabUrl: 'https://github.com/acme/nested-tabs/issues/51',
+        targetGroupNodeId: 'g-res',
+        targetGroupTitle: 'Research',
+        targetGroupColor: 'cyan',
+        score: 86,
+        runnerUpScore: 18,
+        margin: 68,
+        band: 'would-auto',
+        reasons: ['Same repo acme/nested-tabs'],
+        signals: [{ id: 'workspace', label: 'Structured Workspace', points: 35, max: 35 }],
+        dismissKey: 't-301|https://github.com/acme/nested-tabs/issues/51|grp:g-res',
+      },
+    ];
+    const mock = createMockStore(state);
+    render(<OptionsApp store={mock.store} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /decision control/i }));
+    const panel = document.getElementById('studio-panel-control')!;
+    expect(panel).toHaveAttribute('tabindex', '-1');
+    expect(screen.queryByText(/planned for v1\.1/i)).not.toBeInTheDocument();
+
+    // Smart Auto stays deferred to v1.2 (disabled)
+    expect(within(panel).getByRole('button', { name: /smart auto/i })).toBeDisabled();
+
+    // Switching to Manual Only sends updatePreferences
+    await act(async () => {
+      fireEvent.click(within(panel).getByRole('button', { name: /manual only/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'manual' } },
+    });
+
+    // Updating auto threshold below suggest threshold clamps suggestThreshold
+    fireEvent.change(within(panel).getByLabelText(/auto-assign score gate/i), { target: { value: '55' } });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { grouping: { autoThreshold: 55 } },
+    });
+
+    // Signal weight table headers use scope="col" and pending suggestions Accept/Dismiss work
+    const headers = within(panel).getAllByRole('columnheader');
+    expect(headers.length).toBeGreaterThanOrEqual(3);
+    expect(headers[0]).toHaveAttribute('scope', 'col');
+
+    // OAuth/SSO reference lists EXTRA_TRANSIT_HOSTS too
+    expect(within(panel).getByText('login.live.com/*')).toBeInTheDocument();
+    expect(within(panel).getByText('appleid.apple.com/*')).toBeInTheDocument();
+
+    // Accept / Dismiss buttons disable while command is in flight
+    let resolveAccept!: (v: { ok: boolean; revision: number }) => void;
+    mock.sendCommand.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAccept = resolve; }),
+    );
+    const acceptBtn = within(panel).getByRole('button', { name: /^Accept Issue #51/i });
+    const dismissBtn = within(panel).getByRole('button', { name: /^Dismiss Issue #51/i });
+    fireEvent.click(acceptBtn);
+    expect(acceptBtn).toBeDisabled();
+    expect(dismissBtn).toBeDisabled();
+    await act(async () => {
+      resolveAccept({ ok: true, revision: 4 });
+    });
+    expect(acceptBtn).not.toBeDisabled();
+    expect(dismissBtn).not.toBeDisabled();
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'acceptSuggestion',
+      suggestionId: 'sug-1',
+    });
+
+    // suggestThreshold slider caps max at autoThreshold when autoThreshold < 70
+    const cappedState = {
+      ...state,
+      preferences: {
+        ...state.preferences,
+        grouping: { ...state.preferences.grouping, autoThreshold: 55, suggestThreshold: 45 },
+      },
+    };
+    const mockCapped = createMockStore(cappedState);
+    const { container } = render(<OptionsApp store={mockCapped.store} />);
+    const cappedTabs = within(container).getAllByRole('tab', { name: /decision control/i });
+    fireEvent.click(cappedTabs[0]!);
+    expect(container.querySelector('#nt-gate-suggest')).toHaveAttribute('max', '55');
   });
 });

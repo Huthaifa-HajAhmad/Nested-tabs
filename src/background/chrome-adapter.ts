@@ -72,6 +72,12 @@ function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
   if (typeof tab.openerTabId === 'number') {
     snapshot.openerTabId = tab.openerTabId;
   }
+  if (tab.status === 'loading' || tab.status === 'complete') {
+    snapshot.status = tab.status;
+  }
+  if (typeof tab.pendingUrl === 'string' && tab.pendingUrl.length > 0) {
+    snapshot.pendingUrl = tab.pendingUrl;
+  }
   return snapshot;
 }
 

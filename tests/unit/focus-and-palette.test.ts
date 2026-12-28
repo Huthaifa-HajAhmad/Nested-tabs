@@ -323,9 +323,29 @@ describe('Command Palette pure helpers', () => {
         },
         behavior: { closeParentPolicy: 'promote' as const, nestUnderOpener: true },
         focus: { enabled: false, keepOpenGroupIds: [] },
+        grouping: { mode: 'assisted' as const, autoThreshold: 75, minMargin: 20, suggestThreshold: 45 },
       },
       undoSummary: { canUndo: true, canRedo: false, undoLabel: 'Move item' },
       ruleCount: 2,
+      topSuggestion: {
+        id: 'sug-1',
+        windowId: 1,
+        tabNodeId: 't-99',
+        tabId: 99,
+        tabTitle: 'Issue #51',
+        tabUrl: 'https://github.com/acme/nested-tabs/issues/51',
+        targetGroupNodeId: 'g-res',
+        targetGroupTitle: 'Research',
+        targetGroupColor: 'cyan' as const,
+        score: 86,
+        runnerUpScore: 18,
+        margin: 68,
+        band: 'would-auto' as const,
+        reasons: ['Same repo acme/nested-tabs'],
+        signals: [{ id: 'workspace' as const, label: 'Structured Workspace', points: 35, max: 35 }],
+        dismissKey: 't-99|https://github.com/acme/nested-tabs/issues/51|grp:g-res',
+      },
+      windowSuggestionCount: 2,
     };
 
     const all = buildPaletteCommands(ctx, '');
@@ -362,5 +382,9 @@ describe('Command Palette pure helpers', () => {
         command: { type: 'createManualSnapshot', label: 'Release Prep' },
       },
     });
+
+    expect(all.some((c) => c.id === 'accept-top-suggestion')).toBe(true);
+    expect(all.some((c) => c.id === 'dismiss-window-suggestions')).toBe(true);
+    expect(all.some((c) => c.id === 'toggle-assisted-grouping')).toBe(true);
   });
 });

@@ -125,7 +125,7 @@ if (!Array.isArray(perms) || perms.length !== allowedPerms.size || new Set(perms
 }
 for (const perm of perms) {
   if (!allowedPerms.has(perm)) {
-    fail(`Unexpected permission in v1.0 manifest.json: ${perm}`);
+    fail(`Unexpected permission in v1.1 manifest.json: ${perm}`);
   }
 }
 

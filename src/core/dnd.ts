@@ -46,7 +46,7 @@ function containsNode(node: TreeNode, targetId: string): boolean {
   return node.children.some((c) => containsNode(c, targetId));
 }
 
-function hasSplitViewTab(node: TreeNode): boolean {
+export function hasSplitViewTab(node: TreeNode): boolean {
   if (node.kind === 'tab' && node.splitViewId !== undefined) return true;
   return node.children.some(hasSplitViewTab);
 }

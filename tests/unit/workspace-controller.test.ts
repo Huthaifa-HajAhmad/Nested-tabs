@@ -6,6 +6,7 @@ import {
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
   SESSION_BINDINGS_KEY,
+  SESSION_DISMISSED_SUGGESTIONS_KEY,
   SESSION_SUMMARY_KEY,
   type ServerMessage,
 } from '../../src/core/protocol';
@@ -2582,5 +2583,507 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
     });
     await controller.flushPendingReconcile();
     expect(controller.getState().groupingRules).toEqual(priorRules);
+  });
+});
+
+describe('WorkspaceController v1.1 Assisted Grouping, OAuth settlement, dismissal persistence, and Undoable accept', () => {
+  it('defers OAuth transit redirects, surfaces settled suggestion, persists dismissal per URL, and supports undoable accept', async () => {
+    let nextGroupId = 300;
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'PR #42 nested-tabs',
+          url: 'https://github.com/acme/nested-tabs/pull/42',
+          pinned: false,
+          active: true,
+          groupId: 10,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+        {
+          id: 2,
+          windowId: 1,
+          index: 1,
+          title: 'Sign in',
+          url: 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https://github.com/acme/nested-tabs/issues/51',
+          pinned: false,
+          active: false,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+        {
+          id: 3,
+          windowId: 1,
+          index: 2,
+          title: 'Shared tab',
+          url: 'https://github.com/acme/team-shared/issues/2',
+          pinned: false,
+          active: false,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+        {
+          id: 4,
+          windowId: 1,
+          index: 3,
+          title: 'Split protected',
+          url: 'https://github.com/acme/nested-tabs/issues/99',
+          pinned: false,
+          active: false,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+          splitViewId: 77,
+        },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Shared Team', color: 'purple', collapsed: false, shared: true },
+      ],
+    });
+    fake.tabs.push({
+      id: 5,
+      windowId: 1,
+      index: 4,
+      title: 'Shared PR',
+      url: 'https://github.com/acme/team-shared/pull/1',
+      pinned: false,
+      active: false,
+      groupId: 20,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      return gid;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake.adapter.moveTab = async (tabId, index) => {
+      const cur = fake.tabs.findIndex((t) => t.id === tabId);
+      if (cur === -1) return;
+      const [moved] = fake.tabs.splice(cur, 1);
+      fake.tabs.splice(Math.max(0, Math.min(index, fake.tabs.length)), 0, moved!);
+      fake.tabs.forEach((t, i) => {
+        t.index = i;
+      });
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    // While tab 2 is on accounts.google.com OAuth redirect (and tab 3 targets shared, tab 4 is split): 0 suggestions
+    expect(controller.getState().suggestions ?? []).toEqual([]);
+
+    // Settle tab 2 onto GitHub issue page
+    const tab2 = fake.tabs.find((t) => t.id === 2)!;
+    tab2.title = 'Issue #51 nested-tabs';
+    tab2.url = 'https://github.com/acme/nested-tabs/issues/51';
+    controller.handleExternalEvent({
+      type: 'navigation.committed',
+      tabId: 2,
+      url: tab2.url,
+    } as never);
+    await controller.flushPendingReconcile();
+
+    const sugs = controller.getState().suggestions ?? [];
+    expect(sugs).toHaveLength(1);
+    expect(sugs[0]!.tabId).toBe(2);
+    expect(sugs[0]!.targetGroupTitle).toBe('Development');
+
+    // Dismiss persists key to session storage & hides that exact URL suggestion
+    const dismissRes = await controller.executeCommand({
+      type: 'dismissSuggestion',
+      suggestionId: sugs[0]!.id,
+    } as never);
+    expect(dismissRes.ok).toBe(true);
+    expect(controller.getState().suggestions ?? []).toEqual([]);
+    expect((fake.session.get(SESSION_DISMISSED_SUGGESTIONS_KEY) as string[] | undefined)?.length).toBe(1);
+
+    // Navigating the same tab to a NEW matching URL surfaces a fresh suggestion
+    tab2.title = 'PR #88 nested-tabs';
+    tab2.url = 'https://github.com/acme/nested-tabs/pull/88';
+    controller.handleExternalEvent({
+      type: 'tabs.updated',
+      changeInfo: { url: tab2.url, title: tab2.title },
+    });
+    await controller.flushPendingReconcile();
+
+    const freshSugs = controller.getState().suggestions ?? [];
+    expect(freshSugs).toHaveLength(1);
+    expect(freshSugs[0]!.tabUrl).toBe(tab2.url);
+
+    // Switching grouping mode to manual clears suggestions immediately; back to assisted restores them
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'manual' } } as never,
+    });
+    expect(controller.getState().suggestions ?? []).toEqual([]);
+
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'assisted' } } as never,
+    });
+    const restoredSugs = controller.getState().suggestions ?? [];
+    expect(restoredSugs).toHaveLength(1);
+
+    // Accept moves tab into native Development group and is Undoable/Redoable
+    const acceptRes = await controller.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: restoredSugs[0]!.id,
+    } as never);
+    expect(acceptRes.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+    expect(controller.getState().suggestions ?? []).toEqual([]);
+
+    const undoRes = await controller.executeCommand({ type: 'undo' });
+    expect(undoRes.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(-1);
+
+    const redoRes = await controller.executeCommand({ type: 'redo' });
+    expect(redoRes.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+  });
+
+  it('supports rule-backed new-group acceptSuggestion and dismissAllSuggestions', async () => {
+    let nextGroupId = 400;
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Figma A', url: 'https://figma.com/file/a/ui', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Figma B', url: 'https://figma.com/file/b/ux', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      return gid;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake.adapter.updateTabGroupMeta = async (gid, props) => {
+      const g = fake.groups.find((x) => x.id === gid);
+      if (!g) return;
+      if (props.title !== undefined) g.title = props.title;
+      if (props.color !== undefined) g.color = props.color;
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+    await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      folderTitle: 'Specs',
+      color: 'pink',
+    });
+
+    const sugs = controller.getState().suggestions ?? [];
+    expect(sugs).toHaveLength(2);
+    const acceptRes = await controller.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: sugs[0]!.id,
+    } as never);
+    expect(acceptRes.ok).toBe(true);
+    const designGroup = controller.getState().windows[0]!.groups.find((g) => g.title === 'Design');
+    expect(designGroup).toBeDefined();
+    expect(designGroup!.color).toBe('pink');
+    expect(designGroup!.children.some((c) => c.kind === 'folder' && c.title === 'Specs')).toBe(true);
+
+    const dismissAllRes = await controller.executeCommand({
+      type: 'dismissAllSuggestions',
+      windowId: 1,
+    } as never);
+    expect(dismissAllRes.ok).toBe(true);
+    expect(controller.getState().suggestions ?? []).toEqual([]);
+  });
+
+  it('handles pendingUrl relevance, nested virtual folders + subtree preserve on acceptSuggestion, new-group failure rollback, and opener value rebinding on tabs.replaced', async () => {
+    expect(
+      hasRelevantTabUpdate({ pendingUrl: 'https://accounts.google.com/o/oauth2/v2/auth' }),
+    ).toBe(true);
+
+    // 1. Nested virtual folder target + ungrouped parent tab with child subtree preserved
+    const fake1 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'API v2 PR 1', url: 'https://github.com/acme/api-v2/pull/1', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'API v2 Issue 2', url: 'https://github.com/acme/api-v2/issues/2', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Child Spec', url: 'https://notes.example/child', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake1.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake1.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake1.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake1.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake1.adapter.getTabGroup = async (gid) => fake1.groups.find((g) => g.id === gid) ?? null;
+
+    const c1 = createWorkspaceController(fake1.adapter);
+    await c1.hydrate();
+    const devGroup = c1.getState().windows[0]!.groups[0]!;
+    const devTabNode = devGroup.children[0]!;
+    const ungTab2 = c1.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 2)!;
+    const ungTab3 = c1.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 3)!;
+    const outerRes = await c1.executeCommand({ type: 'createFolder', windowId: 1, parentId: devGroup.nodeId, title: 'Backend' });
+    const outerId = c1.getState().windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder' && c.title === 'Backend')!.nodeId;
+    expect(outerRes.ok).toBe(true);
+    await c1.executeCommand({ type: 'createFolder', windowId: 1, parentId: outerId, title: 'API v2' });
+    const outerFolder = c1.getState().windows[0]!.groups[0]!.children.find((c) => c.nodeId === outerId)!;
+    const nestedApiId = outerFolder.children.find((c) => c.kind === 'folder' && c.title === 'API v2')!.nodeId;
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: devTabNode.nodeId, targetParentId: nestedApiId });
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: ungTab3.nodeId, targetParentId: ungTab2.nodeId });
+
+    const nestedSug = c1.getState().suggestions?.find((s) => s.tabId === 2);
+    expect(nestedSug?.targetFolderNodeId).toBe(nestedApiId);
+    const acceptNested = await c1.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: nestedSug!.id,
+    } as never);
+    expect(acceptNested.ok).toBe(true);
+    const updatedDev = c1.getState().windows[0]!.groups[0]!;
+    // Must NOT create duplicate top-level API v2 folder
+    expect(updatedDev.children.filter((c) => c.kind === 'folder' && c.title === 'API v2')).toHaveLength(0);
+    const nestedAfter = updatedDev.children.find((c) => c.nodeId === outerId)!.children.find((c) => c.nodeId === nestedApiId)!;
+    const movedTab2 = nestedAfter.children.find((c) => c.kind === 'tab' && c.tabId === 2);
+    expect(movedTab2).toBeDefined();
+    expect(movedTab2!.children.some((c) => c.kind === 'tab' && c.tabId === 3)).toBe(true);
+
+    // 2. Rule-backed new-group acceptSuggestion guards groupId === -1 and rolls back meta failure
+    const fake2 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Figma A', url: 'https://figma.com/file/a/ui', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    let returnInvalidGroupId = true;
+    let failMetaOnce = false;
+    let ungroupedCalled = false;
+    fake2.adapter.groupTabs = async (tabIds, gid) => {
+      if (returnInvalidGroupId) {
+        returnInvalidGroupId = false;
+        return -1;
+      }
+      const nextGid = gid ?? 500;
+      if (!fake2.groups.some((g) => g.id === nextGid)) {
+        fake2.groups.push({ id: nextGid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake2.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = nextGid;
+      }
+      return nextGid;
+    };
+    fake2.adapter.ungroupTabs = async (tabIds) => {
+      ungroupedCalled = true;
+      for (const tid of tabIds) {
+        const t = fake2.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake2.adapter.updateTabGroupMeta = async () => {
+      if (failMetaOnce) {
+        failMetaOnce = false;
+        throw new Error('META_LOCKED');
+      }
+    };
+    fake2.adapter.getTabGroup = async (gid) => fake2.groups.find((g) => g.id === gid) ?? null;
+
+    const c2 = createWorkspaceController(fake2.adapter);
+    await c2.hydrate();
+    await c2.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      folderTitle: 'Specs',
+      color: 'pink',
+    });
+    const rSug = c2.getState().suggestions![0]!;
+    const badGroupRes = await c2.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: rSug.id,
+    } as never);
+    expect(badGroupRes.ok).toBe(false);
+    expect(badGroupRes.error?.code).toBe('GROUP_FAILED');
+
+    failMetaOnce = true;
+    const badMetaRes = await c2.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: c2.getState().suggestions![0]!.id,
+    } as never);
+    expect(badMetaRes.ok).toBe(false);
+    expect(badMetaRes.error?.code).toBe('GROUP_META_FAILED');
+    expect(ungroupedCalled).toBe(true);
+    expect(fake2.tabs[0]!.groupId).toBe(-1);
+
+    // 3. tabs.replaced rebinds opener VALUES in knownOpenerByTabId
+    const fake3 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Notes', url: 'https://docs.google.com/document/d/1', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 99, windowId: 1, index: 1, title: 'Draft', url: 'https://docs.google.com/document/d/99', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    const c3 = createWorkspaceController(fake3.adapter);
+    await c3.hydrate();
+    await c3.executeCommand({
+      type: 'updatePreferences',
+      patch: {
+        behavior: { nestUnderOpener: false },
+        grouping: { suggestThreshold: 20 },
+      },
+    });
+    c3.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 1, tabId: 99 });
+    // Opener tab 1 is discarded/replaced with tab 101
+    fake3.tabs[0]!.id = 101;
+    c3.handleExternalEvent({ type: 'tabs.replaced', removedTabId: 1, addedTabId: 101 });
+    await new Promise((r) => setTimeout(r, 0));
+    await c3.flushPendingReconcile();
+    const openerSug = c3.getState().suggestions?.find((s) => s.tabId === 99);
+    expect(openerSug).toBeDefined();
+    expect(openerSug!.signals.some((sig) => sig.id === 'opener' && sig.points === 25)).toBe(true);
+
+    // 4. Post-group folder failure rolls back newly created group via ungroupTabs
+    let markSharedOnCreate = true;
+    const fake4 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Figma Z', url: 'https://figma.com/file/z/ui', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    let rolledBackUngroup = false;
+    fake4.adapter.groupTabs = async (tabIds, gid) => {
+      const nextGid = gid ?? 600;
+      if (!fake4.groups.some((g) => g.id === nextGid)) {
+        fake4.groups.push({
+          id: nextGid,
+          windowId: 1,
+          title: '',
+          color: 'grey',
+          collapsed: false,
+          shared: markSharedOnCreate,
+        });
+        markSharedOnCreate = false;
+      }
+      for (const tid of tabIds) {
+        const t = fake4.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = nextGid;
+      }
+      return nextGid;
+    };
+    fake4.adapter.ungroupTabs = async (tabIds) => {
+      rolledBackUngroup = true;
+      for (const tid of tabIds) {
+        const t = fake4.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake4.adapter.updateTabGroupMeta = async () => {};
+    fake4.adapter.getTabGroup = async (gid) => fake4.groups.find((g) => g.id === gid) ?? null;
+
+    const c4 = createWorkspaceController(fake4.adapter);
+    await c4.hydrate();
+    await c4.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      folderTitle: 'Specs',
+      color: 'pink',
+    });
+    const postGroupFailRes = await c4.executeCommand({
+      type: 'acceptSuggestion',
+      suggestionId: c4.getState().suggestions![0]!.id,
+    } as never);
+    expect(postGroupFailRes.ok).toBe(false);
+    expect(rolledBackUngroup).toBe(true);
+    expect(fake4.tabs[0]!.groupId).toBe(-1);
+
+    // 5. Top-to-bottom DFS pre-order picks Outer 1 -> Specs over Outer 2 -> Specs
+    const fake5 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://design.home.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Figma Z', url: 'https://figma.com/file/z/ui', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    fake5.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake5.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake5.adapter.getTabGroup = async (gid) => fake5.groups.find((g) => g.id === gid) ?? null;
+
+    const c5 = createWorkspaceController(fake5.adapter);
+    await c5.hydrate();
+    const dGroupId = c5.getState().windows[0]!.groups[0]!.nodeId;
+    await c5.executeCommand({ type: 'createFolder', windowId: 1, parentId: dGroupId, title: 'Outer 1' });
+    await c5.executeCommand({ type: 'createFolder', windowId: 1, parentId: dGroupId, title: 'Outer 2' });
+    const dKids = c5.getState().windows[0]!.groups[0]!.children;
+    const outer1Id = dKids.find((c) => c.kind === 'folder' && c.title === 'Outer 1')!.nodeId;
+    const outer2Id = dKids.find((c) => c.kind === 'folder' && c.title === 'Outer 2')!.nodeId;
+    await c5.executeCommand({ type: 'createFolder', windowId: 1, parentId: outer1Id, title: 'Specs' });
+    await c5.executeCommand({ type: 'createFolder', windowId: 1, parentId: outer2Id, title: 'Specs' });
+    const dKidsAfter = c5.getState().windows[0]!.groups[0]!.children;
+    const firstNestedSpecsId = dKidsAfter.find((c) => c.nodeId === outer1Id)!.children.find((c) => c.kind === 'folder' && c.title === 'Specs')!.nodeId;
+    await c5.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      folderTitle: 'Specs',
+      color: 'pink',
+    });
+    const orderSug = c5.getState().suggestions?.find((s) => s.tabId === 2);
+    expect(orderSug?.targetFolderNodeId).toBe(firstNestedSpecsId);
   });
 });

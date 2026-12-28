@@ -37,3 +37,16 @@ export function validateDomainWithTldts(rawHost: string): DomainValidationResult
     isPrivate: Boolean(parsed.isPrivate),
   };
 }
+
+export function extractRegistrableDomainWithTldts(rawHost: string): string | null {
+  const host = rawHost.trim().toLowerCase();
+  if (!host) return null;
+  const parsed = parse(host, {
+    allowPrivateDomains: true,
+    validHosts: ['localhost'],
+  });
+  if (parsed.isIp || parsed.hostname === 'localhost') {
+    return parsed.hostname || null;
+  }
+  return parsed.domain || parsed.hostname || null;
+}

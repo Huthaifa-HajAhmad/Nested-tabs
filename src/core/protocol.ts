@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import {
+  AssistedSuggestionSchema,
   GroupingRulePatchSchema,
   GroupingRuleSchema,
   MoveModeSchema,
@@ -12,6 +13,7 @@ import {
   WorkspaceStateSchema,
 } from './schemas';
 import type {
+  AssistedSuggestion,
   GroupingRule,
   MoveMode,
   PartialPreferences,
@@ -30,6 +32,7 @@ export const SESSION_SUMMARY_KEY = 'nt_session_summary_v1';
 export const SESSION_BINDINGS_KEY = 'nt_bindings_v1';
 export const SESSION_COLLAPSED_KEY = 'nt_collapsed_v1';
 export const SESSION_FOCUS_ROOTS_KEY = 'nt_focus_roots_v1';
+export const SESSION_DISMISSED_SUGGESTIONS_KEY = 'nt_dismissed_suggestions_v1';
 
 export type WorkspaceCommand =
   | { type: 'activateTab'; tabId: number; windowId: number }
@@ -112,7 +115,10 @@ export type WorkspaceCommand =
       label?: string;
       scrubQueryParams?: boolean;
       importRules?: boolean;
-    };
+    }
+  | { type: 'acceptSuggestion'; suggestionId: string }
+  | { type: 'dismissSuggestion'; suggestionId: string }
+  | { type: 'dismissAllSuggestions'; windowId?: number };
 
 export type ClientMessage =
   | { type: 'subscribe'; lastKnownRevision?: number }
@@ -135,6 +141,7 @@ export type ServerMessage =
       recoverySnapshots?: RecoverySnapshotMeta[];
       undoSummary?: UndoSummary;
       groupingRules?: GroupingRule[];
+      suggestions?: AssistedSuggestion[];
     }
   | {
       type: 'ack';
@@ -251,6 +258,9 @@ export const WorkspaceCommandSchema = v.variant('type', [
     scrubQueryParams: v.optional(v.boolean()),
     importRules: v.optional(v.boolean()),
   }),
+  v.object({ type: v.literal('acceptSuggestion'), suggestionId: v.string() }),
+  v.object({ type: v.literal('dismissSuggestion'), suggestionId: v.string() }),
+  v.object({ type: v.literal('dismissAllSuggestions'), windowId: v.optional(v.number()) }),
 ]);
 
 export const ClientMessageSchema = v.variant('type', [
@@ -280,6 +290,7 @@ export const ServerMessageSchema = v.variant('type', [
     recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
     undoSummary: v.optional(UndoSummarySchema),
     groupingRules: v.optional(v.array(GroupingRuleSchema)),
+    suggestions: v.optional(v.array(AssistedSuggestionSchema)),
   }),
   v.object({
     type: v.literal('ack'),

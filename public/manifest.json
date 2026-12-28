@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Nested Tabs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minimum_chrome_version": "137",
   "description": "Hierarchical nested tabs, virtual folders, Focus Mode, and zero-AI grouping control inside Chrome tab groups.",
   "permissions": ["tabs", "tabGroups", "storage", "webNavigation"],

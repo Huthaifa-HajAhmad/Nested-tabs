@@ -1,5 +1,5 @@
 import type { WorkspaceCommand } from './protocol';
-import type { Preferences, UndoSummary, WindowTreeSnapshot } from './types';
+import type { AssistedSuggestion, Preferences, UndoSummary, WindowTreeSnapshot } from './types';
 
 export type PaletteCommandAction =
   | { type: 'command'; command: WorkspaceCommand }
@@ -19,6 +19,8 @@ export interface PaletteContext {
   undoSummary?: UndoSummary;
   ruleCount: number;
   focusedParentId?: string | null;
+  topSuggestion?: AssistedSuggestion;
+  windowSuggestionCount?: number;
 }
 
 const INLINE_GROUP_TITLE_RE = /^(?:new\s+tab\s+in\s+new\s+group|new\s+group|group)\s*:\s*(.*)$/i;
@@ -44,7 +46,15 @@ export function buildPaletteCommands(
   ctx: PaletteContext,
   rawQuery: string,
 ): PaletteCommandItem[] {
-  const { activeWindow, preferences, undoSummary, ruleCount, focusedParentId } = ctx;
+  const {
+    activeWindow,
+    preferences,
+    undoSummary,
+    ruleCount,
+    focusedParentId,
+    topSuggestion,
+    windowSuggestionCount = 0,
+  } = ctx;
   const trimmed = rawQuery.trim();
   const hasInlineTitle = INLINE_GROUP_TITLE_RE.test(trimmed);
   const newGroupTitle = parseNewGroupCommandTitle(trimmed);
@@ -96,6 +106,60 @@ export function buildPaletteCommands(
           type: 'applyGroupingRules',
           windowId: activeWindow.windowId,
           scope: 'ungrouped',
+        },
+      },
+    },
+    ...(topSuggestion
+      ? [
+          {
+            id: 'accept-top-suggestion',
+            label: `Accept suggestion: ${topSuggestion.targetGroupTitle}${topSuggestion.targetFolderTitle ? ` › ${topSuggestion.targetFolderTitle}` : ''}`,
+            subtitle: `${topSuggestion.score} · +${topSuggestion.margin} — ${topSuggestion.tabTitle}`,
+            keywords: 'accept suggestion assisted group organize',
+            action: {
+              type: 'command' as const,
+              command: { type: 'acceptSuggestion' as const, suggestionId: topSuggestion.id },
+            },
+          },
+        ]
+      : []),
+    ...(windowSuggestionCount > 0
+      ? [
+          {
+            id: 'dismiss-window-suggestions',
+            label: `Dismiss ${windowSuggestionCount} grouping suggestion${windowSuggestionCount === 1 ? '' : 's'}`,
+            subtitle: 'Clear pending suggestions in this window',
+            keywords: 'dismiss clear suggestions assisted grouping',
+            action: {
+              type: 'command' as const,
+              command: {
+                type: 'dismissAllSuggestions' as const,
+                windowId: activeWindow.windowId,
+              },
+            },
+          },
+        ]
+      : []),
+    {
+      id: 'toggle-assisted-grouping',
+      label:
+        preferences.grouping.mode === 'assisted'
+          ? 'Switch Grouping to Manual Only'
+          : 'Enable Assisted Grouping',
+      subtitle:
+        preferences.grouping.mode === 'assisted'
+          ? 'Hide explainable suggestion cards'
+          : 'Show zero-AI suggestion cards for ungrouped tabs',
+      keywords: 'assisted manual grouping suggestions decision control',
+      action: {
+        type: 'command',
+        command: {
+          type: 'updatePreferences',
+          patch: {
+            grouping: {
+              mode: preferences.grouping.mode === 'assisted' ? 'manual' : 'assisted',
+            },
+          },
         },
       },
     },

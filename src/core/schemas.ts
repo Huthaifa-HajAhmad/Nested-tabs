@@ -18,6 +18,7 @@ export const RowActionModeSchema = v.picklist(['hover', 'always']);
 export const ActiveRowStyleSchema = v.picklist(['pill', 'accent-bar']);
 export const ThemePreferenceSchema = v.picklist(['auto', 'dark', 'light']);
 export const CloseParentPolicySchema = v.picklist(['promote', 'close-subtree']);
+export const GroupingModeSchema = v.picklist(['manual', 'assisted']);
 export const MoveModeSchema = v.picklist(['subtree', 'node-only']);
 
 export const UndoSummarySchema = v.object({
@@ -45,16 +46,68 @@ export const FocusSettingsSchema = v.object({
   keepOpenGroupIds: v.array(v.string()),
 });
 
+const GroupingSettingsObjectSchema = v.object({
+  mode: GroupingModeSchema,
+  autoThreshold: v.pipe(v.number(), v.integer(), v.minValue(55), v.maxValue(95)),
+  minMargin: v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(40)),
+  suggestThreshold: v.pipe(v.number(), v.integer(), v.minValue(20), v.maxValue(70)),
+});
+
+export const GroupingSettingsSchema = v.pipe(
+  GroupingSettingsObjectSchema,
+  v.check(
+    (g) => g.suggestThreshold <= g.autoThreshold,
+    'suggestThreshold must not exceed autoThreshold.',
+  ),
+);
+
+export const DecisionSignalContributionSchema = v.object({
+  id: v.picklist(['rule', 'workspace', 'opener', 'domain', 'lexical', 'conflict']),
+  label: v.string(),
+  points: v.number(),
+  max: v.number(),
+});
+
+export const AssistedSuggestionSchema = v.object({
+  id: v.string(),
+  windowId: v.number(),
+  tabNodeId: v.string(),
+  tabId: v.number(),
+  tabTitle: v.string(),
+  tabUrl: v.string(),
+  targetGroupNodeId: v.optional(v.string()),
+  targetGroupTitle: v.string(),
+  targetGroupColor: TabGroupColorSchema,
+  targetFolderNodeId: v.optional(v.string()),
+  targetFolderTitle: v.optional(v.string()),
+  score: v.number(),
+  runnerUpScore: v.number(),
+  margin: v.number(),
+  band: v.picklist(['rule-match', 'would-auto', 'suggest']),
+  reasons: v.array(v.string()),
+  signals: v.array(DecisionSignalContributionSchema),
+  dismissKey: v.string(),
+});
+
+export const DEFAULT_GROUPING_SETTINGS = Object.freeze({
+  mode: 'assisted' as const,
+  autoThreshold: 75,
+  minMargin: 20,
+  suggestThreshold: 45,
+});
+
 export const PreferencesSchema = v.object({
   appearance: AppearanceSettingsSchema,
   behavior: BehaviorSettingsSchema,
   focus: FocusSettingsSchema,
+  grouping: v.optional(GroupingSettingsSchema, DEFAULT_GROUPING_SETTINGS),
 });
 
 export const PartialPreferencesSchema = v.object({
   appearance: v.optional(v.partial(AppearanceSettingsSchema)),
   behavior: v.optional(v.partial(BehaviorSettingsSchema)),
   focus: v.optional(v.partial(FocusSettingsSchema)),
+  grouping: v.optional(v.partial(GroupingSettingsObjectSchema)),
 });
 
 export const PinnedTabItemSchema = v.object({
@@ -170,6 +223,7 @@ export const WorkspaceStateSchema = v.object({
   recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
   undoSummary: v.optional(UndoSummarySchema),
   groupingRules: v.optional(v.array(GroupingRuleSchema)),
+  suggestions: v.optional(v.array(AssistedSuggestionSchema)),
 });
 
 export function parseGroupingRules(input: unknown): GroupingRule[] {
@@ -200,6 +254,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
     enabled: false,
     keepOpenGroupIds: Object.freeze([]) as unknown as string[],
   }),
+  grouping: DEFAULT_GROUPING_SETTINGS,
 });
 
 function pickValid<T>(schema: v.GenericSchema<unknown, T>, value: unknown, fallback: T): T {
@@ -218,11 +273,28 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
   const appearance = asRecord(root.appearance);
   const behavior = asRecord(root.behavior);
   const focus = asRecord(root.focus);
+  const grouping = asRecord(root.grouping);
 
   const rawKeepOpen = focus.keepOpenGroupIds;
   const keepOpenGroupIds = Array.isArray(rawKeepOpen)
     ? rawKeepOpen.filter((item): item is string => typeof item === 'string')
     : [...base.focus.keepOpenGroupIds];
+
+  const autoThreshold = pickValid(
+    v.pipe(v.number(), v.integer(), v.minValue(55), v.maxValue(95)),
+    grouping.autoThreshold,
+    base.grouping.autoThreshold,
+  );
+  const minMargin = pickValid(
+    v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(40)),
+    grouping.minMargin,
+    base.grouping.minMargin,
+  );
+  const rawSuggest = pickValid(
+    v.pipe(v.number(), v.integer(), v.minValue(20), v.maxValue(70)),
+    grouping.suggestThreshold,
+    base.grouping.suggestThreshold,
+  );
 
   return {
     appearance: {
@@ -247,6 +319,12 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
     focus: {
       enabled: pickValid(v.boolean(), focus.enabled, base.focus.enabled),
       keepOpenGroupIds,
+    },
+    grouping: {
+      mode: pickValid(GroupingModeSchema, grouping.mode, base.grouping.mode),
+      autoThreshold,
+      minMargin,
+      suggestThreshold: Math.min(rawSuggest, autoThreshold),
     },
   };
 }

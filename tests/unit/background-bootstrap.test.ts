@@ -52,6 +52,7 @@ function createFakeRuntime(extId = 'ext-self') {
   const storageListeners: Array<
     (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
   > = [];
+  const committedListeners: Array<(details: { tabId: number; frameId: number; url: string }) => void> = [];
 
   const runtime: ChromeRuntimeLike = {
     id: extId,
@@ -80,6 +81,10 @@ function createFakeRuntime(extId = 'ext-self') {
     },
     storage: {
       onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+    webNavigation: {
+      onCreatedNavigationTarget: { addListener: () => {} },
+      onCommitted: { addListener: (fn) => committedListeners.push(fn) },
     },
   };
 
@@ -131,7 +136,7 @@ function createFakeRuntime(extId = 'ext-self') {
     });
   }
 
-  return { runtime, connectPort, sendRuntimeMessage, tabListeners };
+  return { runtime, connectPort, sendRuntimeMessage, tabListeners, committedListeners };
 }
 
 function createControllableAdapter() {
@@ -452,5 +457,29 @@ describe('registerServiceWorkerRuntime', () => {
 
     expect(groups.find((g) => g.id === 10)?.collapsed).toBe(true);
     expect(groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+  });
+
+  it('forwards only main-frame webNavigation.onCommitted events (frameId === 0) to controller', async () => {
+    const fake = createControllableAdapter();
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const spy = vi.spyOn(controller, 'handleExternalEvent');
+    const rt = createFakeRuntime();
+    registerServiceWorkerRuntime(rt.runtime, controller);
+    await new Promise((r) => setTimeout(r, 30));
+    spy.mockClear();
+
+    rt.committedListeners.forEach((fn) =>
+      fn({ tabId: 1, frameId: 2, url: 'https://subframe.example' }),
+    );
+    expect(spy).not.toHaveBeenCalled();
+
+    rt.committedListeners.forEach((fn) =>
+      fn({ tabId: 1, frameId: 0, url: 'https://github.com/acme/nested-tabs/issues/51' }),
+    );
+    expect(spy).toHaveBeenCalledWith({
+      type: 'navigation.committed',
+      tabId: 1,
+      url: 'https://github.com/acme/nested-tabs/issues/51',
+    });
   });
 });

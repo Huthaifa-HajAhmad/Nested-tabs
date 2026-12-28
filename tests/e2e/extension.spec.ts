@@ -980,4 +980,98 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v1.1 Zero-AI Assisted Grouping, OAuth redirect deferral & settlement, explainable Popup suggestion Accept with Undo, and Decision Control gates', async () => {
+    test.setTimeout(45_000);
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const seeded = await sw.evaluate(async () => {
+        const devTab = await chrome.tabs.create({
+          url: 'https://github.com/acme/nested-tabs/pull/42',
+          active: true,
+        });
+        const devGroupId = await chrome.tabs.group({ tabIds: [devTab.id!] });
+        await chrome.tabGroups.update(devGroupId, {
+          title: 'Development',
+          color: 'blue',
+          collapsed: false,
+        });
+        const oauthTab = await chrome.tabs.create({
+          url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1&redirect_uri=https://github.com/acme/nested-tabs/issues/51',
+          active: false,
+        });
+        return { devGroupId, oauthTabId: oauthTab.id! };
+      });
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(popupPage.getByRole('treeitem', { name: /Development/i }).first()).toBeVisible();
+
+      // OAuth transit tab must NOT trigger a premature suggestion card
+      await expect(
+        popupPage.getByRole('region', { name: /assisted grouping suggestions/i }),
+      ).not.toBeVisible();
+
+      // Settle tab onto matching GitHub repo issue -> explainable suggestion card appears
+      await sw.evaluate(async (tabId) => {
+        await chrome.tabs.update(tabId, {
+          url: 'https://github.com/acme/nested-tabs/issues/51',
+        });
+      }, seeded.oauthTabId);
+
+      const tray = popupPage.getByRole('region', { name: /assisted grouping suggestions/i });
+      await expect(tray).toBeVisible();
+      await expect(tray).toContainText('Development');
+      await expect(tray).toContainText('Same repo github.com/acme/nested-tabs');
+
+      // Accept moves tab into native Chrome Development group
+      await tray.getByRole('button', { name: /^Accept$/i }).click();
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, seeded.oauthTabId),
+        )
+        .toBe(seeded.devGroupId);
+      await expect(tray).not.toBeVisible();
+
+      // Undo returns tab back to ungrouped and restores suggestion card
+      const undoBtn = popupPage.getByRole('button', { name: /Undo: Accept grouping suggestion/i });
+      await expect(undoBtn).toBeEnabled();
+      await undoBtn.click();
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, seeded.oauthTabId),
+        )
+        .toBe(-1);
+      await expect(tray).toBeVisible();
+
+      // Decision Studio Decision Control tab switches Manual Only vs Assisted live
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole('tab', { name: /decision control/i }).click();
+      await expect(optionsPage.getByText(/planned for v1\.1/i)).not.toBeVisible();
+
+      await optionsPage.getByRole('button', { name: /manual only/i }).click();
+      await expect(tray).not.toBeVisible();
+
+      await optionsPage.getByRole('button', { name: /assisted \(recommended\)/i }).click();
+      await expect(tray).toBeVisible();
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });
