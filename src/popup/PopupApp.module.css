@@ -467,6 +467,12 @@
   opacity: 0.46;
 }
 
+.rowFocusDimmed:hover,
+.rowFocusDimmed:focus-visible,
+.rowFocusDimmed:focus-within {
+  opacity: 1;
+}
+
 .actionBtnPinned {
   color: var(--nt-primary);
   opacity: 1;

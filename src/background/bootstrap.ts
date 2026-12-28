@@ -123,6 +123,8 @@ export function registerServiceWorkerRuntime(
           ok: outcome.ok,
           revision: outcome.revision,
           ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
+          ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
+          ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
         };
         sendResponse(ack);

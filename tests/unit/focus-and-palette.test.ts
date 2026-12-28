@@ -4,6 +4,7 @@ import {
   buildPaletteCommands,
   filterPaletteCommands,
   parseNewGroupCommandTitle,
+  parseSnapshotCommandLabel,
 } from '../../src/core/command-palette';
 import {
   findFocusedRootContainer,
@@ -342,6 +343,23 @@ describe('Command Palette pure helpers', () => {
       action: {
         type: 'command',
         command: { type: 'createTabInNewGroup', windowId: 1, title: 'Sprint 14' },
+      },
+    });
+
+    expect(parseSnapshotCommandLabel('snapshot: Release Prep')).toBe('Release Prep');
+    expect(parseSnapshotCommandLabel('save snapshot: Clean')).toBe('Clean');
+    expect(parseSnapshotCommandLabel('snapshot:   ')).toBeUndefined();
+    expect(all.some((c) => c.id === 'save-workspace-snapshot')).toBe(true);
+    const snapCmds = filterPaletteCommands(
+      buildPaletteCommands(ctx, 'snapshot: Release Prep'),
+      'snapshot: Release Prep',
+    );
+    expect(snapCmds[0]).toMatchObject({
+      id: 'save-workspace-snapshot',
+      label: 'Save workspace snapshot "Release Prep"',
+      action: {
+        type: 'command',
+        command: { type: 'createManualSnapshot', label: 'Release Prep' },
       },
     });
   });

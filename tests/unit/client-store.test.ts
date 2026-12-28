@@ -355,6 +355,25 @@ describe('createWorkspaceClientStore', () => {
       });
     }
     expect(await pApply).toEqual({ ok: true, revision: 4, affectedCount: 3 });
+
+    const pExport = store.sendCommand({ type: 'exportSnapshotJson', scrubQueryParams: true });
+    const expCmd = fake.ports[0]!.sent[fake.ports[0]!.sent.length - 1];
+    if (expCmd?.type === 'command') {
+      fake.ports[0]?.emitMessage({
+        type: 'ack',
+        commandId: expCmd.commandId,
+        ok: true,
+        revision: 5,
+        exportedJson: '{"format":"nested-tabs-snapshot"}',
+        snapshotId: 'snap-1',
+      });
+    }
+    expect(await pExport).toEqual({
+      ok: true,
+      revision: 5,
+      exportedJson: '{"format":"nested-tabs-snapshot"}',
+      snapshotId: 'snap-1',
+    });
     store.dispose();
   });
 });

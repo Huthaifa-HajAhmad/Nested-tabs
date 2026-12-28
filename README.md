@@ -4,7 +4,7 @@
 
 A zero-content-script **Chrome Manifest V3** extension providing **virtual nested tabs and folders** inside native Chrome tab groups, **Focus Mode**, deterministic (**zero-AI**) grouping intelligence, and a fast **Toolbar Popup** Control Center (`popup.html`) paired with an **Options / Decision Studio** (`options.html`).
 
-> **Current Phase:** `v0.4` complete — Focus Mode (safe with `TabGroup.shared`, Split Views, `Keep Open` pins, per-window transition scoping, cold SW wakeup persistence, and non-fighting manual peek), WAI-ARIA Command Palette (`>` / `Ctrl+K`, including `New tab in new group`), worker-isolated compiled `tldts` Rule Engine, live Decision Studio `Focus Mode` & `Grouping Rules` panels, `40.40 ms` warm first-paint benchmark (`< 150 ms`), and Antigravity Helium approval (`Approve` — `0 Blocker, 0 Major, 0 Minor`). Ready for `v1.0` hardening.
+> **Current Phase:** `v1.0` complete — hardened manual & rule-driven release with the 500-tab real Chromium virtualization benchmark (`<60` mounted `[role="treeitem"]` DOM nodes across top/mid/bottom scroll positions), portable privacy-scrubbed workspace snapshot JSON export/import (`?query` / `#hash` & URL credentials scrubbing, reusable manual/imported templates, separate `MAX_USER_SNAPSHOTS` vs `MAX_RECOVERY_SNAPSHOTS` eviction), full WAI-ARIA 1.2 & accessibility pass (`*` expand siblings, printable character type-ahead, `role="group"` strips, `prefers-reduced-motion`, `forced-colors` high-contrast outlines, skip link, `scope="col"`), `152` unit/property tests across `13` suites, `5/5` Playwright unpacked MV3 E2E tests, and Antigravity Helium approval (`Approve with fixes` — `0 Blocker, 0 Major`, with remaining `1 Minor, 2 Nit` items fixed via TDD). Ready for `v1.1` Zero-AI Assisted Grouping.
 
 ## Documents & Mockups
 
@@ -16,7 +16,7 @@ A zero-content-script **Chrome Manifest V3** extension providing **virtual neste
 
 - **Single authoritative virtual tree per native Chrome group:** `Window Workspace` → `Pinned` + `Native Chrome Tab Groups` + synthetic `Ungrouped` section → arbitrary-depth `TreeNode` hierarchy (`folder` / `tab`, durable UUID `nodeId`, `parentId`, `groupId`, `order`, `collapsed`), projected onto Chrome's physical tab strip in DFS pre-order.
 - **Toolbar Popup Control Center (`popup.html`, `420×560px`):** Instant paint from a lightweight `chrome.storage.session` summary, live updates via a revisioned `chrome.runtime.connect({ name: 'nested-tabs-ui' })` port, and Service Worker–owned command execution so closing the popup immediately on blur never aborts an action.
-- **Privacy & Performance:** Zero `<all_urls>` host permissions, zero `scripting`, zero `sidePanel`, zero content scripts (`minimum_chrome_version: "137"`). Permissions in `v0.3`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`).
+- **Privacy & Performance:** Zero `<all_urls>` host permissions, zero `scripting`, zero `sidePanel`, zero content scripts (`minimum_chrome_version: "137"`). Permissions in `v1.0`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`).
 - **Stack:** Plain multi-entry Vite + TypeScript (strict) + dedicated SW build (`inlineDynamicImports: true`) + React 19 + CSS custom properties / CSS Modules + Lucide + `@tanstack/react-virtual` + `@atlaskit/pragmatic-drag-and-drop` (`v0.3`) + `idb` + Valibot + `tldts`.
 - **Verification:** Vitest + `fast-check` + React Testing Library + Playwright unpacked MV3 Chromium integration tests.
 

@@ -1,13 +1,17 @@
-import { act, render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PREFERENCES } from '../../src/core/schemas';
+import { MAX_IMPORT_JSON_BYTES } from '../../src/core/snapshots';
 import type { WorkspaceState } from '../../src/core/types';
 import { OptionsApp } from '../../src/options/OptionsApp';
 import { PopupApp } from '../../src/popup/PopupApp';
 import type { WorkspaceClientStore } from '../../src/ui/client-store';
 
 function createMockStore(state: WorkspaceState) {
-  const sendCommand = vi.fn(async () => ({ ok: true, revision: state.revision + 1 }));
+  const sendCommand = vi.fn<WorkspaceClientStore['sendCommand']>(async () => ({
+    ok: true,
+    revision: state.revision + 1,
+  }));
   const openOptionsPage = vi.fn();
   const clearError = vi.fn();
   let current = {
@@ -562,12 +566,12 @@ describe('OptionsApp', () => {
     const win2Pill = screen.getByRole('button', { name: /Window 2/i });
     fireEvent.click(win2Pill);
     expect(screen.getByText('Second Window Tab')).toBeInTheDocument();
-    expect(screen.getByText(/v0\.4/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.0/)).toBeInTheDocument();
     unmount();
 
     const optMock = createMockStore(state);
     render(<OptionsApp store={optMock.store} />);
-    expect(screen.getByText(/v0\.4/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.0/)).toBeInTheDocument();
   });
 
   it('ignores Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y when disabled and ignores Ctrl+Alt+Z (AltGr)', () => {
@@ -669,6 +673,7 @@ describe('OptionsApp', () => {
     expect(search).toHaveAttribute('aria-activedescendant');
     expect(search).toHaveAttribute('aria-autocomplete', 'list');
     expect(screen.getAllByRole('option')[0]).toHaveAttribute('tabindex', '-1');
+    expect(screen.getAllByRole('option')[0]!.tagName).toBe('DIV');
 
     fireEvent.keyDown(search, { key: 'ArrowDown' });
     const secondDescendant = search.getAttribute('aria-activedescendant');
@@ -866,5 +871,203 @@ describe('OptionsApp', () => {
 
     fireEvent.change(testUrl, { target: { value: 'https://accounts.google.com/o/oauth2/auth' } });
     expect(screen.getByText(/Excluded.*transit/i)).toBeInTheDocument();
+
+    // All rule table headers have scope="col"
+    const headers = screen.getAllByRole('columnheader');
+    for (const th of headers) {
+      expect(th).toHaveAttribute('scope', 'col');
+    }
+  });
+
+  it('filters Popup recovery banner to ambiguous_restart only and implements WAI-ARIA 1.2 role="group", * expand, and type-ahead', () => {
+    const state = makeSampleState();
+    state.windows[0]!.groups.push({
+      nodeId: 'g-dev',
+      kind: 'group',
+      chromeGroupId: 30,
+      title: 'Development',
+      color: 'blue',
+      collapsed: true,
+      shared: false,
+      children: [
+        {
+          nodeId: 't-dev',
+          kind: 'tab',
+          tabId: 201,
+          title: 'PR #42',
+          url: 'https://github.com/acme/repo/pull/42',
+          active: false,
+          audible: false,
+          muted: false,
+          discarded: false,
+          collapsed: false,
+          children: [],
+        },
+      ],
+    });
+    state.windows.push({
+      windowId: 2,
+      focused: false,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [],
+    });
+    state.recoverySnapshots = [
+      { id: 'man-1', createdAt: 100, reason: 'manual', label: 'My Save', windowCount: 1, tabCount: 3, folderCount: 1 },
+      { id: 'imp-1', createdAt: 90, reason: 'imported', label: 'Imported', windowCount: 1, tabCount: 2, folderCount: 0 },
+    ];
+    const mock = createMockStore(state);
+    const { rerender } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    // Manual/imported snapshots do NOT show the Popup crash-recovery banner
+    expect(screen.queryByText(/snapshot available/i)).not.toBeInTheDocument();
+
+    // Adding an ambiguous_restart snapshot shows banner counting ambiguous entries only
+    const withAuto = {
+      ...state,
+      recoverySnapshots: [
+        ...state.recoverySnapshots,
+        { id: 'auto-1', createdAt: 80, reason: 'ambiguous_restart' as const, windowCount: 1, tabCount: 4, folderCount: 1 },
+      ],
+    };
+    const mock2 = createMockStore(withAuto);
+    rerender(<PopupApp store={mock2.store} currentWindowId={1} />);
+    expect(screen.getByText(/snapshot available/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\(1 of 3\)/)).not.toBeInTheDocument();
+
+    // Explicit role="group" on Browser windows and Pinned tabs strips
+    expect(screen.getByRole('group', { name: /browser windows/i })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /pinned tabs/i })).toBeInTheDocument();
+
+    // Pressing * on Research expands collapsed sibling group Development (30) and skips shared Team Sprint (20)
+    const resRow = screen.getByRole('treeitem', { name: /Research/i });
+    resRow.focus();
+    fireEvent.keyDown(resRow, { key: '*' });
+    expect(mock2.sendCommand).toHaveBeenCalledTimes(1);
+    expect(mock2.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 30,
+      collapsed: false,
+    });
+    expect(mock2.sendCommand).not.toHaveBeenCalledWith({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 20,
+      collapsed: false,
+    });
+
+    // Type-ahead: pressing 'd' jumps focus to Development treeitem
+    fireEvent.keyDown(resRow, { key: 'd' });
+    expect(screen.getByRole('treeitem', { name: /Development/i })).toHaveFocus();
+
+    // Command Palette scrolls active option into view on ArrowDown
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    try {
+      const searchBox = screen.getByLabelText(/search tabs or groups/i);
+      fireEvent.change(searchBox, { target: { value: '>' } });
+      fireEvent.keyDown(searchBox, { key: 'ArrowDown' });
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('renders live Decision Studio Snapshots panel with skip link, scrubbing toggle, export/import, and reusable snapshot actions', async () => {
+    const state = makeSampleState();
+    state.recoverySnapshots = [
+      { id: 'm-1', createdAt: 1700000000000, reason: 'manual', label: 'Release v1', scrubbedQueryParams: true, windowCount: 1, tabCount: 4, folderCount: 1 },
+      { id: 'i-1', createdAt: 1699999990000, reason: 'imported', label: 'Shared Setup', windowCount: 1, tabCount: 2, folderCount: 0 },
+      { id: 'a-1', createdAt: 1699999980000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 3, folderCount: 1 },
+    ];
+    const mock = createMockStore(state);
+    mock.sendCommand.mockImplementation(async (cmd) => {
+      if (cmd.type === 'exportSnapshotJson') {
+        return { ok: true, revision: 3, exportedJson: '{"format":"nested-tabs-snapshot","version":1}' };
+      }
+      return { ok: true, revision: 3, snapshotId: 'new-1' };
+    });
+
+    render(<OptionsApp store={mock.store} />);
+    const skipLink = screen.getByRole('link', { name: /skip to active panel/i });
+    expect(skipLink).toHaveAttribute('href', '#studio-panel-appearance');
+    expect(document.getElementById('studio-panel-appearance')).toHaveAttribute('tabindex', '-1');
+
+    // Tree & Worker panel only lists ambiguous_restart snapshots (never manual/imported)
+    fireEvent.click(screen.getByRole('tab', { name: /tree/i }));
+    const treePanel = document.getElementById('studio-panel-tree')!;
+    expect(treePanel).toHaveAttribute('tabindex', '-1');
+    expect(within(treePanel).getAllByRole('button', { name: /^Dismiss snapshot/i })).toHaveLength(1);
+    expect(within(treePanel).getByText(/3 tabs/i)).toBeInTheDocument();
+    expect(within(treePanel).queryByText(/4 tabs/i)).not.toBeInTheDocument();
+    expect(within(treePanel).queryByText(/2 tabs/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /snapshots/i }));
+    expect(skipLink).toHaveAttribute('href', '#studio-panel-snapshots');
+    expect(document.getElementById('studio-panel-snapshots')).toHaveAttribute('tabindex', '-1');
+    expect(screen.queryByText(/planned for v1\.0/i)).not.toBeInTheDocument();
+
+    expect(screen.getByText('Manual')).toBeInTheDocument();
+    expect(screen.getByText('Imported')).toBeInTheDocument();
+    expect(screen.getByText('Auto Recovery')).toBeInTheDocument();
+
+    // Save Manual Snapshot with query scrubbing toggled ON
+    fireEvent.click(screen.getByRole('switch', { name: /scrub url query parameters/i }));
+    fireEvent.change(screen.getByLabelText(/snapshot label/i), { target: { value: 'Release v1' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save manual snapshot/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'createManualSnapshot',
+      label: 'Release v1',
+      scrubQueryParams: true,
+    });
+
+    // Export Current Workspace JSON renders exportedJson preview
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /export current workspace json/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'exportSnapshotJson',
+      scrubQueryParams: true,
+      includeRules: true,
+    });
+    expect(screen.getByLabelText(/exported snapshot json/i)).toHaveValue(
+      '{"format":"nested-tabs-snapshot","version":1}',
+    );
+
+    // Import Snapshot dispatches importSnapshotJson
+    fireEvent.change(screen.getByLabelText(/snapshot json payload/i), {
+      target: { value: '{"version":1,"savedAt":1,"windows":[],"collapsedNodeIds":[]}' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^import snapshot$/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'importSnapshotJson',
+      json: '{"version":1,"savedAt":1,"windows":[],"collapsedNodeIds":[]}',
+      label: undefined,
+      scrubQueryParams: true,
+      importRules: true,
+    });
+
+    // Oversized file picker selection is rejected before reading and resets input value
+    const fileInput = screen.getByLabelText(/import snapshot json file/i) as HTMLInputElement;
+    const hugeFile = new File(['{}'], 'huge.json', { type: 'application/json' });
+    Object.defineProperty(hugeFile, 'size', { value: MAX_IMPORT_JSON_BYTES + 10 });
+    fireEvent.change(fileInput, { target: { files: [hugeFile] } });
+    expect(screen.getByRole('status')).toHaveTextContent(/exceeds maximum size/i);
+    expect(screen.getByLabelText(/snapshot json payload/i)).toHaveValue('');
+    expect(fileInput.value).toBe('');
+
+    // File read rejection surfaces a status message cleanly
+    const brokenFile = new File(['{}'], 'broken.json', { type: 'application/json' });
+    brokenFile.text = vi.fn().mockRejectedValue(new Error('disk error'));
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [brokenFile] } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/failed to read selected json file/i);
   });
 });

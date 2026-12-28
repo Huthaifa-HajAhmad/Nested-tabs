@@ -4,6 +4,7 @@ import { createWorkspaceController, hasRelevantTabUpdate } from '../../src/backg
 import { createWorkspacePersistence, type WorkspacePersistenceDriver } from '../../src/background/persistence';
 import {
   LOCAL_PREFERENCES_KEY,
+  LOCAL_RULES_KEY,
   SESSION_BINDINGS_KEY,
   SESSION_SUMMARY_KEY,
   type ServerMessage,
@@ -2294,5 +2295,292 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
     expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(true);
     expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
     expect(fake.groups.find((g) => g.id === 202)?.collapsed).toBe(false);
+  });
+});
+
+describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, and atomic import', () => {
+  it('saves scrubbed manual snapshot, retains manual/imported on restore, exports JSON, and imports rules atomically', async () => {
+    let nextTabId = 50;
+    let nextGroupId = 300;
+    const savedRecovery = new Map<string, StoredRecoverySnapshot>();
+    const driver: WorkspacePersistenceDriver = {
+      getLatest: async () => null,
+      putLatest: async () => {},
+      listRecovery: async () => Array.from(savedRecovery.values()),
+      getRecoveryById: async (id) => savedRecovery.get(id),
+      putRecovery: async (entry) => {
+        savedRecovery.set(entry.meta.id, entry);
+      },
+      deleteRecovery: async (id) => {
+        savedRecovery.delete(id);
+      },
+    };
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Roadmap', url: 'https://example.com/project/roadmap?token=secret123#priv', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Roadmap', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.createTab = async (props) => {
+      const tab = {
+        id: nextTabId++,
+        windowId: props.windowId ?? 1,
+        index: fake.tabs.length,
+        title: 'Restored',
+        url: props.url || 'about:blank',
+        pinned: false,
+        active: Boolean(props.active),
+        groupId: -1,
+        audible: false,
+        muted: false,
+        discarded: false,
+      };
+      fake.tabs.push(tab);
+      return tab;
+    };
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      return gid;
+    };
+    fake.adapter.updateTabGroupMeta = async (gid, props) => {
+      const g = fake.groups.find((x) => x.id === gid);
+      if (!g) return;
+      if (props.title !== undefined) g.title = props.title;
+      if (props.color !== undefined) g.color = props.color;
+      if (props.collapsed !== undefined) g.collapsed = props.collapsed;
+    };
+
+    const controller = createWorkspaceController(fake.adapter, {
+      persistence: createWorkspacePersistence(driver),
+    });
+    await controller.hydrate();
+    await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'example.com/project/*',
+      groupTitle: 'Roadmap',
+      color: 'blue',
+    });
+
+    // Save scrubbed manual snapshot
+    const manualRes = await controller.executeCommand({
+      type: 'createManualSnapshot',
+      label: 'Sprint Backup',
+      scrubQueryParams: true,
+    });
+    expect(manualRes.ok).toBe(true);
+    expect(manualRes.snapshotId).toBeTruthy();
+    expect(manualRes.affectedCount).toBe(1);
+    const manualSnapId = manualRes.snapshotId!;
+    const storedManual = savedRecovery.get(manualSnapId)!;
+    expect(storedManual.meta.reason).toBe('manual');
+    expect(storedManual.meta.label).toBe('Sprint Backup');
+    expect(storedManual.meta.scrubbedQueryParams).toBe(true);
+    const storedTab = storedManual.snapshot.windows[0]!.groups[0]!.children[0]!;
+    expect(storedTab.kind === 'tab' ? storedTab.rawUrl : '').toBe('https://example.com/project/roadmap');
+
+    // Restore manual snapshot -> retained in savedRecovery for reuse
+    const restoreManual = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: manualSnapId,
+    });
+    expect(restoreManual.ok).toBe(true);
+    expect(savedRecovery.has(manualSnapId)).toBe(true);
+
+    // Export missing snapshotId fails with SNAPSHOT_NOT_FOUND
+    const expMissing = await controller.executeCommand({
+      type: 'exportSnapshotJson',
+      snapshotId: 'missing-id',
+    });
+    expect(expMissing.ok).toBe(false);
+    expect(expMissing.error?.code).toBe('SNAPSHOT_NOT_FOUND');
+
+    // Export live workspace JSON with scrubQueryParams & includeRules
+    const expLive = await controller.executeCommand({
+      type: 'exportSnapshotJson',
+      scrubQueryParams: true,
+      includeRules: true,
+    });
+    expect(expLive.ok).toBe(true);
+    expect(expLive.exportedJson).toBeTruthy();
+    expect(expLive.exportedJson).toContain('https://example.com/project/roadmap');
+    expect(expLive.exportedJson).not.toContain('secret123');
+    expect(expLive.exportedJson).not.toContain('#priv');
+
+    // Reject atomic import when bundled rule uses bare private suffix *.github.io/*
+    const badBundle = JSON.parse(expLive.exportedJson!);
+    badBundle.groupingRules = [
+      { id: 'bad-r', pattern: '*.github.io/*', groupTitle: 'Bad', color: 'red', priority: 1, enabled: true },
+    ];
+    const snapCountBefore = savedRecovery.size;
+    const badImport = await controller.executeCommand({
+      type: 'importSnapshotJson',
+      json: JSON.stringify(badBundle),
+      importRules: true,
+    });
+    expect(badImport.ok).toBe(false);
+    expect(savedRecovery.size).toBe(snapCountBefore);
+
+    // Valid import merges deduplicated rules and saves imported snapshot (retained on restore)
+    const goodBundle = JSON.parse(expLive.exportedJson!);
+    goodBundle.groupingRules = [
+      ...goodBundle.groupingRules,
+      { id: 'new-r', pattern: 'docs.rs/*', groupTitle: 'Rust', color: 'orange', priority: 2, enabled: true },
+    ];
+    const goodImport = await controller.executeCommand({
+      type: 'importSnapshotJson',
+      json: JSON.stringify(goodBundle),
+      label: 'Imported Clean',
+      scrubQueryParams: true,
+      importRules: true,
+    });
+    expect(goodImport.ok).toBe(true);
+    expect(goodImport.snapshotId).toBeTruthy();
+    expect(controller.getState().groupingRules).toHaveLength(2);
+    expect(savedRecovery.get(goodImport.snapshotId!)?.meta.reason).toBe('imported');
+
+    const restoreImported = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: goodImport.snapshotId!,
+    });
+    expect(restoreImported.ok).toBe(true);
+    expect(savedRecovery.has(goodImport.snapshotId!)).toBe(true);
+
+    // Auto ambiguous_restart snapshot IS still deleted on full restore
+    savedRecovery.set('auto-1', {
+      meta: { id: 'auto-1', createdAt: 1, reason: 'ambiguous_restart', windowCount: 1, tabCount: 1, folderCount: 0 },
+      snapshot: storedManual.snapshot,
+    });
+    const restoreAuto = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: 'auto-1',
+    });
+    expect(restoreAuto.ok).toBe(true);
+    expect(savedRecovery.has('auto-1')).toBe(false);
+  });
+
+  it('avoids partial commits when setLocalStorage or saveRecoverySnapshot fails during importSnapshotJson', async () => {
+    const savedRecovery = new Map<string, StoredRecoverySnapshot>();
+    let failPutRecoveryOnce = false;
+    const driver: WorkspacePersistenceDriver = {
+      getLatest: async () => null,
+      putLatest: async () => {},
+      listRecovery: async () => Array.from(savedRecovery.values()),
+      getRecoveryById: async (id) => savedRecovery.get(id),
+      putRecovery: async (entry) => {
+        if (failPutRecoveryOnce) {
+          failPutRecoveryOnce = false;
+          throw new Error('IDB_ABORT');
+        }
+        savedRecovery.set(entry.meta.id, entry);
+      },
+      deleteRecovery: async (id) => {
+        savedRecovery.delete(id);
+      },
+    };
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Roadmap',
+          url: 'https://example.com/project/roadmap',
+          pinned: false,
+          active: true,
+          groupId: 10,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Roadmap', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    const origSetLocal = fake.adapter.setLocalStorage;
+    let failSetLocalOnce = false;
+    let captureRulesWrite = false;
+    let lastAttemptedRulesWrite: unknown = null;
+    fake.adapter.setLocalStorage = async (k, val) => {
+      if (captureRulesWrite && k === LOCAL_RULES_KEY && lastAttemptedRulesWrite === null) {
+        lastAttemptedRulesWrite = structuredClone(val);
+      }
+      if (failSetLocalOnce && k === LOCAL_RULES_KEY) {
+        failSetLocalOnce = false;
+        throw new Error('QUOTA_EXCEEDED');
+      }
+      await origSetLocal(k, val);
+    };
+
+    const controller = createWorkspaceController(fake.adapter, {
+      persistence: createWorkspacePersistence(driver),
+    });
+    await controller.hydrate();
+    await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'example.com/project/*',
+      groupTitle: 'Roadmap',
+      color: 'blue',
+    });
+
+    const exp = await controller.executeCommand({
+      type: 'exportSnapshotJson',
+      scrubQueryParams: true,
+      includeRules: true,
+    });
+    expect(exp.ok).toBe(true);
+    const bundle = JSON.parse(exp.exportedJson!);
+    bundle.groupingRules = [
+      ...bundle.groupingRules,
+      { id: 'new-r', pattern: 'docs.rs/*', groupTitle: 'Rust', color: 'orange', priority: 2, enabled: true },
+    ];
+    const priorRules = structuredClone(controller.getState().groupingRules);
+    const priorRev = controller.getState().revision;
+
+    // Case A: setLocalStorage fails before saveRecoverySnapshot -> no snapshot saved, no revision bump
+    failSetLocalOnce = true;
+    const resLocalFail = await controller.executeCommand({
+      type: 'importSnapshotJson',
+      json: JSON.stringify(bundle),
+      importRules: true,
+    });
+    expect(resLocalFail.ok).toBe(false);
+    expect(resLocalFail.error?.code).toBe('STORAGE_WRITE_FAILED');
+    expect(savedRecovery.size).toBe(0);
+    expect(controller.getState().revision).toBe(priorRev);
+
+    // Case B: saveRecoverySnapshot fails after setLocalStorage -> rules & localStorage rolled back
+    captureRulesWrite = true;
+    lastAttemptedRulesWrite = null;
+    failPutRecoveryOnce = true;
+    const resIdbFail = await controller.executeCommand({
+      type: 'importSnapshotJson',
+      json: JSON.stringify(bundle),
+      importRules: true,
+    });
+    expect(resIdbFail.ok).toBe(false);
+    expect(resIdbFail.error?.code).toBe('STORAGE_WRITE_FAILED');
+    expect(savedRecovery.size).toBe(0);
+    expect(controller.getState().groupingRules).toEqual(priorRules);
+    expect(fake.local.get(LOCAL_RULES_KEY)).toEqual(priorRules);
+    expect(controller.getState().revision).toBe(priorRev);
+
+    // Delayed storage.onChanged echo for the rolled-back candidate write must still be suppressed
+    expect(lastAttemptedRulesWrite).not.toBeNull();
+    controller.handleExternalEvent({
+      type: 'rules.changed',
+      value: lastAttemptedRulesWrite,
+    });
+    await controller.flushPendingReconcile();
+    expect(controller.getState().groupingRules).toEqual(priorRules);
   });
 });

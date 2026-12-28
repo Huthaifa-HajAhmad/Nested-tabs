@@ -22,6 +22,7 @@ export interface PaletteContext {
 }
 
 const INLINE_GROUP_TITLE_RE = /^(?:new\s+tab\s+in\s+new\s+group|new\s+group|group)\s*:\s*(.*)$/i;
+const INLINE_SNAPSHOT_LABEL_RE = /^(?:save\s+snapshot|snapshot)\s*:\s*(.*)$/i;
 
 export function parseNewGroupCommandTitle(rawQuery: string): string {
   const trimmed = rawQuery.trim();
@@ -29,6 +30,14 @@ export function parseNewGroupCommandTitle(rawQuery: string): string {
   if (!match) return 'New Group';
   const title = (match[1] ?? '').trim();
   return title.length > 0 ? title : 'New Group';
+}
+
+export function parseSnapshotCommandLabel(rawQuery: string): string | undefined {
+  const trimmed = rawQuery.trim();
+  const match = INLINE_SNAPSHOT_LABEL_RE.exec(trimmed);
+  if (!match) return undefined;
+  const label = (match[1] ?? '').trim();
+  return label.length > 0 ? label : undefined;
 }
 
 export function buildPaletteCommands(
@@ -39,6 +48,8 @@ export function buildPaletteCommands(
   const trimmed = rawQuery.trim();
   const hasInlineTitle = INLINE_GROUP_TITLE_RE.test(trimmed);
   const newGroupTitle = parseNewGroupCommandTitle(trimmed);
+  const hasInlineSnapshot = INLINE_SNAPSHOT_LABEL_RE.test(trimmed);
+  const snapshotLabel = parseSnapshotCommandLabel(trimmed);
   const keepOpen = new Set(preferences.focus.keepOpenGroupIds);
 
   const items: PaletteCommandItem[] = [
@@ -185,8 +196,27 @@ export function buildPaletteCommands(
     });
   }
 
-  items.push({
-    id: 'open-options',
+  items.push(
+    {
+      id: 'save-workspace-snapshot',
+      label:
+        hasInlineSnapshot && snapshotLabel
+          ? `Save workspace snapshot "${snapshotLabel}"`
+          : 'Save workspace snapshot',
+      subtitle: hasInlineSnapshot
+        ? 'Saves reusable IndexedDB snapshot'
+        : 'Tip: snapshot: Label',
+      keywords: 'snapshot backup save export workspace',
+      action: {
+        type: 'command',
+        command: {
+          type: 'createManualSnapshot',
+          ...(snapshotLabel ? { label: snapshotLabel } : {}),
+        },
+      },
+    },
+    {
+      id: 'open-options',
     label: 'Open Options & Decision Studio',
     subtitle: 'Manage Focus Mode, Rules, and Snapshots',
     keywords: 'options settings studio rules preferences',
@@ -204,6 +234,9 @@ export function filterPaletteCommands(
   if (!q) return items;
   if (INLINE_GROUP_TITLE_RE.test(q)) {
     return items.filter((item) => item.id === 'new-tab-in-new-group');
+  }
+  if (INLINE_SNAPSHOT_LABEL_RE.test(q)) {
+    return items.filter((item) => item.id === 'save-workspace-snapshot');
   }
   const tokens = q.split(/\s+/).filter(Boolean);
   return items.filter((item) => {

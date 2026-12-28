@@ -115,3 +115,24 @@ body,
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -1px;
+  }
+  [aria-selected='true'],
+  [aria-pressed='true'] {
+    outline: 1px solid Highlight;
+  }
+}

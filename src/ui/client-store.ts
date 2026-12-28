@@ -39,6 +39,8 @@ export interface CommandResult {
   ok: boolean;
   revision?: number;
   affectedCount?: number;
+  exportedJson?: string;
+  snapshotId?: string;
   error?: CommandError;
 }
 
@@ -220,6 +222,8 @@ export function createWorkspaceClientStore(
             ok: msg.ok,
             revision: msg.revision,
             ...(msg.affectedCount !== undefined ? { affectedCount: msg.affectedCount } : {}),
+            ...(msg.exportedJson !== undefined ? { exportedJson: msg.exportedJson } : {}),
+            ...(msg.snapshotId !== undefined ? { snapshotId: msg.snapshotId } : {}),
             ...(msg.error ? { error: msg.error } : {}),
           });
         }
@@ -272,6 +276,8 @@ export function createWorkspaceClientStore(
         ok: resp.ok,
         revision: resp.revision,
         ...(resp.affectedCount !== undefined ? { affectedCount: resp.affectedCount } : {}),
+        ...(resp.exportedJson !== undefined ? { exportedJson: resp.exportedJson } : {}),
+        ...(resp.snapshotId !== undefined ? { snapshotId: resp.snapshotId } : {}),
         ...(resp.error ? { error: resp.error } : {}),
       };
     }

@@ -134,10 +134,14 @@ export interface LiveBindingMap {
   groupToNodeId: Record<string, string>;
 }
 
+export type SnapshotReason = 'ambiguous_restart' | 'manual' | 'imported';
+
 export interface RecoverySnapshotMeta {
   id: string;
   createdAt: number;
-  reason: 'ambiguous_restart' | 'manual';
+  reason: SnapshotReason;
+  label?: string;
+  scrubbedQueryParams?: boolean;
   windowCount: number;
   tabCount: number;
   folderCount: number;

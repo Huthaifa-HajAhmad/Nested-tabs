@@ -30,6 +30,12 @@ import {
   evaluateUrlAgainstRules,
 } from '../core/rules';
 import { DEFAULT_PREFERENCES, mergePreferences, parseGroupingRules } from '../core/schemas';
+import {
+  buildExportWorkspaceBundle,
+  MAX_GROUPING_RULES,
+  parseImportedWorkspaceBundle,
+  scrubSnapshotUrls,
+} from '../core/snapshots';
 import { planMinimalContiguousMoves, computeLisKeepSet } from '../core/lis';
 import {
   closeSubtreeInWindow,
@@ -96,6 +102,8 @@ export interface CommandOutcome {
   ok: boolean;
   revision: number;
   affectedCount?: number;
+  exportedJson?: string;
+  snapshotId?: string;
   error?: CommandError;
 }
 
@@ -2450,11 +2458,252 @@ export function createWorkspaceController(
             };
           }
 
-          const nextMetas = await persistence.deleteRecoverySnapshot(command.snapshotId);
-          state = { ...state, recoverySnapshots: nextMetas };
+          if (stored.meta.reason === 'ambiguous_restart') {
+            const nextMetas = await persistence.deleteRecoverySnapshot(command.snapshotId);
+            state = { ...state, recoverySnapshots: nextMetas };
+          }
           await reconcileFromChromeLocked(mergedPrevWindows, false);
           await saveDurableNow();
           return { ok: true, revision: state.revision };
+        }
+        case 'createManualSnapshot': {
+          if (!persistence) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'UNSUPPORTED', message: 'Snapshot persistence is unavailable.' },
+            };
+          }
+          const now = adapter.now();
+          const rawSnap = serializeWorkspaceForPersistence(state.windows, collapsedNodeIds, now);
+          const scrubQueryParams = Boolean(command.scrubQueryParams);
+          const snapshot = scrubSnapshotUrls(rawSnap, scrubQueryParams);
+          const counts = computeSnapshotCounts(snapshot);
+          const id =
+            typeof globalThis.crypto?.randomUUID === 'function'
+              ? globalThis.crypto.randomUUID()
+              : `snap-${now}-${counts.tabCount}`;
+          const label = command.label?.trim() || 'Manual snapshot';
+          const nextMetas = await persistence.saveRecoverySnapshot({
+            meta: {
+              id,
+              createdAt: now,
+              reason: 'manual',
+              label,
+              scrubbedQueryParams: scrubQueryParams,
+              ...counts,
+            },
+            snapshot,
+          });
+          const baseRevision = state.revision;
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            recoverySnapshots: nextMetas,
+            lastUpdatedAt: now,
+          };
+          await persistSessionSummary();
+          broadcastPatch(baseRevision);
+          return {
+            ok: true,
+            revision: state.revision,
+            snapshotId: id,
+            affectedCount: counts.tabCount,
+          };
+        }
+        case 'exportSnapshotJson': {
+          const now = adapter.now();
+          let snapshot: PersistedWorkspaceSnapshot;
+          let label: string | undefined;
+          if (command.snapshotId) {
+            if (!persistence) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'UNSUPPORTED', message: 'Snapshot persistence is unavailable.' },
+              };
+            }
+            const stored = await persistence.getRecoverySnapshot(command.snapshotId);
+            if (!stored) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'SNAPSHOT_NOT_FOUND', message: 'Snapshot not found.' },
+              };
+            }
+            snapshot = stored.snapshot;
+            label = stored.meta.label;
+          } else {
+            snapshot = serializeWorkspaceForPersistence(state.windows, collapsedNodeIds, now);
+          }
+          const bundle = buildExportWorkspaceBundle({
+            snapshot,
+            groupingRules: command.includeRules === false ? [] : (state.groupingRules ?? []),
+            ...(label ? { label } : {}),
+            scrubQueryParams: Boolean(command.scrubQueryParams),
+            exportedAt: now,
+          });
+          return {
+            ok: true,
+            revision: state.revision,
+            exportedJson: JSON.stringify(bundle, null, 2),
+          };
+        }
+        case 'importSnapshotJson': {
+          if (!persistence) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'UNSUPPORTED', message: 'Snapshot persistence is unavailable.' },
+            };
+          }
+          const parsed = parseImportedWorkspaceBundle(command.json, {
+            scrubQueryParams: command.scrubQueryParams,
+          });
+          if (!parsed.ok) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: parsed.code, message: parsed.message },
+            };
+          }
+
+          let nextRulesToPersist: GroupingRule[] | null = null;
+          if (command.importRules && parsed.groupingRules.length > 0) {
+            // Validate ALL incoming rules atomically before mutating snapshots or storage
+            for (const rule of parsed.groupingRules) {
+              const prioCheck = validateRulePriority(rule.priority);
+              if (!prioCheck.ok) {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'INVALID_PRIORITY', message: prioCheck.message },
+                };
+              }
+              if (!rule.groupTitle.trim()) {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'INVALID_TITLE', message: 'Imported rule group title is required.' },
+                };
+              }
+              const compiled = compileGroupingRule(rule, validateDomainWithTldts);
+              if (!compiled.ok) {
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'INVALID_RULE_PATTERN', message: compiled.message },
+                };
+              }
+            }
+
+            const existing = state.groupingRules ?? [];
+            const existingIds = new Set(existing.map((r) => r.id));
+            const ruleKey = (r: GroupingRule) =>
+              `${r.pattern.trim().toLowerCase()}|${r.groupTitle.trim().toLowerCase()}|${(r.folderTitle ?? '').trim().toLowerCase()}`;
+            const seenKeys = new Set(existing.map(ruleKey));
+            const merged: GroupingRule[] = [...existing];
+            for (const incoming of parsed.groupingRules) {
+              if (merged.length >= MAX_GROUPING_RULES) break;
+              const k = ruleKey(incoming);
+              if (seenKeys.has(k)) continue;
+              seenKeys.add(k);
+              const nextId = existingIds.has(incoming.id)
+                ? typeof globalThis.crypto?.randomUUID === 'function'
+                  ? globalThis.crypto.randomUUID()
+                  : `imp-rule-${adapter.now()}-${merged.length}`
+                : incoming.id;
+              existingIds.add(nextId);
+              merged.push({ ...incoming, id: nextId });
+            }
+            if (merged.length !== existing.length) {
+              nextRulesToPersist = merged;
+            }
+          }
+
+          const prevRules = state.groupingRules ?? [];
+          const prevRulesSig = JSON.stringify(prevRules);
+          let validatedRules: GroupingRule[] | null = null;
+          if (nextRulesToPersist) {
+            const candidate = parseGroupingRules(nextRulesToPersist);
+            const candidateSig = JSON.stringify(candidate);
+            if (candidateSig !== prevRulesSig) {
+              recordLocalEcho(pendingLocalRuleEchoes, candidateSig);
+              try {
+                await adapter.setLocalStorage(LOCAL_RULES_KEY, candidate);
+                validatedRules = candidate;
+              } catch (err) {
+                consumeLocalEcho(pendingLocalRuleEchoes, candidateSig);
+                return {
+                  ok: false,
+                  revision: state.revision,
+                  error: {
+                    code: 'STORAGE_WRITE_FAILED',
+                    message: err instanceof Error ? err.message : String(err),
+                  },
+                };
+              }
+            }
+          }
+
+          const now = adapter.now();
+          const counts = computeSnapshotCounts(parsed.snapshot);
+          const id =
+            typeof globalThis.crypto?.randomUUID === 'function'
+              ? globalThis.crypto.randomUUID()
+              : `imp-${now}-${counts.tabCount}`;
+          const label = command.label?.trim() || parsed.label || 'Imported snapshot';
+          let nextMetas: RecoverySnapshotMeta[];
+          try {
+            nextMetas = await persistence.saveRecoverySnapshot({
+              meta: {
+                id,
+                createdAt: now,
+                reason: 'imported',
+                label,
+                scrubbedQueryParams: parsed.scrubbedQueryParams,
+                ...counts,
+              },
+              snapshot: parsed.snapshot,
+            });
+            if (!nextMetas.some((m) => m.id === id)) {
+              throw new Error('Failed to persist imported snapshot to IndexedDB.');
+            }
+          } catch (err) {
+            if (validatedRules !== null) {
+              recordLocalEcho(pendingLocalRuleEchoes, prevRulesSig);
+              try {
+                await adapter.setLocalStorage(LOCAL_RULES_KEY, prevRules);
+              } catch (rollbackErr) {
+                consumeLocalEcho(pendingLocalRuleEchoes, prevRulesSig);
+                console.warn('[nested-tabs] Failed to roll back grouping rules:', rollbackErr);
+              }
+            }
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'STORAGE_WRITE_FAILED',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
+          const baseRevision = state.revision;
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            recoverySnapshots: nextMetas,
+            ...(validatedRules !== null ? { groupingRules: validatedRules } : {}),
+            lastUpdatedAt: now,
+          };
+          await persistSessionSummary();
+          broadcastPatch(baseRevision);
+          return {
+            ok: true,
+            revision: state.revision,
+            snapshotId: id,
+            affectedCount: counts.tabCount,
+          };
         }
         case 'toggleGroupKeepOpen': {
           let foundGroup = false;
@@ -3165,6 +3414,8 @@ export function createWorkspaceController(
           ok: outcome.ok,
           revision: outcome.revision,
           ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
+          ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
+          ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
         };
         client.send(ack);

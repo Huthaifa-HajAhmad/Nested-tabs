@@ -106,26 +106,26 @@ if (Array.isArray(manifest.host_permissions) && manifest.host_permissions.length
   fail('host_permissions must be empty/absent');
 }
 if (Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.length > 0) {
-  fail('optional_permissions must be empty/absent in v0.4');
+  fail('optional_permissions must be empty/absent in v1.0');
 }
 if (
   Array.isArray(manifest.optional_host_permissions) &&
   manifest.optional_host_permissions.length > 0
 ) {
-  fail('optional_host_permissions must be empty/absent in v0.4');
+  fail('optional_host_permissions must be empty/absent in v1.0');
 }
 if (manifest.externally_connectable !== undefined) {
-  fail('externally_connectable must be absent in v0.4');
+  fail('externally_connectable must be absent in v1.0');
 }
 
 const allowedPerms = new Set(['tabs', 'tabGroups', 'storage', 'webNavigation']);
 const perms = manifest.permissions ?? [];
 if (!Array.isArray(perms) || perms.length !== allowedPerms.size || new Set(perms).size !== allowedPerms.size) {
-  fail(`permissions must match v0.4 allowlist exactly, got ${JSON.stringify(perms)}`);
+  fail(`permissions must match v1.0 allowlist exactly, got ${JSON.stringify(perms)}`);
 }
 for (const perm of perms) {
   if (!allowedPerms.has(perm)) {
-    fail(`Unexpected permission in v0.4 manifest.json: ${perm}`);
+    fail(`Unexpected permission in v1.0 manifest.json: ${perm}`);
   }
 }
 
@@ -134,7 +134,7 @@ const stripped = stripJsCommentsPreservingStrings(swSource);
 if (/\bimport\s*\(/.test(stripped)) {
   fail('dist/background.js contains a dynamic import() expression');
 }
-if (/(?:^|[;\n])\s*import\s*(?:["'{*]|[\w$])/m.test(stripped)) {
+if (/(?:^|[;}\n])\s*import(?:\s+[\w$]|\s*["'{*])/m.test(stripped)) {
   fail('dist/background.js contains an external static import statement (must be self-contained)');
 }
 for (const forbiddenSwMarker of ['dropTargetForElements', '@atlaskit/pragmatic-drag-and-drop']) {

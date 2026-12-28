@@ -730,4 +730,33 @@ describe('createWorkspacePersistence', () => {
       (globalThis as unknown as { indexedDB: unknown }).indexedDB = savedIndexedDb;
     }
   });
+
+  it('evicts ambiguous_restart snapshots separately so they never evict manual or imported user snapshots', async () => {
+    const driver = createMemoryDriver();
+    const persistence = createWorkspacePersistence(driver);
+    const snap: PersistedWorkspaceSnapshot = { version: 1, savedAt: 1, windows: [], collapsedNodeIds: [] };
+
+    await persistence.saveRecoverySnapshot({
+      meta: { id: 'user-manual', createdAt: 1, reason: 'manual', label: 'My Backup', windowCount: 1, tabCount: 1, folderCount: 0 },
+      snapshot: snap,
+    });
+    await persistence.saveRecoverySnapshot({
+      meta: { id: 'user-import', createdAt: 2, reason: 'imported', label: 'Imported', windowCount: 1, tabCount: 1, folderCount: 0 },
+      snapshot: snap,
+    });
+
+    for (let i = 1; i <= 12; i++) {
+      await persistence.saveRecoverySnapshot({
+        meta: { id: `auto-${i}`, createdAt: 100 + i, reason: 'ambiguous_restart', windowCount: 1, tabCount: 1, folderCount: 0 },
+        snapshot: { ...snap, savedAt: 100 + i },
+      });
+    }
+
+    const metas = await persistence.listRecoveryMetas();
+    expect(metas.some((m) => m.id === 'user-manual')).toBe(true);
+    expect(metas.some((m) => m.id === 'user-import')).toBe(true);
+    expect(metas.filter((m) => m.reason === 'ambiguous_restart')).toHaveLength(MAX_RECOVERY_SNAPSHOTS);
+    expect(metas.some((m) => m.id === 'auto-1')).toBe(false);
+    expect(metas.some((m) => m.id === 'auto-2')).toBe(false);
+  });
 });

@@ -14,6 +14,7 @@ import {
 import type { RecoverySnapshotMeta } from '../core/types';
 
 export const MAX_RECOVERY_SNAPSHOTS = 10;
+export const MAX_USER_SNAPSHOTS = 25;
 const DB_NAME = 'nested-tabs-db';
 const DB_VERSION = 2;
 const STORE_STATE = 'workspace_state';
@@ -115,12 +116,21 @@ export function createWorkspacePersistence(
       try {
         await driver.putRecovery(entry);
         const all = await loadAllValidRecovery();
-        if (all.length > MAX_RECOVERY_SNAPSHOTS) {
-          const surplus = all.slice(MAX_RECOVERY_SNAPSHOTS);
-          for (const old of surplus) {
+        const autoEntries = all.filter((x) => x.meta.reason === 'ambiguous_restart');
+        const userEntries = all.filter((x) => x.meta.reason !== 'ambiguous_restart');
+        const toDelete: StoredRecoverySnapshot[] = [];
+        if (autoEntries.length > MAX_RECOVERY_SNAPSHOTS) {
+          toDelete.push(...autoEntries.slice(MAX_RECOVERY_SNAPSHOTS));
+        }
+        if (userEntries.length > MAX_USER_SNAPSHOTS) {
+          toDelete.push(...userEntries.slice(MAX_USER_SNAPSHOTS));
+        }
+        if (toDelete.length > 0) {
+          const deleteIds = new Set(toDelete.map((x) => x.meta.id));
+          for (const old of toDelete) {
             await driver.deleteRecovery(old.meta.id);
           }
-          return all.slice(0, MAX_RECOVERY_SNAPSHOTS).map((x) => x.meta);
+          return all.filter((x) => !deleteIds.has(x.meta.id)).map((x) => x.meta);
         }
         return all.map((x) => x.meta);
       } catch (err) {

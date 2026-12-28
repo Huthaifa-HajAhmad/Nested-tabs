@@ -16,6 +16,7 @@ import {
   TRANSIT_HOSTS,
 } from '../core/rules';
 import { DEFAULT_PREFERENCES } from '../core/schemas';
+import { MAX_IMPORT_JSON_BYTES } from '../core/snapshots';
 import { countTabsInWindow } from '../core/tree';
 import type {
   ActiveRowStyle,
@@ -88,11 +89,25 @@ const STUDIO_TABS: Array<{ id: StudioTabId; label: string; phase?: string; descr
   {
     id: 'snapshots',
     label: 'Snapshots',
-    phase: 'v1.0',
-    description:
-      'IndexedDB workspace snapshots and JSON export/import with optional query-parameter scrubbing for privacy.',
   },
 ];
+
+function triggerJsonDownload(filename: string, content: string) {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+  try {
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    // Headless / jsdom fallback keeps JSON preview textarea populated
+  }
+}
 
 export function OptionsApp({ store }: OptionsAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
@@ -105,12 +120,23 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const [ruleFormError, setRuleFormError] = useState<string | null>(null);
   const [testUrl, setTestUrl] = useState('');
   const [applyStatus, setApplyStatus] = useState<string | null>(null);
+  const [snapLabel, setSnapLabel] = useState('');
+  const [scrubQueryParams, setScrubQueryParams] = useState(false);
+  const [includeRulesOnExport, setIncludeRulesOnExport] = useState(true);
+  const [exportedJson, setExportedJson] = useState('');
+  const [importJsonText, setImportJsonText] = useState('');
+  const [importRulesOnImport, setImportRulesOnImport] = useState(true);
+  const [snapStatus, setSnapStatus] = useState<string | null>(null);
   const tabRefs = useRef(new Map<StudioTabId, HTMLButtonElement>());
 
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
   const { appearance, behavior, focus } = preferences;
   const densityMeta = DENSITY_CONFIG[appearance.density];
   const groupingRules = state?.groupingRules ?? [];
+  const autoRecoverySnapshots = useMemo(
+    () => (state?.recoverySnapshots ?? []).filter((s) => s.reason === 'ambiguous_restart'),
+    [state?.recoverySnapshots],
+  );
 
   const sortedRules = useMemo(() => sortGroupingRules(groupingRules), [groupingRules]);
 
@@ -257,6 +283,66 @@ export function OptionsApp({ store }: OptionsAppProps) {
     }
   }
 
+  async function handleSaveManualSnapshot() {
+    setSnapStatus(null);
+    const res = await store.sendCommand({
+      type: 'createManualSnapshot',
+      ...(snapLabel.trim() ? { label: snapLabel.trim() } : {}),
+      scrubQueryParams,
+    });
+    if (res.ok) {
+      setSnapLabel('');
+      setSnapStatus(
+        scrubQueryParams
+          ? 'Saved privacy-scrubbed manual snapshot to IndexedDB.'
+          : 'Saved manual snapshot to IndexedDB.',
+      );
+    }
+  }
+
+  async function handleExportSnapshot(snapshotId?: string) {
+    setSnapStatus(null);
+    const res = await store.sendCommand({
+      type: 'exportSnapshotJson',
+      ...(snapshotId ? { snapshotId } : {}),
+      scrubQueryParams,
+      includeRules: includeRulesOnExport,
+    });
+    if (res.ok && res.exportedJson) {
+      setExportedJson(res.exportedJson);
+      triggerJsonDownload(
+        snapshotId ? `nested-tabs-${snapshotId}.json` : 'nested-tabs-workspace.json',
+        res.exportedJson,
+      );
+      setSnapStatus(
+        scrubQueryParams
+          ? 'Exported privacy-scrubbed snapshot JSON.'
+          : 'Exported snapshot JSON.',
+      );
+    }
+  }
+
+  async function handleImportSnapshot() {
+    setSnapStatus(null);
+    const trimmed = importJsonText.trim();
+    if (!trimmed) {
+      setSnapStatus('Paste snapshot JSON or choose a file first.');
+      return;
+    }
+    const res = await store.sendCommand({
+      type: 'importSnapshotJson',
+      json: trimmed,
+      label: snapLabel.trim() || undefined,
+      scrubQueryParams,
+      importRules: importRulesOnImport,
+    });
+    if (res.ok) {
+      setImportJsonText('');
+      setSnapLabel('');
+      setSnapStatus('Imported snapshot into IndexedDB.');
+    }
+  }
+
   const roadmapTab = STUDIO_TABS.find((t) => t.id === activeTab && t.phase);
 
   return (
@@ -264,6 +350,9 @@ export function OptionsApp({ store }: OptionsAppProps) {
       className={styles.shell}
       data-theme={appearance.theme === 'auto' ? undefined : appearance.theme}
     >
+      <a href={`#studio-panel-${activeTab}`} className={styles.skipLink}>
+        Skip to active panel
+      </a>
       <header className={styles.header}>
         <div className={styles.brand}>
           <span className={styles.mark} aria-hidden="true">
@@ -272,7 +361,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v0.4 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v1.0 · {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -327,6 +416,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           {activeTab === 'appearance' && (
             <section
               id="studio-panel-appearance"
+              tabIndex={-1}
               className={styles.card}
               role="tabpanel"
               aria-labelledby="studio-tab-appearance"
@@ -463,6 +553,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           {activeTab === 'tree' && (
             <section
               id="studio-panel-tree"
+              tabIndex={-1}
               className={styles.card}
               role="tabpanel"
               aria-labelledby="studio-tab-tree"
@@ -526,7 +617,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
                 </div>
               </div>
 
-              {(state?.recoverySnapshots?.length ?? 0) > 0 && (
+              {autoRecoverySnapshots.length > 0 && (
                 <div className={styles.fieldRow}>
                   <div className={styles.fieldLabel}>
                     <strong>Recoverable Restart Snapshots</strong>
@@ -537,7 +628,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
                     </span>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {state!.recoverySnapshots!.map((snap, idx) => (
+                    {autoRecoverySnapshots.map((snap, idx) => (
                       <div key={snap.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <span style={{ fontSize: 12 }}>
                           {snap.tabCount} tabs · {snap.folderCount} folders
@@ -600,6 +691,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           {activeTab === 'focus' && (
             <section
               id="studio-panel-focus"
+              tabIndex={-1}
               className={styles.card}
               role="tabpanel"
               aria-labelledby="studio-tab-focus"
@@ -735,6 +827,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           {activeTab === 'rules' && (
             <section
               id="studio-panel-rules"
+              tabIndex={-1}
               className={styles.card}
               role="tabpanel"
               aria-labelledby="studio-tab-rules"
@@ -766,12 +859,12 @@ export function OptionsApp({ store }: OptionsAppProps) {
                 <table className={styles.rulesTable} aria-label="Explicit grouping rules">
                   <thead>
                     <tr>
-                      <th>#</th>
-                      <th>Pattern</th>
-                      <th>Target</th>
-                      <th>Status</th>
-                      <th>On</th>
-                      <th>Actions</th>
+                      <th scope="col">#</th>
+                      <th scope="col">Pattern</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">On</th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -979,9 +1072,240 @@ export function OptionsApp({ store }: OptionsAppProps) {
             </section>
           )}
 
+          {activeTab === 'snapshots' && (
+            <section
+              id="studio-panel-snapshots"
+              tabIndex={-1}
+              className={styles.card}
+              role="tabpanel"
+              aria-labelledby="studio-tab-snapshots"
+            >
+              <div>
+                <h1 className={styles.title}>Snapshots &amp; Portable Export</h1>
+                <p className={styles.subtitle}>
+                  Save reusable IndexedDB workspace backups, export/import validated JSON bundles,
+                  and optionally scrub URL query parameters, hash fragments, and credentials.
+                </p>
+              </div>
+
+              {snapStatus && (
+                <div className={styles.statusNote} role="status">
+                  {snapStatus}
+                </div>
+              )}
+
+              <div className={styles.subSection}>
+                <div className={styles.snapControlsRow}>
+                  <div className={styles.formField} style={{ flex: 1 }}>
+                    <label htmlFor="nt-snapshot-label">Snapshot label</label>
+                    <input
+                      id="nt-snapshot-label"
+                      type="text"
+                      className={styles.textInput}
+                      placeholder="e.g. Q4 Clean"
+                      value={snapLabel}
+                      onChange={(e) => setSnapLabel(e.target.value)}
+                    />
+                  </div>
+                  <div className={styles.snapSwitchGroup}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={scrubQueryParams}
+                      aria-label="Scrub URL query parameters"
+                      className={`${styles.switchBtn} ${scrubQueryParams ? styles.switchOn : ''}`}
+                      onClick={() => setScrubQueryParams((v) => !v)}
+                    >
+                      <span className={styles.switchThumb} />
+                    </button>
+                    <span className={styles.snapSwitchLabel}>Scrub query params &amp; hashes</span>
+                  </div>
+                  <div className={styles.snapSwitchGroup}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={includeRulesOnExport}
+                      aria-label="Include grouping rules on export"
+                      className={`${styles.switchBtn} ${includeRulesOnExport ? styles.switchOn : ''}`}
+                      onClick={() => setIncludeRulesOnExport((v) => !v)}
+                    >
+                      <span className={styles.switchThumb} />
+                    </button>
+                    <span className={styles.snapSwitchLabel}>Include rules</span>
+                  </div>
+                </div>
+                <div className={styles.rowBtnGroup}>
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    onClick={() => void handleSaveManualSnapshot()}
+                  >
+                    Save Manual Snapshot
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.actionBtn}
+                    onClick={() => void handleExportSnapshot()}
+                  >
+                    Export Current Workspace JSON
+                  </button>
+                </div>
+              </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>Saved Snapshots</h2>
+                {(state?.recoverySnapshots?.length ?? 0) === 0 ? (
+                  <p className={styles.subtitle}>No snapshots stored yet.</p>
+                ) : (
+                  <div className={styles.keepOpenList}>
+                    {state!.recoverySnapshots!.map((snap, idx) => {
+                      const badgeText =
+                        snap.reason === 'manual'
+                          ? 'Manual'
+                          : snap.reason === 'imported'
+                            ? 'Imported'
+                            : 'Auto Recovery';
+                      const labelText = snap.label || `Snapshot ${idx + 1}`;
+                      return (
+                        <div key={snap.id} className={styles.keepOpenRow}>
+                          <div className={styles.keepOpenMeta}>
+                            <strong>{labelText}</strong>
+                            <span className={styles.phaseTag}>{badgeText}</span>
+                            {snap.scrubbedQueryParams && (
+                              <span className={styles.badgeOk}>Scrubbed</span>
+                            )}
+                            <span className={styles.subtitle}>
+                              {snap.tabCount} tabs · {snap.folderCount} folders
+                            </span>
+                          </div>
+                          <div className={styles.rowBtnGroup}>
+                            <button
+                              type="button"
+                              className={styles.smallBtn}
+                              aria-label={`Restore ${labelText}`}
+                              disabled={busySnapshotId !== null}
+                              onClick={() =>
+                                void runSnapshotCommand(snap.id, {
+                                  type: 'restoreRecoverySnapshot',
+                                  snapshotId: snap.id,
+                                })
+                              }
+                            >
+                              Restore
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.smallBtn}
+                              aria-label={`Export ${labelText} JSON`}
+                              onClick={() => void handleExportSnapshot(snap.id)}
+                            >
+                              Export
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.smallBtn}
+                              aria-label={`Delete ${labelText}`}
+                              disabled={busySnapshotId !== null}
+                              onClick={() =>
+                                void runSnapshotCommand(snap.id, {
+                                  type: 'dismissRecoverySnapshot',
+                                  snapshotId: snap.id,
+                                })
+                              }
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {exportedJson && (
+                <div className={styles.subSection}>
+                  <label htmlFor="nt-exported-json" className={styles.subTitle}>
+                    Exported snapshot JSON
+                  </label>
+                  <textarea
+                    id="nt-exported-json"
+                    readOnly
+                    rows={6}
+                    className={styles.jsonTextarea}
+                    value={exportedJson}
+                  />
+                </div>
+              )}
+
+              <div className={styles.subSection}>
+                <label htmlFor="nt-import-json" className={styles.subTitle}>
+                  Snapshot JSON payload
+                </label>
+                <textarea
+                  id="nt-import-json"
+                  rows={5}
+                  className={styles.jsonTextarea}
+                  placeholder='{"format":"nested-tabs-snapshot","version":1,...}'
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                />
+                <div className={styles.snapControlsRow}>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    aria-label="Import snapshot JSON file"
+                    onChange={(e) => {
+                      const inputEl = e.currentTarget;
+                      const file = inputEl.files?.[0];
+                      inputEl.value = '';
+                      if (!file) return;
+                      if (file.size > MAX_IMPORT_JSON_BYTES) {
+                        setSnapStatus(
+                          `Selected file exceeds maximum size (${MAX_IMPORT_JSON_BYTES} bytes).`,
+                        );
+                        return;
+                      }
+                      void file
+                        .text()
+                        .then((text) => {
+                          setImportJsonText(text);
+                          setSnapStatus(null);
+                        })
+                        .catch(() => {
+                          setSnapStatus('Failed to read selected JSON file.');
+                        });
+                    }}
+                  />
+                  <div className={styles.snapSwitchGroup}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={importRulesOnImport}
+                      aria-label="Import bundled grouping rules"
+                      className={`${styles.switchBtn} ${importRulesOnImport ? styles.switchOn : ''}`}
+                      onClick={() => setImportRulesOnImport((v) => !v)}
+                    >
+                      <span className={styles.switchThumb} />
+                    </button>
+                    <span className={styles.snapSwitchLabel}>Import bundled rules</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    onClick={() => void handleImportSnapshot()}
+                  >
+                    Import Snapshot
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           {roadmapTab && (
             <section
               id={`studio-panel-${roadmapTab.id}`}
+              tabIndex={-1}
               className={styles.card}
               role="tabpanel"
               aria-labelledby={`studio-tab-${roadmapTab.id}`}

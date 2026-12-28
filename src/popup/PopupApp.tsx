@@ -503,6 +503,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
   const pendingFocusNodeIdRef = useRef<string | null>(null);
+  const paletteOptionRefs = useRef(new Map<string, HTMLDivElement>());
   const paintMeasuredRef = useRef(false);
 
   const resolvedWindowId = selectedWindowId ?? currentWindowId ?? detectedWindowId;
@@ -691,6 +692,16 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       }
     }
   }, [activeWindow, rows.length]);
+
+  useEffect(() => {
+    if (!isPaletteOpen) return;
+    const item = paletteItems[activePaletteIdx];
+    if (!item) return;
+    const el = paletteOptionRefs.current.get(item.id);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [isPaletteOpen, activePaletteIdx, paletteItems]);
 
   function executePaletteItem(item: PaletteCommandItem) {
     setSearchQuery('');
@@ -977,11 +988,39 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         }
         break;
       }
+      case '*': {
+        event.preventDefault();
+        for (const sib of rows) {
+          if (sib.parentId !== row.parentId || !sib.hasChildren || sib.isExpanded) continue;
+          if (sib.kind === 'group' && sib.shared) continue;
+          toggleRowExpand(sib);
+        }
+        break;
+      }
       case 'Enter':
       case ' ': {
         event.preventDefault();
         activateRow(row);
         break;
+      }
+      default: {
+        if (
+          event.key.length === 1 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          /\S/.test(event.key)
+        ) {
+          const needle = event.key.toLowerCase();
+          for (let step = 1; step <= rows.length; step++) {
+            const candidate = rows[(idx + step) % rows.length]!;
+            if (candidate.label.toLowerCase().startsWith(needle)) {
+              event.preventDefault();
+              focusNodeById(candidate.nodeId);
+              break;
+            }
+          }
+        }
       }
     }
   }
@@ -993,7 +1032,9 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   } as CSSProperties;
 
   const isSearching = effectiveSearchQuery.trim().length > 0;
-  const recoverySnapshots = state?.recoverySnapshots ?? [];
+  const recoverySnapshots = (state?.recoverySnapshots ?? []).filter(
+    (s) => s.reason === 'ambiguous_restart',
+  );
   const latestRecovery = recoverySnapshots[0] ?? null;
 
   async function runSnapshotCommand(
@@ -1109,7 +1150,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       </header>
 
       {state && state.windows.length > 1 && (
-        <div className={styles.windowBar} aria-label="Browser windows">
+        <div className={styles.windowBar} role="group" aria-label="Browser windows">
           {state.windows.map((win, idx) => (
             <WindowPill
               key={win.windowId}
@@ -1257,10 +1298,13 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
               paletteItems.map((item, idx) => {
                 const isSelected = idx === activePaletteIdx;
                 return (
-                  <button
+                  <div
                     key={item.id}
+                    ref={(el) => {
+                      if (el) paletteOptionRefs.current.set(item.id, el);
+                      else paletteOptionRefs.current.delete(item.id);
+                    }}
                     id={`nt-palette-opt-${item.id}`}
-                    type="button"
                     tabIndex={-1}
                     role="option"
                     aria-selected={isSelected}
@@ -1273,7 +1317,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                     {item.subtitle && (
                       <span className={styles.paletteSub}>{item.subtitle}</span>
                     )}
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -1321,7 +1365,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       )}
 
       {activeWindow && activeWindow.pinnedTabs.length > 0 && (
-        <div className={styles.pinnedStrip} aria-label="Pinned tabs">
+        <div className={styles.pinnedStrip} role="group" aria-label="Pinned tabs">
           {activeWindow.pinnedTabs.map((pin) => (
             <button
               key={pin.nodeId}
@@ -1431,7 +1475,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       </div>
 
       <footer className={styles.footer}>
-        <span>v0.4 · Zero content scripts</span>
+        <span>v1.0 · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

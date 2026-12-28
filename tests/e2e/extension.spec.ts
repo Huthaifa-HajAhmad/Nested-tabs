@@ -814,4 +814,170 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v1.0 500-tab <60 DOM virtualization benchmark and privacy-scrubbed snapshot JSON export/import/restore', async () => {
+    test.setTimeout(60_000);
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      await context.route(/^https:\/\/example\.com\//, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><title>Roadmap</title><h1>Roadmap</h1>',
+        }),
+      );
+
+      // Part A: Seed Roadmap -> Q4 -> dirty URL tab, scrub-export, import, verify no popup recovery banner, restore reusable
+      const dirtyUrl = 'https://example.com/project/roadmap?token=secret123&utm_source=mail#private';
+      await sw.evaluate(async (u) => {
+        const t = await chrome.tabs.create({ url: u, active: true });
+        const gid = await chrome.tabs.group({ tabIds: [t.id!] });
+        await chrome.tabGroups.update(gid, { title: 'Roadmap', color: 'blue', collapsed: false });
+        return t.id!;
+      }, dirtyUrl);
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(popupPage.getByRole('treeitem', { name: /Roadmap/i }).first()).toBeVisible();
+
+      // Create virtual folder Q4 inside Roadmap and move the dirty-URL tab into it
+      const roadmapItem = popupPage.getByRole('treeitem', { name: /Roadmap/i }).first();
+      await roadmapItem.focus();
+      await popupPage.getByRole('button', { name: /new folder/i }).click();
+      await expect(popupPage.getByRole('treeitem', { name: /New folder/i }).first()).toBeVisible();
+      await popupPage.getByRole('button', { name: /Rename New folder/i }).click();
+      const renameBox = popupPage.getByRole('textbox', { name: /rename folder/i });
+      await renameBox.fill('Q4');
+      await renameBox.press('Enter');
+      await expect(popupPage.getByRole('treeitem', { name: /Q4/i }).first()).toBeVisible();
+
+      const tabRow = popupPage.getByRole('treeitem').nth(1);
+      const q4Row = popupPage.getByRole('treeitem', { name: /Q4/i }).first();
+      await tabRow.dragTo(q4Row, {
+        sourcePosition: { x: 100, y: 14 },
+        targetPosition: { x: 100, y: 14 },
+      });
+      await expect(q4Row).toHaveAttribute('aria-expanded', 'true');
+
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole('tab', { name: /snapshots/i }).click();
+
+      await optionsPage.getByRole('switch', { name: /scrub url query parameters/i }).click();
+      await optionsPage.getByLabel(/snapshot label/i).fill('Q4 Clean');
+      await optionsPage.getByRole('button', { name: /export current workspace json/i }).click();
+
+      const exportedBox = optionsPage.getByLabel(/exported snapshot json/i);
+      await expect(exportedBox).toBeVisible();
+      const exportedJson = await exportedBox.inputValue();
+      expect(exportedJson).toContain('https://example.com/project/roadmap');
+      expect(exportedJson).not.toContain('secret123');
+      expect(exportedJson).not.toContain('utm_source');
+      expect(exportedJson).not.toContain('#private');
+
+      await optionsPage.getByLabel(/snapshot json payload/i).fill(exportedJson);
+      await optionsPage.getByLabel(/snapshot label/i).fill('Q4 Clean');
+      await optionsPage.getByRole('button', { name: /^import snapshot$/i }).click();
+      await expect(optionsPage.getByText('Imported', { exact: true })).toBeVisible();
+
+      // Popup must NOT show crash recovery banner for imported snapshot
+      await expect(popupPage.getByText(/snapshot available/i)).not.toBeVisible();
+
+      // Restore Q4 Clean -> recreates scrubbed tab & retains Q4 Clean for reuse
+      const tabsBeforeRestore = await sw.evaluate(async () => (await chrome.tabs.query({})).length);
+      await optionsPage.getByRole('button', { name: /Restore Q4 Clean/i }).click();
+      await expect
+        .poll(async () => sw.evaluate(async () => (await chrome.tabs.query({})).length))
+        .toBeGreaterThan(tabsBeforeRestore);
+      await expect(optionsPage.getByText('Q4 Clean')).toBeVisible();
+      const hasScrubbedRestoredTab = await sw.evaluate(async () => {
+        const all = await chrome.tabs.query({});
+        return all.some((t) => (t.url || t.pendingUrl) === 'https://example.com/project/roadmap');
+      });
+      expect(hasScrubbedRestoredTab).toBe(true);
+      await popupPage.close();
+      await optionsPage.close();
+
+      // Part B: 500 real tabs across 10 native Chrome tab groups -> assert < 60 mounted treeitems at top/mid/bottom
+      const tSeedStart = Date.now();
+      await sw.evaluate(async () => {
+        for (let g = 0; g < 10; g++) {
+          const ids: number[] = [];
+          const batch = await Promise.all(
+            Array.from({ length: 50 }, () =>
+              chrome.tabs.create({ url: 'about:blank', active: false }),
+            ),
+          );
+          for (const t of batch) {
+            if (typeof t.id === 'number') ids.push(t.id);
+          }
+          const gid = await chrome.tabs.group({ tabIds: ids as [number, ...number[]] });
+          await chrome.tabGroups.update(gid, {
+            title: `Bench Group ${g + 1}`,
+            color: g % 2 === 0 ? 'blue' : 'cyan',
+            collapsed: false,
+          });
+        }
+      });
+      const seedMs = Date.now() - tSeedStart;
+
+      const tOpenStart = Date.now();
+      const popup500 = await context.newPage();
+      popup500.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup500: ${msg.text()}`);
+      });
+      popup500.on('pageerror', (err) => pageErrors.push(`popup500: ${err.message}`));
+      await popup500.setViewportSize({ width: 420, height: 560 });
+      await popup500.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect
+        .poll(async () => {
+          const text = await popup500.getByTestId('tab-count-pill').textContent();
+          const match = /(\d+)/.exec(text ?? '');
+          return match ? Number(match[1]) : 0;
+        })
+        .toBeGreaterThanOrEqual(500);
+      const openMs = Date.now() - tOpenStart;
+
+      const topCount = await popup500.getByRole('treeitem').count();
+      expect(topCount).toBeGreaterThan(0);
+      expect(topCount).toBeLessThan(60);
+
+      await popup500.evaluate(() => {
+        const scroller = document.querySelector('[class*="treeScroll"]');
+        if (scroller) scroller.scrollTop = scroller.scrollHeight / 2;
+      });
+      await popup500.waitForTimeout(100);
+      const midCount = await popup500.getByRole('treeitem').count();
+      expect(midCount).toBeGreaterThan(0);
+      expect(midCount).toBeLessThan(60);
+
+      await popup500.getByRole('treeitem').first().focus();
+      await popup500.keyboard.press('End');
+      await popup500.waitForTimeout(100);
+      const bottomCount = await popup500.getByRole('treeitem').count();
+      expect(bottomCount).toBeGreaterThan(0);
+      expect(bottomCount).toBeLessThan(60);
+
+      console.log(
+        `[benchmark] v1.0 500-tab mounted treeitems: top=${topCount}, mid=${midCount}, bottom=${bottomCount} (seed=${seedMs}ms, open=${openMs}ms)`,
+      );
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });

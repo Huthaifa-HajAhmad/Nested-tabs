@@ -98,7 +98,21 @@ export type WorkspaceCommand =
     }
   | { type: 'deleteGroupingRule'; ruleId: string }
   | { type: 'reorderGroupingRules'; orderedRuleIds: string[] }
-  | { type: 'applyGroupingRules'; windowId?: number; scope?: 'ungrouped' | 'all' };
+  | { type: 'applyGroupingRules'; windowId?: number; scope?: 'ungrouped' | 'all' }
+  | { type: 'createManualSnapshot'; label?: string; scrubQueryParams?: boolean }
+  | {
+      type: 'exportSnapshotJson';
+      snapshotId?: string;
+      scrubQueryParams?: boolean;
+      includeRules?: boolean;
+    }
+  | {
+      type: 'importSnapshotJson';
+      json: string;
+      label?: string;
+      scrubQueryParams?: boolean;
+      importRules?: boolean;
+    };
 
 export type ClientMessage =
   | { type: 'subscribe'; lastKnownRevision?: number }
@@ -128,6 +142,8 @@ export type ServerMessage =
       ok: boolean;
       revision: number;
       affectedCount?: number;
+      exportedJson?: string;
+      snapshotId?: string;
       error?: CommandError;
     };
 
@@ -217,6 +233,24 @@ export const WorkspaceCommandSchema = v.variant('type', [
     windowId: v.optional(v.number()),
     scope: v.optional(v.picklist(['ungrouped', 'all'])),
   }),
+  v.object({
+    type: v.literal('createManualSnapshot'),
+    label: v.optional(v.string()),
+    scrubQueryParams: v.optional(v.boolean()),
+  }),
+  v.object({
+    type: v.literal('exportSnapshotJson'),
+    snapshotId: v.optional(v.string()),
+    scrubQueryParams: v.optional(v.boolean()),
+    includeRules: v.optional(v.boolean()),
+  }),
+  v.object({
+    type: v.literal('importSnapshotJson'),
+    json: v.string(),
+    label: v.optional(v.string()),
+    scrubQueryParams: v.optional(v.boolean()),
+    importRules: v.optional(v.boolean()),
+  }),
 ]);
 
 export const ClientMessageSchema = v.variant('type', [
@@ -253,6 +287,8 @@ export const ServerMessageSchema = v.variant('type', [
     ok: v.boolean(),
     revision: v.number(),
     affectedCount: v.optional(v.number()),
+    exportedJson: v.optional(v.string()),
+    snapshotId: v.optional(v.string()),
     error: v.optional(
       v.object({
         code: v.string(),

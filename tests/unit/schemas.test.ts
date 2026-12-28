@@ -296,7 +296,43 @@ describe('protocol parsing', () => {
         ok: true,
         revision: 3,
         affectedCount: 4,
+        exportedJson: '{}',
+        snapshotId: 'snap-99',
       }),
-    ).toMatchObject({ type: 'ack', affectedCount: 4 });
+    ).toMatchObject({ type: 'ack', affectedCount: 4, exportedJson: '{}', snapshotId: 'snap-99' });
+
+    const snapCommands = [
+      { type: 'createManualSnapshot', label: 'Sprint Backup', scrubQueryParams: true },
+      { type: 'exportSnapshotJson', snapshotId: 'snap-1', scrubQueryParams: true, includeRules: true },
+      { type: 'importSnapshotJson', json: '{}', label: 'Imported', scrubQueryParams: true, importRules: true },
+    ];
+    snapCommands.forEach((payload, i) => {
+      expect(
+        parseClientMessage({ type: 'command', commandId: `sc-${i}`, payload }),
+      ).toEqual({ type: 'command', commandId: `sc-${i}`, payload });
+    });
+
+    const importedState = {
+      revision: 1,
+      windows: [sampleWindow],
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 1,
+      recoverySnapshots: [
+        {
+          id: 'imp-1',
+          createdAt: 1,
+          reason: 'imported' as const,
+          label: 'Backup',
+          scrubbedQueryParams: true,
+          windowCount: 1,
+          tabCount: 2,
+          folderCount: 1,
+        },
+      ],
+    };
+    expect(parseServerMessage({ type: 'snapshot', state: importedState })).toEqual({
+      type: 'snapshot',
+      state: importedState,
+    });
   });
 });

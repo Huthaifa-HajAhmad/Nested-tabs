@@ -135,7 +135,9 @@ export const WindowTreeSnapshotSchema = v.object({
 export const RecoverySnapshotMetaSchema = v.object({
   id: v.string(),
   createdAt: v.number(),
-  reason: v.picklist(['ambiguous_restart', 'manual']),
+  reason: v.picklist(['ambiguous_restart', 'manual', 'imported']),
+  label: v.optional(v.string()),
+  scrubbedQueryParams: v.optional(v.boolean()),
   windowCount: v.number(),
   tabCount: v.number(),
   folderCount: v.number(),
