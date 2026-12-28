@@ -1,15 +1,19 @@
 import * as v from 'valibot';
 import {
+  MoveModeSchema,
   PartialPreferencesSchema,
   PreferencesSchema,
   RecoverySnapshotMetaSchema,
+  UndoSummarySchema,
   WindowTreeSnapshotSchema,
   WorkspaceStateSchema,
 } from './schemas';
 import type {
+  MoveMode,
   PartialPreferences,
   Preferences,
   RecoverySnapshotMeta,
+  UndoSummary,
   WindowTreeSnapshot,
   WorkspaceState,
 } from './types';
@@ -33,7 +37,23 @@ export type WorkspaceCommand =
   | { type: 'deleteFolder'; nodeId: string }
   | { type: 'indentNode'; nodeId: string }
   | { type: 'outdentNode'; nodeId: string }
-  | { type: 'moveNodeToParent'; nodeId: string; targetParentId: string | null; targetIndex?: number }
+  | {
+      type: 'moveNodeToParent';
+      nodeId: string;
+      targetParentId: string | null;
+      targetIndex?: number;
+      moveMode?: MoveMode;
+    }
+  | {
+      type: 'moveNodeAcrossWindows';
+      nodeId: string;
+      targetWindowId: number;
+      targetParentId: string | null;
+      targetIndex?: number;
+      moveMode?: MoveMode;
+    }
+  | { type: 'undo' }
+  | { type: 'redo' }
   | { type: 'closeSubtree'; nodeId: string }
   | { type: 'restoreRecoverySnapshot'; snapshotId: string }
   | { type: 'dismissRecoverySnapshot'; snapshotId: string };
@@ -57,6 +77,7 @@ export type ServerMessage =
       preferences: Preferences;
       lastUpdatedAt: number;
       recoverySnapshots?: RecoverySnapshotMeta[];
+      undoSummary?: UndoSummary;
     }
   | {
       type: 'ack';
@@ -97,7 +118,18 @@ export const WorkspaceCommandSchema = v.variant('type', [
     nodeId: v.string(),
     targetParentId: v.nullable(v.string()),
     targetIndex: v.optional(v.number()),
+    moveMode: v.optional(MoveModeSchema),
   }),
+  v.object({
+    type: v.literal('moveNodeAcrossWindows'),
+    nodeId: v.string(),
+    targetWindowId: v.number(),
+    targetParentId: v.nullable(v.string()),
+    targetIndex: v.optional(v.number()),
+    moveMode: v.optional(MoveModeSchema),
+  }),
+  v.object({ type: v.literal('undo') }),
+  v.object({ type: v.literal('redo') }),
   v.object({ type: v.literal('closeSubtree'), nodeId: v.string() }),
   v.object({ type: v.literal('restoreRecoverySnapshot'), snapshotId: v.string() }),
   v.object({ type: v.literal('dismissRecoverySnapshot'), snapshotId: v.string() }),
@@ -128,6 +160,7 @@ export const ServerMessageSchema = v.variant('type', [
     preferences: PreferencesSchema,
     lastUpdatedAt: v.number(),
     recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
+    undoSummary: v.optional(UndoSummarySchema),
   }),
   v.object({
     type: v.literal('ack'),

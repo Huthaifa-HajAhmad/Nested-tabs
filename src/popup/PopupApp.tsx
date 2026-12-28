@@ -1,3 +1,9 @@
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
+import {
+  draggable,
+  dropTargetForElements,
+  monitorForElements,
+} from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import {
   ChevronDown,
   ChevronRight,
@@ -8,15 +14,39 @@ import {
   Globe,
   Lock,
   Pencil,
+  Redo2,
   Search,
+  Undo2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  canDragNode,
+  canDropOnRow,
+  computeDropZone,
+  resolveTreeDrop,
+  type DropZone,
+} from '../core/dnd';
 import { countTabsInWindow, flattenVisibleTree } from '../core/tree';
-import type { DensityPreset, FlatTreeRow, TabGroupColor } from '../core/types';
+import type {
+  ActiveRowStyle,
+  CloseParentPolicy,
+  DensityPreset,
+  FlatTreeRow,
+  RowActionMode,
+  TabGroupColor,
+  WindowTreeSnapshot,
+} from '../core/types';
 import { useWorkspaceStore, type WorkspaceClientStore } from '../ui/client-store';
 import { DENSITY_CONFIG } from '../ui/density';
 import styles from './PopupApp.module.css';
@@ -59,14 +89,374 @@ function SafeFavicon({ url, size }: { url: string | undefined; size: number }) {
   );
 }
 
+interface WindowPillProps {
+  windowId: number;
+  label: string;
+  tabCount: number;
+  isActive: boolean;
+  isDropOver: boolean;
+  canDropSource: (sourceWindowId: number, sourceNodeId: string) => boolean;
+  onSelect: () => void;
+}
+
+function WindowPill({
+  windowId,
+  label,
+  tabCount,
+  isActive,
+  isDropOver,
+  canDropSource,
+  onSelect,
+}: WindowPillProps) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const canDropRef = useRef(canDropSource);
+  canDropRef.current = canDropSource;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return dropTargetForElements({
+      element: el,
+      getData: () => ({ kind: 'window-pill', windowId }),
+      canDrop: ({ source }) => {
+        if (source.data.kind !== 'tree-node') return false;
+        const srcWinId = Number(source.data.windowId);
+        if (srcWinId === windowId) return false;
+        return canDropRef.current(srcWinId, String(source.data.nodeId ?? ''));
+      },
+    });
+  }, [windowId]);
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={`${styles.winPill} ${isActive ? styles.winPillActive : ''} ${
+        isDropOver ? styles.winPillDropOver : ''
+      }`}
+      aria-pressed={isActive}
+      onClick={onSelect}
+    >
+      {label} ({tabCount})
+    </button>
+  );
+}
+
+interface VirtualTreeRowProps {
+  row: FlatTreeRow;
+  index: number;
+  size: number;
+  start: number;
+  activeWindow: WindowTreeSnapshot;
+  isFocused: boolean;
+  isSearching: boolean;
+  isEditing: boolean;
+  editingTitle: string;
+  renameInputRef: React.RefObject<HTMLInputElement | null>;
+  showConnectors: boolean;
+  rowActions: RowActionMode;
+  activeRowStyle: ActiveRowStyle;
+  closeParentPolicy: CloseParentPolicy;
+  isDragging: boolean;
+  dropZone: DropZone | null;
+  registerRowEl: (nodeId: string, el: HTMLDivElement | null) => void;
+  onRowClick: (row: FlatTreeRow) => void;
+  onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>, row: FlatTreeRow, idx: number) => void;
+  onToggleExpand: (row: FlatTreeRow) => void;
+  onStartRename: (row: FlatTreeRow) => void;
+  onEditingTitleChange: (value: string) => void;
+  onCommitRename: (nodeId: string) => void;
+  onCancelRename: (nodeId: string) => void;
+  onBlurRename: () => void;
+  onDeleteFolder: (nodeId: string) => void;
+  onToggleMute: (tabId: number) => void;
+  onCloseRow: (row: FlatTreeRow) => void;
+}
+
+function VirtualTreeRow({
+  row,
+  index,
+  size,
+  start,
+  activeWindow,
+  isFocused,
+  isSearching,
+  isEditing,
+  editingTitle,
+  renameInputRef,
+  showConnectors,
+  rowActions,
+  activeRowStyle,
+  closeParentPolicy,
+  isDragging,
+  dropZone,
+  registerRowEl,
+  onRowClick,
+  onRowKeyDown,
+  onToggleExpand,
+  onStartRename,
+  onEditingTitleChange,
+  onCommitRename,
+  onCancelRename,
+  onBlurRename,
+  onDeleteFolder,
+  onToggleMute,
+  onCloseRow,
+}: VirtualTreeRowProps) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const canDrag =
+    !isSearching &&
+    !isEditing &&
+    (row.kind === 'tab' || row.kind === 'folder') &&
+    canDragNode(activeWindow, row.nodeId);
+
+  const latestRef = useRef({ activeWindow, canDrag, isSearching, row });
+  latestRef.current = { activeWindow, canDrag, isSearching, row };
+
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    return combine(
+      draggable({
+        element: el,
+        canDrag: () => latestRef.current.canDrag,
+        getInitialData: () => ({
+          kind: 'tree-node',
+          nodeId: latestRef.current.row.nodeId,
+          windowId: latestRef.current.activeWindow.windowId,
+        }),
+      }),
+      dropTargetForElements({
+        element: el,
+        canDrop: ({ source }) => {
+          const cur = latestRef.current;
+          if (cur.isSearching || source.data.kind !== 'tree-node') return false;
+          if (source.data.windowId !== cur.activeWindow.windowId) return false;
+          const sourceNodeId = String(source.data.nodeId ?? '');
+          return canDropOnRow(cur.activeWindow, sourceNodeId, cur.row);
+        },
+        getData: ({ input, element }) => {
+          const cur = latestRef.current;
+          return {
+            kind: 'tree-row',
+            nodeId: cur.row.nodeId,
+            zone: computeDropZone(input.clientY, element.getBoundingClientRect(), cur.row.kind),
+          };
+        },
+      }),
+    );
+  }, [row.nodeId, activeWindow.windowId]);
+
+  const isGroupOrSection = row.kind === 'group' || row.kind === 'section';
+  const rowClasses = [styles.row];
+  if (isGroupOrSection) rowClasses.push(styles.rowGroup);
+  if (row.active) {
+    rowClasses.push(styles.rowActive);
+    if (activeRowStyle === 'accent-bar') {
+      rowClasses.push(styles.rowActiveBar);
+    }
+  }
+  if (row.discarded) rowClasses.push(styles.rowDiscarded);
+  if (isDragging) rowClasses.push(styles.rowDragging);
+  if (dropZone === 'inside') rowClasses.push(styles.rowDropInside);
+  if (dropZone === 'before') rowClasses.push(styles.rowDropBefore);
+  if (dropZone === 'after') rowClasses.push(styles.rowDropAfter);
+
+  const actionVisClass = rowActions === 'always' ? styles.alwaysShow : styles.hoverOnly;
+
+  return (
+    <div
+      ref={(node) => {
+        rowRef.current = node;
+        registerRowEl(row.nodeId, node);
+      }}
+      role="treeitem"
+      data-node-id={row.nodeId}
+      tabIndex={isFocused ? 0 : -1}
+      aria-level={row.ariaLevel}
+      aria-setsize={row.ariaSetSize}
+      aria-posinset={row.ariaPosInSet}
+      aria-selected={Boolean(row.active)}
+      aria-expanded={row.hasChildren ? row.isExpanded : undefined}
+      className={rowClasses.join(' ')}
+      style={{
+        height: `${size}px`,
+        transform: `translateY(${start}px)`,
+      }}
+      onClick={() => {
+        if (isEditing) return;
+        onRowClick(row);
+      }}
+      onKeyDown={(e) => onRowKeyDown(e, row, index)}
+    >
+      {row.depth > 0 && (
+        <span
+          className={`${styles.guides} ${showConnectors ? styles.guidesVisible : ''}`}
+          aria-hidden="true"
+        >
+          {Array.from({ length: row.depth }).map((_, i) => {
+            const isEmpty = i < row.depth - 1 && row.ancestorIsLast[i] === true;
+            return (
+              <span
+                key={i}
+                className={`${styles.guideCol} ${isEmpty ? styles.guideColEmpty : ''}`}
+              />
+            );
+          })}
+        </span>
+      )}
+
+      {row.hasChildren ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          className={styles.chevBtn}
+          aria-label={`${row.isExpanded ? 'Collapse' : 'Expand'} ${row.label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleExpand(row);
+          }}
+        >
+          {row.isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </button>
+      ) : (
+        <span className={styles.chevSpacer} aria-hidden="true" />
+      )}
+
+      {row.kind === 'group' && row.color && (
+        <span
+          className={styles.groupDot}
+          style={{ background: GROUP_COLOR_VARS[row.color] }}
+          aria-hidden="true"
+        />
+      )}
+      {row.kind === 'folder' && <Folder size={13} aria-hidden="true" />}
+      {row.kind === 'tab' && <SafeFavicon url={row.favIconUrl} size={12} />}
+
+      {isEditing ? (
+        <input
+          ref={renameInputRef}
+          type="text"
+          aria-label="Rename folder"
+          className={styles.renameInput}
+          value={editingTitle}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => onEditingTitleChange(e.target.value)}
+          onBlur={onBlurRename}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onCommitRename(row.nodeId);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              onCancelRename(row.nodeId);
+            }
+          }}
+        />
+      ) : (
+        <span className={styles.rowTitle} title={row.url ?? row.label}>
+          {row.label}
+        </span>
+      )}
+
+      {!isEditing && isSearching && row.isMatchedBySearch && row.ancestorPath.length > 0 && (
+        <span className={styles.ancestorHint} title={row.ancestorPath.join(' › ')}>
+          {row.ancestorPath.join(' › ')}
+        </span>
+      )}
+
+      {row.shared && (
+        <span className={`${styles.pill} ${styles.pillShared}`}>
+          <Lock size={9} aria-hidden="true" />
+          Shared
+        </span>
+      )}
+
+      {row.kind !== 'tab' && !isEditing && <span className={styles.pill}>{row.tabCount}</span>}
+
+      {row.kind === 'folder' && !isEditing && (
+        <span className={styles.rowActions}>
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.actionBtn} ${actionVisClass}`}
+            aria-label={`Rename ${row.label}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStartRename(row);
+            }}
+          >
+            <Pencil size={11} />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.actionBtn} ${actionVisClass}`}
+            aria-label={`Remove folder ${row.label}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteFolder(row.nodeId);
+            }}
+          >
+            <FolderMinus size={11} />
+          </button>
+        </span>
+      )}
+
+      {row.kind === 'tab' && row.tabId !== undefined && (
+        <span className={styles.rowActions}>
+          {(row.audible || row.muted) && (
+            <button
+              type="button"
+              tabIndex={-1}
+              className={`${styles.actionBtn} ${styles.actionBtnAudible}`}
+              aria-label={`${row.muted ? 'Unmute' : 'Mute'} ${row.label}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleMute(row.tabId!);
+              }}
+            >
+              {row.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.actionBtn} ${actionVisClass}`}
+            aria-label={
+              row.hasChildren && closeParentPolicy === 'close-subtree'
+                ? `Close ${row.label} and nested tabs`
+                : `Close ${row.label}`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onCloseRow(row);
+            }}
+          >
+            <X size={12} />
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [detectedWindowId, setDetectedWindowId] = useState<number | null>(null);
+  const [selectedWindowId, setSelectedWindowId] = useState<number | null>(null);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dropState, setDropState] = useState<
+    | { kind: 'row'; targetNodeId: string; zone: DropZone }
+    | { kind: 'window'; targetWindowId: number }
+    | null
+  >(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -74,7 +464,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
   const pendingFocusNodeIdRef = useRef<string | null>(null);
 
-  const resolvedWindowId = currentWindowId ?? detectedWindowId;
+  const resolvedWindowId = selectedWindowId ?? currentWindowId ?? detectedWindowId;
 
   useEffect(() => {
     if (currentWindowId !== undefined) return;
@@ -110,6 +500,11 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   };
   const closeParentPolicy = preferences?.behavior.closeParentPolicy ?? 'promote';
   const densityCfg = DENSITY_CONFIG[appearance.density];
+  const undoSummary = state?.undoSummary;
+  const undoSummaryRef = useRef(undoSummary);
+  undoSummaryRef.current = undoSummary;
+  const windowsRef = useRef(state?.windows ?? []);
+  windowsRef.current = state?.windows ?? [];
 
   useEffect(() => {
     const rootEl = document.documentElement;
@@ -122,23 +517,44 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
 
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== '/') return;
       const target = event.target as HTMLElement | null;
-      if (
-        target &&
+      const inEditable =
+        target !== null &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+          target.isContentEditable);
+
+      if (inEditable) return;
+
+      if (event.key === '/') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
         return;
       }
-      event.preventDefault();
-      searchInputRef.current?.focus();
+
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.altKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (undoSummaryRef.current?.canRedo) {
+            void store.sendCommand({ type: 'redo' });
+          }
+        } else if (undoSummaryRef.current?.canUndo) {
+          void store.sendCommand({ type: 'undo' });
+        }
+        return;
+      }
+      if (mod && !event.altKey && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        if (undoSummaryRef.current?.canRedo) {
+          void store.sendCommand({ type: 'redo' });
+        }
+      }
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, []);
+  }, [store]);
 
   const activeWindow = useMemo(() => {
     if (!state || state.windows.length === 0) return null;
@@ -153,6 +569,95 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     if (!activeWindow) return [];
     return flattenVisibleTree(activeWindow, { searchQuery });
   }, [activeWindow, searchQuery]);
+
+  const rowsRef = useRef(rows);
+  const activeWindowRef = useRef(activeWindow);
+  rowsRef.current = rows;
+  activeWindowRef.current = activeWindow;
+
+  useEffect(() => {
+    return monitorForElements({
+      canMonitor: ({ source }) => source.data.kind === 'tree-node',
+      onDragStart: ({ source }) => {
+        setDraggingNodeId(String(source.data.nodeId ?? ''));
+      },
+      onDrag: ({ location }) => {
+        const scrollEl = scrollRef.current;
+        if (scrollEl) {
+          const rect = scrollEl.getBoundingClientRect();
+          const y = location.current.input.clientY;
+          if (y < rect.top + 28) {
+            scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop - 10);
+          } else if (y > rect.bottom - 28) {
+            scrollEl.scrollTop += 10;
+          }
+        }
+        const topTarget = location.current.dropTargets[0];
+        if (!topTarget) {
+          setDropState((prev) => (prev === null ? prev : null));
+          return;
+        }
+        if (topTarget.data.kind === 'window-pill') {
+          const nextWinId = Number(topTarget.data.windowId);
+          setDropState((prev) =>
+            prev?.kind === 'window' && prev.targetWindowId === nextWinId
+              ? prev
+              : { kind: 'window', targetWindowId: nextWinId },
+          );
+          return;
+        }
+        if (topTarget.data.kind === 'tree-row') {
+          const nextNodeId = String(topTarget.data.nodeId);
+          const nextZone = (topTarget.data.zone as DropZone) ?? 'inside';
+          setDropState((prev) =>
+            prev?.kind === 'row' && prev.targetNodeId === nextNodeId && prev.zone === nextZone
+              ? prev
+              : { kind: 'row', targetNodeId: nextNodeId, zone: nextZone },
+          );
+          return;
+        }
+        setDropState((prev) => (prev === null ? prev : null));
+      },
+      onDrop: ({ source, location }) => {
+        setDraggingNodeId(null);
+        setDropState(null);
+        const topTarget = location.current.dropTargets[0];
+        if (!topTarget) return;
+        const sourceNodeId = String(source.data.nodeId ?? '');
+        const moveMode = location.current.input.altKey ? 'node-only' : 'subtree';
+
+        if (topTarget.data.kind === 'window-pill') {
+          const targetWindowId = Number(topTarget.data.windowId);
+          void store.sendCommand({
+            type: 'moveNodeAcrossWindows',
+            nodeId: sourceNodeId,
+            targetWindowId,
+            targetParentId: null,
+            moveMode,
+          });
+          return;
+        }
+
+        if (topTarget.data.kind === 'tree-row') {
+          const win = activeWindowRef.current;
+          if (!win) return;
+          const targetNodeId = String(topTarget.data.nodeId);
+          const targetRow = rowsRef.current.find((r) => r.nodeId === targetNodeId);
+          if (!targetRow) return;
+          const zone = (topTarget.data.zone as DropZone) ?? 'inside';
+          const instruction = resolveTreeDrop(win, sourceNodeId, targetRow, zone);
+          if (!instruction) return;
+          void store.sendCommand({
+            type: 'moveNodeToParent',
+            nodeId: sourceNodeId,
+            targetParentId: instruction.targetParentId,
+            targetIndex: instruction.targetIndex,
+            moveMode,
+          });
+        }
+      },
+    });
+  }, [store]);
 
   const totalTabCount = useMemo(
     () => (activeWindow ? countTabsInWindow(activeWindow) : 0),
@@ -381,6 +886,9 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     }
   }
 
+  const undoLabel = undoSummary?.undoLabel ? `Undo: ${undoSummary.undoLabel}` : 'Undo';
+  const redoLabel = undoSummary?.redoLabel ? `Redo: ${undoSummary.redoLabel}` : 'Redo';
+
   return (
     <div
       className={styles.root}
@@ -409,6 +917,26 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
           <button
             type="button"
             className={styles.iconBtn}
+            aria-label={undoLabel}
+            title={undoLabel}
+            disabled={!undoSummary?.canUndo}
+            onClick={() => void store.sendCommand({ type: 'undo' })}
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-label={redoLabel}
+            title={redoLabel}
+            disabled={!undoSummary?.canRedo}
+            onClick={() => void store.sendCommand({ type: 'redo' })}
+          >
+            <Redo2 size={14} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtn}
             aria-label="New folder"
             title="Create virtual folder"
             onClick={handleCreateFolder}
@@ -427,6 +955,28 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         </div>
       </header>
 
+      {state && state.windows.length > 1 && (
+        <div className={styles.windowBar} aria-label="Browser windows">
+          {state.windows.map((win, idx) => (
+            <WindowPill
+              key={win.windowId}
+              windowId={win.windowId}
+              label={`Window ${idx + 1}`}
+              tabCount={countTabsInWindow(win)}
+              isActive={activeWindow?.windowId === win.windowId}
+              isDropOver={
+                dropState?.kind === 'window' && dropState.targetWindowId === win.windowId
+              }
+              canDropSource={(srcWinId, srcNodeId) => {
+                const srcWin = windowsRef.current.find((w) => w.windowId === srcWinId);
+                return Boolean(srcWin && canDragNode(srcWin, srcNodeId));
+              }}
+              onSelect={() => setSelectedWindowId(win.windowId)}
+            />
+          ))}
+        </div>
+      )}
+
       {lastError && (
         <div className={styles.errorBanner} role="alert">
           <span>{lastError}</span>
@@ -444,7 +994,9 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       {latestRecovery && (
         <div className={styles.recoveryBanner} role="status">
           <span>
-            Snapshot available{recoverySnapshots.length > 1 ? ` (1 of ${recoverySnapshots.length})` : ''} ({latestRecovery.tabCount} tabs, {latestRecovery.folderCount} folders)
+            Snapshot available
+            {recoverySnapshots.length > 1 ? ` (1 of ${recoverySnapshots.length})` : ''} (
+            {latestRecovery.tabCount} tabs, {latestRecovery.folderCount} folders)
           </span>
           <span className={styles.bannerBtns}>
             <button
@@ -553,218 +1105,59 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
           >
             {virtualItems.map((virtualRow) => {
               const row = rows[virtualRow.index]!;
-              const isGroupOrSection = row.kind === 'group' || row.kind === 'section';
-              const isEditing = editingFolderId === row.nodeId;
-              const rowClasses = [styles.row];
-              if (isGroupOrSection) rowClasses.push(styles.rowGroup);
-              if (row.active) {
-                rowClasses.push(styles.rowActive);
-                if (appearance.activeRowStyle === 'accent-bar') {
-                  rowClasses.push(styles.rowActiveBar);
-                }
-              }
-              if (row.discarded) rowClasses.push(styles.rowDiscarded);
-
-              const actionVisClass =
-                appearance.rowActions === 'always' ? styles.alwaysShow : styles.hoverOnly;
-
               return (
-                <div
+                <VirtualTreeRow
                   key={row.nodeId}
-                  ref={(node) => {
-                    if (node) {
-                      rowElementsRef.current.set(row.nodeId, node);
-                    } else {
-                      rowElementsRef.current.delete(row.nodeId);
+                  row={row}
+                  index={virtualRow.index}
+                  size={virtualRow.size}
+                  start={virtualRow.start}
+                  activeWindow={activeWindow}
+                  isFocused={row.nodeId === effectiveFocusedId}
+                  isSearching={isSearching}
+                  isEditing={editingFolderId === row.nodeId}
+                  editingTitle={editingTitle}
+                  renameInputRef={renameInputRef}
+                  showConnectors={appearance.showConnectors}
+                  rowActions={appearance.rowActions}
+                  activeRowStyle={appearance.activeRowStyle}
+                  closeParentPolicy={closeParentPolicy}
+                  isDragging={draggingNodeId === row.nodeId}
+                  dropZone={
+                    dropState?.kind === 'row' && dropState.targetNodeId === row.nodeId
+                      ? dropState.zone
+                      : null
+                  }
+                  registerRowEl={(nodeId, el) => {
+                    if (el) rowElementsRef.current.set(nodeId, el);
+                    else rowElementsRef.current.delete(nodeId);
+                  }}
+                  onRowClick={(r) => {
+                    pendingFocusNodeIdRef.current = null;
+                    setFocusedNodeId(r.nodeId);
+                    activateRow(r);
+                  }}
+                  onRowKeyDown={handleRowKeyDown}
+                  onToggleExpand={toggleRowExpand}
+                  onStartRename={startRenameFolder}
+                  onEditingTitleChange={setEditingTitle}
+                  onCommitRename={commitRenameFolder}
+                  onCancelRename={cancelRenameFolder}
+                  onBlurRename={() => setEditingFolderId(null)}
+                  onDeleteFolder={(nodeId) =>
+                    void store.sendCommand({ type: 'deleteFolder', nodeId })
+                  }
+                  onToggleMute={(tabId) =>
+                    void store.sendCommand({ type: 'toggleMuteTab', tabId })
+                  }
+                  onCloseRow={(r) => {
+                    if (r.hasChildren && closeParentPolicy === 'close-subtree') {
+                      void store.sendCommand({ type: 'closeSubtree', nodeId: r.nodeId });
+                    } else if (r.tabId !== undefined) {
+                      void store.sendCommand({ type: 'closeTab', tabId: r.tabId });
                     }
                   }}
-                  role="treeitem"
-                  data-node-id={row.nodeId}
-                  tabIndex={row.nodeId === effectiveFocusedId ? 0 : -1}
-                  aria-level={row.ariaLevel}
-                  aria-setsize={row.ariaSetSize}
-                  aria-posinset={row.ariaPosInSet}
-                  aria-selected={Boolean(row.active)}
-                  aria-expanded={row.hasChildren ? row.isExpanded : undefined}
-                  className={rowClasses.join(' ')}
-                  style={{
-                    height: `${virtualRow.size}px`,
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                  onClick={() => {
-                    if (isEditing) return;
-                    pendingFocusNodeIdRef.current = null;
-                    setFocusedNodeId(row.nodeId);
-                    activateRow(row);
-                  }}
-                  onKeyDown={(e) => handleRowKeyDown(e, row, virtualRow.index)}
-                >
-                  {row.depth > 0 && (
-                    <span
-                      className={`${styles.guides} ${appearance.showConnectors ? styles.guidesVisible : ''}`}
-                      aria-hidden="true"
-                    >
-                      {Array.from({ length: row.depth }).map((_, i) => {
-                        const isEmpty = i < row.depth - 1 && row.ancestorIsLast[i] === true;
-                        return (
-                          <span
-                            key={i}
-                            className={`${styles.guideCol} ${isEmpty ? styles.guideColEmpty : ''}`}
-                          />
-                        );
-                      })}
-                    </span>
-                  )}
-
-                  {row.hasChildren ? (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className={styles.chevBtn}
-                      aria-label={`${row.isExpanded ? 'Collapse' : 'Expand'} ${row.label}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleRowExpand(row);
-                      }}
-                    >
-                      {row.isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    </button>
-                  ) : (
-                    <span className={styles.chevSpacer} aria-hidden="true" />
-                  )}
-
-                  {row.kind === 'group' && row.color && (
-                    <span
-                      className={styles.groupDot}
-                      style={{ background: GROUP_COLOR_VARS[row.color] }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {row.kind === 'folder' && <Folder size={13} aria-hidden="true" />}
-                  {row.kind === 'tab' && <SafeFavicon url={row.favIconUrl} size={12} />}
-
-                  {isEditing ? (
-                    <input
-                      ref={renameInputRef}
-                      type="text"
-                      aria-label="Rename folder"
-                      className={styles.renameInput}
-                      value={editingTitle}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onBlur={() => setEditingFolderId(null)}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitRenameFolder(row.nodeId);
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          cancelRenameFolder(row.nodeId);
-                        }
-                      }}
-                    />
-                  ) : (
-                    <span className={styles.rowTitle} title={row.url ?? row.label}>
-                      {row.label}
-                    </span>
-                  )}
-
-                  {!isEditing && isSearching && row.isMatchedBySearch && row.ancestorPath.length > 0 && (
-                    <span className={styles.ancestorHint} title={row.ancestorPath.join(' › ')}>
-                      {row.ancestorPath.join(' › ')}
-                    </span>
-                  )}
-
-                  {row.shared && (
-                    <span className={`${styles.pill} ${styles.pillShared}`}>
-                      <Lock size={9} aria-hidden="true" />
-                      Shared
-                    </span>
-                  )}
-
-                  {row.kind !== 'tab' && !isEditing && <span className={styles.pill}>{row.tabCount}</span>}
-
-                  {row.kind === 'folder' && !isEditing && (
-                    <span className={styles.rowActions}>
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className={`${styles.actionBtn} ${actionVisClass}`}
-                        aria-label={`Rename ${row.label}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startRenameFolder(row);
-                        }}
-                      >
-                        <Pencil size={11} />
-                      </button>
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className={`${styles.actionBtn} ${actionVisClass}`}
-                        aria-label={`Remove folder ${row.label}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void store.sendCommand({
-                            type: 'deleteFolder',
-                            nodeId: row.nodeId,
-                          });
-                        }}
-                      >
-                        <FolderMinus size={11} />
-                      </button>
-                    </span>
-                  )}
-
-                  {row.kind === 'tab' && row.tabId !== undefined && (
-                    <span className={styles.rowActions}>
-                      {(row.audible || row.muted) && (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className={`${styles.actionBtn} ${styles.actionBtnAudible}`}
-                          aria-label={`${row.muted ? 'Unmute' : 'Mute'} ${row.label}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void store.sendCommand({
-                              type: 'toggleMuteTab',
-                              tabId: row.tabId!,
-                            });
-                          }}
-                        >
-                          {row.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className={`${styles.actionBtn} ${actionVisClass}`}
-                        aria-label={
-                          row.hasChildren && closeParentPolicy === 'close-subtree'
-                            ? `Close ${row.label} and nested tabs`
-                            : `Close ${row.label}`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (row.hasChildren && closeParentPolicy === 'close-subtree') {
-                            void store.sendCommand({
-                              type: 'closeSubtree',
-                              nodeId: row.nodeId,
-                            });
-                          } else {
-                            void store.sendCommand({
-                              type: 'closeTab',
-                              tabId: row.tabId!,
-                            });
-                          }
-                        }}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  )}
-                </div>
+                />
               );
             })}
           </div>
@@ -772,7 +1165,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       </div>
 
       <footer className={styles.footer}>
-        <span>v0.2 · Zero content scripts</span>
+        <span>v0.3 · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

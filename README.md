@@ -4,7 +4,7 @@
 
 A zero-content-script **Chrome Manifest V3** extension providing **virtual nested tabs and folders** inside native Chrome tab groups, **Focus Mode**, deterministic (**zero-AI**) grouping intelligence, and a fast **Toolbar Popup** Control Center (`popup.html`) paired with an **Options / Decision Studio** (`options.html`).
 
-> **Current Phase:** `v0.2` complete (Helium approved: `0 Blocker, 0 Major`; next up: `v0.3`) — Virtual folders, opener-lineage nested tabs (`webNavigation`), omni-search ancestor context, and `idb` durable persistence with conservative restart recovery.
+> **Current Phase:** `v0.3` complete — Subtree DnD (`@atlaskit/pragmatic-drag-and-drop`), LIS minimal strip projection, non-fighting Chrome drag reconciliation, cross-window moves, and durable compensating Undo/Redo journal (`DB_VERSION = 2`) verified across `typecheck`, `111` unit/property tests, `verify-build.mjs`, `3` unpacked MV3 Chromium E2E tests, and Antigravity Helium review (`0 Blocker, 0 Major`). Ready for `v0.4` (Focus Mode, command palette, compiled `tldts` Rule Engine, Studio Rule Builder).
 
 ## Documents & Mockups
 
@@ -16,7 +16,7 @@ A zero-content-script **Chrome Manifest V3** extension providing **virtual neste
 
 - **Single authoritative virtual tree per native Chrome group:** `Window Workspace` → `Pinned` + `Native Chrome Tab Groups` + synthetic `Ungrouped` section → arbitrary-depth `TreeNode` hierarchy (`folder` / `tab`, durable UUID `nodeId`, `parentId`, `groupId`, `order`, `collapsed`), projected onto Chrome's physical tab strip in DFS pre-order.
 - **Toolbar Popup Control Center (`popup.html`, `420×560px`):** Instant paint from a lightweight `chrome.storage.session` summary, live updates via a revisioned `chrome.runtime.connect({ name: 'nested-tabs-ui' })` port, and Service Worker–owned command execution so closing the popup immediately on blur never aborts an action.
-- **Privacy & Performance:** Zero `<all_urls>` host permissions, zero `scripting`, zero `sidePanel`, zero content scripts (`minimum_chrome_version: "137"`). Permissions in `v0.2`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`).
+- **Privacy & Performance:** Zero `<all_urls>` host permissions, zero `scripting`, zero `sidePanel`, zero content scripts (`minimum_chrome_version: "137"`). Permissions in `v0.3`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`).
 - **Stack:** Plain multi-entry Vite + TypeScript (strict) + dedicated SW build (`inlineDynamicImports: true`) + React 19 + CSS custom properties / CSS Modules + Lucide + `@tanstack/react-virtual` + `@atlaskit/pragmatic-drag-and-drop` (`v0.3`) + `idb` + Valibot + `tldts`.
 - **Verification:** Vitest + `fast-check` + React Testing Library + Playwright unpacked MV3 Chromium integration tests.
 

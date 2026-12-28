@@ -22,6 +22,7 @@ export interface ChromePlatformAdapter {
   closeTab(tabId: number): Promise<void>;
   closeTabs?(tabIds: number[]): Promise<void>;
   moveTab?(tabId: number, index: number): Promise<void>;
+  moveTabsToWindow?(tabIds: number[], windowId: number, index?: number): Promise<void>;
   groupTabs?(tabIds: number[], groupId?: number): Promise<number>;
   ungroupTabs?(tabIds: number[]): Promise<void>;
   createTab?(props: { windowId?: number; url: string; active?: boolean }): Promise<ChromeTabSnapshot>;
@@ -147,6 +148,10 @@ export function createChromePlatformAdapter(): ChromePlatformAdapter {
     },
     async moveTab(tabId, index) {
       await chrome.tabs.move(tabId, { index });
+    },
+    async moveTabsToWindow(tabIds, windowId, index = -1) {
+      if (tabIds.length === 0) return;
+      await chrome.tabs.move(tabIds, { windowId, index });
     },
     async groupTabs(tabIds, groupId) {
       if (tabIds.length === 0) return -1;

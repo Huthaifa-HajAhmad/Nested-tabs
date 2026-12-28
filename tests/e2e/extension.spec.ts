@@ -442,4 +442,188 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v0.3 subtree DnD, non-fighting native Chrome drags, cross-window transfers, and durable Undo/Redo across SW restart', async () => {
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const seeded = await sw.evaluate(async () => {
+        const makeUrl = (slug: string, title: string) =>
+          `data:text/html,<title>${encodeURIComponent(title)}</title><h1>${encodeURIComponent(slug)}</h1>`;
+
+        const win1 = await chrome.windows.getCurrent();
+        const tabA = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('a', 'Parent A'), active: true });
+        const tabB = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('b', 'Tab B'), active: false });
+        const tabC = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('c', 'Tab C'), active: false });
+        const resGroupId = await chrome.tabs.group({ tabIds: [tabA.id!, tabB.id!, tabC.id!] });
+        await chrome.tabGroups.update(resGroupId, { title: 'Research', color: 'cyan', collapsed: false });
+
+        const win2 = await chrome.windows.create({ url: makeUrl('w2', 'Win2 Home'), focused: false });
+        if (!win2 || win2.id === undefined) {
+          throw new Error('Failed to create second window');
+        }
+        return {
+          win1Id: win1.id!,
+          win2Id: win2.id,
+          tabAId: tabA.id!,
+          tabBId: tabB.id!,
+          tabCId: tabC.id!,
+          resGroupId,
+        };
+      });
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+
+      await expect(popupPage.getByRole('button', { name: /Window 1/i })).toBeVisible({ timeout: 10_000 });
+      await expect(popupPage.getByRole('button', { name: /Window 2/i })).toBeVisible();
+      await popupPage.getByRole('button', { name: /Window 1/i }).click();
+      await expect(popupPage.getByText('Parent A')).toBeVisible();
+
+      // 1. Subtree DnD inside Research: drag Tab B onto the center of Parent A to nest it
+      const parentARow = popupPage.getByRole('treeitem', { name: /Parent A/i });
+      const tabBRow = popupPage.getByRole('treeitem', { name: /Tab B/i });
+      await expect(tabBRow).toHaveAttribute('draggable', 'true');
+      await tabBRow.dragTo(parentARow, {
+        sourcePosition: { x: 100, y: 14 },
+        targetPosition: { x: 100, y: 14 },
+      });
+      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute('aria-level', '3', {
+        timeout: 10_000,
+      });
+
+      // 2. Non-fighting native Chrome drag: move Parent A past Tab C in Chrome's physical strip
+      await sw.evaluate(
+        async ({ aId, cId }) => {
+          const cTab = await chrome.tabs.get(cId);
+          await chrome.tabs.move(aId, { index: cTab.index });
+        },
+        { aId: seeded.tabAId, cId: seeded.tabCId },
+      );
+
+      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute('aria-level', '2', {
+        timeout: 10_000,
+      });
+      await expect
+        .poll(async () => {
+          return sw.evaluate(
+            async ({ aId, bId, cId }) => {
+              const [a, b, c] = await Promise.all([
+                chrome.tabs.get(aId),
+                chrome.tabs.get(bId),
+                chrome.tabs.get(cId),
+              ]);
+              return b.index < c.index && c.index < a.index;
+            },
+            { aId: seeded.tabAId, bId: seeded.tabBId, cId: seeded.tabCId },
+          );
+        })
+        .toBe(true);
+
+      // 3. Create folder Subfolder, drag Tab C inside Subfolder, then drag Subfolder onto Window 2 pill
+      await popupPage.getByRole('treeitem', { name: /Research/i }).focus();
+      await popupPage.getByRole('button', { name: 'New folder' }).click();
+      await popupPage.getByRole('button', { name: 'Rename New folder' }).click();
+      const renameInput = popupPage.getByRole('textbox', { name: 'Rename folder' });
+      await renameInput.fill('Subfolder');
+      await renameInput.press('Enter');
+      await expect(popupPage.getByText('Subfolder', { exact: true })).toBeVisible();
+
+      const tabCRow = popupPage.getByRole('treeitem', { name: /Tab C/i });
+      const subfolderRow = popupPage.getByRole('treeitem', { name: /Subfolder/i });
+      await tabCRow.dragTo(subfolderRow, {
+        sourcePosition: { x: 100, y: 14 },
+        targetPosition: { x: 100, y: 14 },
+      });
+      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute('aria-level', '3', {
+        timeout: 10_000,
+      });
+
+      const win2Pill = popupPage.getByRole('button', { name: /Window 2/i });
+      await subfolderRow.dragTo(win2Pill);
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async (cid) => (await chrome.tabs.get(cid)).windowId, seeded.tabCId);
+        })
+        .toBe(seeded.win2Id);
+
+      await win2Pill.click();
+      await expect(popupPage.getByText('Subfolder', { exact: true })).toBeVisible();
+      // Ungrouped (1) -> Subfolder (2) -> Tab C (3)
+      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute('aria-level', '3');
+
+      // 4. Cold MV3 SW restart (cleared storage.session) -> durable Undo/Redo reverses & replays transfer
+      await popupPage.close();
+      await sw.evaluate(async () => {
+        (globalThis as Record<string, unknown>).__ntMarker = 'pre-restart';
+        await chrome.storage.session.clear();
+      });
+
+      const cdpPage = await context.newPage();
+      const cdp = await context.newCDPSession(cdpPage);
+      let swVersionId: string | undefined;
+      let resolveStopped: (() => void) | undefined;
+      const stoppedPromise = new Promise<void>((resolve) => {
+        resolveStopped = resolve;
+      });
+      cdp.on('ServiceWorker.workerVersionUpdated', (event) => {
+        for (const version of event.versions) {
+          if (version.scriptURL.includes(extensionId)) {
+            if (version.runningStatus === 'running') swVersionId = version.versionId;
+            if (version.runningStatus === 'stopped' && swVersionId === version.versionId) {
+              resolveStopped?.();
+            }
+          }
+        }
+      });
+      await cdp.send('ServiceWorker.enable');
+      await expect.poll(() => swVersionId, { timeout: 5_000 }).toBeDefined();
+      await cdp.send('ServiceWorker.stopWorker', { versionId: swVersionId! });
+      await stoppedPromise;
+      await cdp.detach();
+      await cdpPage.close();
+
+      const popupAfterRestart = await context.newPage();
+      popupAfterRestart.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup-restart: ${msg.text()}`);
+      });
+      popupAfterRestart.on('pageerror', (err) => pageErrors.push(`popup-restart: ${err.message}`));
+      await popupAfterRestart.goto(`chrome-extension://${extensionId}/popup.html`);
+
+      const undoBtn = popupAfterRestart.getByRole('button', { name: /Undo: Move across windows/i });
+      await expect(undoBtn).toBeEnabled({ timeout: 10_000 });
+      const restartedMarker = await context
+        .serviceWorkers()[0]!
+        .evaluate(() => (globalThis as Record<string, unknown>).__ntMarker ?? null);
+      expect(restartedMarker).toBeNull();
+
+      await undoBtn.click();
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async (cid) => (await chrome.tabs.get(cid)).windowId, seeded.tabCId);
+        })
+        .toBe(seeded.win1Id);
+
+      const redoBtn = popupAfterRestart.getByRole('button', { name: /Redo: Move across windows/i });
+      await expect(redoBtn).toBeEnabled({ timeout: 10_000 });
+      await redoBtn.click();
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async (cid) => (await chrome.tabs.get(cid)).windowId, seeded.tabCId);
+        })
+        .toBe(seeded.win2Id);
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });

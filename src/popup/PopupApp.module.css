@@ -44,6 +44,8 @@
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pill {
@@ -167,6 +169,60 @@
 }
 
 .iconBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.iconBtn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.iconBtn:disabled:hover {
+  color: var(--nt-muted-fg);
+  background: transparent;
+}
+
+.windowBar {
+  display: flex;
+  gap: 5px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--nt-border);
+  background: var(--nt-card);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.winPill {
+  appearance: none;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-secondary);
+  color: var(--nt-muted-fg);
+  border-radius: 6px;
+  height: 22px;
+  padding: 0 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.winPillActive {
+  background: var(--nt-accent-surface);
+  color: var(--nt-fg);
+  border-color: color-mix(in srgb, var(--nt-primary) 50%, var(--nt-border));
+}
+
+.winPillDropOver {
+  outline: 2px solid var(--nt-primary);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--nt-primary) 16%, var(--nt-card));
+  color: var(--nt-fg);
+}
+
+.winPill:focus-visible {
   outline: 2px solid var(--nt-ring);
   outline-offset: -1px;
 }
@@ -328,6 +384,36 @@
 
 .rowDiscarded {
   opacity: 0.65;
+}
+
+.rowDragging {
+  opacity: 0.45;
+}
+
+.rowDropInside {
+  outline: 1.5px solid var(--nt-primary);
+  outline-offset: -1.5px;
+  background: color-mix(in srgb, var(--nt-primary) 14%, var(--nt-card));
+}
+
+.rowDropBefore::after,
+.rowDropAfter::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  background: var(--nt-primary);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.rowDropBefore::after {
+  top: 0;
+}
+
+.rowDropAfter::after {
+  bottom: 0;
 }
 
 .guides {

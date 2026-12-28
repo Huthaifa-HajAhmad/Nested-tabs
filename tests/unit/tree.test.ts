@@ -14,6 +14,7 @@ import {
   rebindReplacedTab,
   reconcileWindowFromChrome,
   renameFolderInWindow,
+  transferNodeAcrossWindows,
 } from '../../src/core/tree';
 import type {
   ChromeGroupSnapshot,
@@ -693,5 +694,413 @@ describe('v0.2 virtual folders, tree mutations, opener nesting, and omni-search 
       }),
       { numRuns: 100 },
     );
+  });
+});
+
+describe('v0.3 non-fighting native drag reconcile, node-only moves, split-view guards, and cross-window transfers', () => {
+  it('promotes children and adopts native Chrome reorder without snapping Parent back', () => {
+    const prev: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'n-parent',
+              kind: 'tab',
+              tabId: 1,
+              title: 'Parent',
+              url: 'https://p.example',
+              active: true,
+              audible: false,
+              muted: false,
+              discarded: false,
+              collapsed: false,
+              children: [
+                { nodeId: 'n-child', kind: 'tab', tabId: 2, title: 'Child', url: 'https://c.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+            { nodeId: 'n-sib', kind: 'tab', tabId: 3, title: 'Sibling', url: 'https://s.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const bindings: LiveBindingMap = {
+      groupToNodeId: { '10': 'g-1' },
+      tabToNodeId: { '1': 'n-parent', '2': 'n-child', '3': 'n-sib' },
+    };
+    const res = reconcileWindowFromChrome({
+      windowId: 1,
+      focused: true,
+      groups: [{ id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false }],
+      tabs: [
+        { id: 2, windowId: 1, index: 0, title: 'Child', url: 'https://c.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 1, title: 'Sibling', url: 'https://s.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 1, windowId: 1, index: 2, title: 'Parent', url: 'https://p.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      previousSnapshot: prev,
+      bindings,
+      collapsedNodeIds: new Set(),
+      createId: makeIdGenerator(),
+    });
+    expect(computeDesiredWindowTabOrder(res.snapshot)).toEqual([2, 3, 1]);
+    expect(res.snapshot.groups[0]!.children.map((n) => n.nodeId)).toEqual(['n-child', 'n-sib', 'n-parent']);
+  });
+
+  it('lifts displaced descendant cleanly when native drag splits a nested subtree', () => {
+    const prev: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'n-a',
+              kind: 'tab',
+              tabId: 1,
+              title: 'A',
+              url: 'https://a.example',
+              active: true,
+              audible: false,
+              muted: false,
+              discarded: false,
+              collapsed: false,
+              children: [
+                { nodeId: 'n-a1', kind: 'tab', tabId: 2, title: 'A1', url: 'https://a1.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+            { nodeId: 'n-b', kind: 'tab', tabId: 3, title: 'B', url: 'https://b.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const res = reconcileWindowFromChrome({
+      windowId: 1,
+      focused: true,
+      groups: [{ id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false }],
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 1, title: 'B', url: 'https://b.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 2, title: 'A1', url: 'https://a1.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      previousSnapshot: prev,
+      bindings: { groupToNodeId: { '10': 'g-1' }, tabToNodeId: { '1': 'n-a', '2': 'n-a1', '3': 'n-b' } },
+      collapsedNodeIds: new Set(),
+      createId: makeIdGenerator(),
+    });
+    expect(computeDesiredWindowTabOrder(res.snapshot)).toEqual([1, 3, 2]);
+  });
+
+  it('keeps Folder(T1, T2) intact when an external tab TX arrives between T2 and T3', () => {
+    const prev: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'f-1',
+              kind: 'folder',
+              title: 'Specs',
+              collapsed: false,
+              children: [
+                { nodeId: 'n-t1', kind: 'tab', tabId: 1, title: 'T1', url: 'https://t1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+                { nodeId: 'n-t2', kind: 'tab', tabId: 2, title: 'T2', url: 'https://t2.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+            { nodeId: 'n-t3', kind: 'tab', tabId: 3, title: 'T3', url: 'https://t3.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const res = reconcileWindowFromChrome({
+      windowId: 1,
+      focused: true,
+      groups: [{ id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false }],
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'T1', url: 'https://t1.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'T2', url: 'https://t2.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 9, windowId: 1, index: 2, title: 'TX', url: 'https://tx.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 3, title: 'T3', url: 'https://t3.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      previousSnapshot: prev,
+      bindings: { groupToNodeId: { '10': 'g-1' }, tabToNodeId: { '1': 'n-t1', '2': 'n-t2', '3': 'n-t3' } },
+      collapsedNodeIds: new Set(),
+      createId: makeIdGenerator(),
+    });
+    const topIds = res.snapshot.groups[0]!.children.map((n) => (n.kind === 'folder' ? n.nodeId : `tab:${n.tabId}`));
+    expect(topIds).toEqual(['f-1', 'tab:9', 'tab:3']);
+    expect(res.snapshot.groups[0]!.children[0]!.children.map((c) => c.nodeId)).toEqual(['n-t1', 'n-t2']);
+    expect(computeDesiredWindowTabOrder(res.snapshot)).toEqual([1, 2, 9, 3]);
+  });
+
+  it('supports moveMode=node-only, blocks split-view moves, and transfers nodes across windows', () => {
+    const win1: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Src',
+          color: 'cyan',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'f-1',
+              kind: 'folder',
+              title: 'Reading',
+              collapsed: false,
+              children: [
+                { nodeId: 't-1', kind: 'tab', tabId: 1, title: 'One', url: 'https://1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+                { nodeId: 't-2', kind: 'tab', tabId: 2, title: 'Two', url: 'https://2.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+            { nodeId: 't-split', kind: 'tab', tabId: 9, title: 'Split', url: 'https://sp.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, splitViewId: 5, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const win2: WindowTreeSnapshot = {
+      windowId: 2,
+      focused: false,
+      pinnedTabs: [],
+      groups: [
+        { nodeId: 'g-2', kind: 'group', chromeGroupId: 20, title: 'Dst', color: 'blue', collapsed: false, shared: false, children: [] },
+      ],
+      ungrouped: [],
+    };
+
+    const nodeOnly = moveNodeInWindow(win1, {
+      nodeId: 'f-1',
+      targetParentId: null,
+      moveMode: 'node-only',
+    });
+    expect(nodeOnly.ok).toBe(true);
+    if (!nodeOnly.ok) return;
+    expect(nodeOnly.movedTabIds).toEqual([]);
+    expect(nodeOnly.window.groups[0]!.children.map((c) => c.nodeId)).toEqual(['t-1', 't-2', 't-split']);
+    expect(nodeOnly.window.ungrouped[0]?.nodeId).toBe('f-1');
+    expect(nodeOnly.window.ungrouped[0]?.children).toEqual([]);
+
+    expect(indentNodeInWindow(win1, 't-split')).toMatchObject({ ok: false, error: { code: 'SPLIT_VIEW_PROTECTED' } });
+    expect(outdentNodeInWindow(win1, 't-split')).toMatchObject({ ok: false, error: { code: 'SPLIT_VIEW_PROTECTED' } });
+    expect(moveNodeInWindow(win1, { nodeId: 't-split', targetParentId: null })).toMatchObject({
+      ok: false,
+      error: { code: 'SPLIT_VIEW_PROTECTED' },
+    });
+
+    const transferred = transferNodeAcrossWindows(win1, win2, {
+      nodeId: 'f-1',
+      targetParentId: 'g-2',
+      moveMode: 'subtree',
+    });
+    expect(transferred.ok).toBe(true);
+    if (!transferred.ok) return;
+    expect(transferred.movedTabIds).toEqual([1, 2]);
+    expect(transferred.targetChromeGroupId).toBe(20);
+    expect(transferred.sourceWindow.groups[0]!.children.map((c) => c.nodeId)).toEqual(['t-split']);
+    expect(transferred.targetWindow.groups[0]!.children[0]?.nodeId).toBe('f-1');
+    expect(transferred.targetWindow.groups[0]!.children[0]?.children.map((c) => c.nodeId)).toEqual(['t-1', 't-2']);
+
+    const transferredNodeOnly = transferNodeAcrossWindows(win1, win2, {
+      nodeId: 'f-1',
+      targetParentId: 'g-2',
+      moveMode: 'node-only',
+    });
+    expect(transferredNodeOnly.ok).toBe(true);
+    if (!transferredNodeOnly.ok) return;
+    expect(transferredNodeOnly.movedTabIds).toEqual([]);
+    expect(transferredNodeOnly.sourceWindow.groups[0]!.children.map((c) => c.nodeId)).toEqual(['t-1', 't-2', 't-split']);
+
+    const splitTransfer = transferNodeAcrossWindows(win1, win2, {
+      nodeId: 't-split',
+      targetParentId: null,
+    });
+    expect(splitTransfer).toMatchObject({ ok: false, error: { code: 'SPLIT_VIEW_PROTECTED' } });
+  });
+
+  it('adjusts insertIdx accurately for downward same-list node-only moves (leaf and multi-child parent)', () => {
+    const leafWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            { nodeId: 'a', kind: 'tab', tabId: 1, title: 'A', url: 'https://a.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+            { nodeId: 'b', kind: 'tab', tabId: 2, title: 'B', url: 'https://b.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+            { nodeId: 'c', kind: 'tab', tabId: 3, title: 'C', url: 'https://c.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const leafMoved = moveNodeInWindow(leafWin, {
+      nodeId: 'a',
+      targetParentId: 'g-1',
+      targetIndex: 2,
+      moveMode: 'node-only',
+    });
+    expect(leafMoved.ok).toBe(true);
+    if (leafMoved.ok) {
+      expect(leafMoved.window.groups[0]!.children.map((n) => n.nodeId)).toEqual(['b', 'a', 'c']);
+    }
+
+    const parentWin: WindowTreeSnapshot = {
+      ...leafWin,
+      groups: [
+        {
+          ...leafWin.groups[0]!,
+          children: [
+            {
+              nodeId: 'p',
+              kind: 'folder',
+              title: 'P',
+              collapsed: false,
+              children: [
+                { nodeId: 'c1', kind: 'tab', tabId: 10, title: 'C1', url: 'https://c1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+                { nodeId: 'c2', kind: 'tab', tabId: 11, title: 'C2', url: 'https://c2.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+            { nodeId: 'b', kind: 'tab', tabId: 2, title: 'B', url: 'https://b.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+            { nodeId: 'c', kind: 'tab', tabId: 3, title: 'C', url: 'https://c.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+    };
+    const parentMoved = moveNodeInWindow(parentWin, {
+      nodeId: 'p',
+      targetParentId: 'g-1',
+      targetIndex: 2,
+      moveMode: 'node-only',
+    });
+    expect(parentMoved.ok).toBe(true);
+    if (parentMoved.ok) {
+      expect(parentMoved.window.groups[0]!.children.map((n) => n.nodeId)).toEqual([
+        'c1',
+        'c2',
+        'b',
+        'p',
+        'c',
+      ]);
+    }
+  });
+
+  it('keeps an arriving mid-folder tab inside the enclosing folder without ejecting trailing siblings', () => {
+    const prev: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'f-1',
+              kind: 'folder',
+              title: 'Specs',
+              collapsed: false,
+              children: [
+                { nodeId: 'n-t1', kind: 'tab', tabId: 1, title: 'T1', url: 'https://t1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+                { nodeId: 'n-t2', kind: 'tab', tabId: 2, title: 'T2', url: 'https://t2.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const res = reconcileWindowFromChrome({
+      windowId: 1,
+      focused: true,
+      groups: [{ id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false }],
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'T1', url: 'https://t1.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 9, windowId: 1, index: 1, title: 'TX', url: 'https://tx.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 2, title: 'T2', url: 'https://t2.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      previousSnapshot: prev,
+      bindings: { groupToNodeId: { '10': 'g-1' }, tabToNodeId: { '1': 'n-t1', '2': 'n-t2' } },
+      collapsedNodeIds: new Set(),
+      createId: makeIdGenerator(),
+    });
+    expect(res.snapshot.groups[0]!.children).toHaveLength(1);
+    const folder = res.snapshot.groups[0]!.children[0]!;
+    expect(folder.nodeId).toBe('f-1');
+    expect(folder.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([1, 9, 2]);
+  });
+
+  it('guards same-window direct calls to transferNodeAcrossWindows without duplicating nodes', () => {
+    const win1: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-1',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Work',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [
+            { nodeId: 't-1', kind: 'tab', tabId: 1, title: 'One', url: 'https://1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+          ],
+        },
+      ],
+      ungrouped: [],
+    };
+    const res = transferNodeAcrossWindows(win1, win1, { nodeId: 't-1', targetParentId: null });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.sourceWindow.groups[0]!.children).toHaveLength(0);
+    expect(res.targetWindow.ungrouped.map((n) => n.nodeId)).toEqual(['t-1']);
+    expect(res.sourceWindow).toEqual(res.targetWindow);
   });
 });

@@ -18,6 +18,14 @@ export const RowActionModeSchema = v.picklist(['hover', 'always']);
 export const ActiveRowStyleSchema = v.picklist(['pill', 'accent-bar']);
 export const ThemePreferenceSchema = v.picklist(['auto', 'dark', 'light']);
 export const CloseParentPolicySchema = v.picklist(['promote', 'close-subtree']);
+export const MoveModeSchema = v.picklist(['subtree', 'node-only']);
+
+export const UndoSummarySchema = v.object({
+  canUndo: v.boolean(),
+  canRedo: v.boolean(),
+  undoLabel: v.optional(v.string()),
+  redoLabel: v.optional(v.string()),
+});
 
 export const AppearanceSettingsSchema = v.object({
   density: DensityPresetSchema,
@@ -139,6 +147,7 @@ export const WorkspaceStateSchema = v.object({
   preferences: PreferencesSchema,
   lastUpdatedAt: v.number(),
   recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
+  undoSummary: v.optional(UndoSummarySchema),
 });
 
 export const DEFAULT_PREFERENCES: Preferences = Object.freeze({

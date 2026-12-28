@@ -194,6 +194,11 @@ export function createWorkspaceClientStore(
               : snapshot.state.recoverySnapshots !== undefined
                 ? { recoverySnapshots: snapshot.state.recoverySnapshots }
                 : {}),
+            ...(msg.undoSummary !== undefined
+              ? { undoSummary: msg.undoSummary }
+              : snapshot.state.undoSummary !== undefined
+                ? { undoSummary: snapshot.state.undoSummary }
+                : {}),
           },
           connectionState: 'connected',
         });

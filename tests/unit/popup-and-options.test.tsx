@@ -504,4 +504,88 @@ describe('OptionsApp', () => {
     expect(screen.getByRole('button', { name: /Dismiss snapshot 1/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Dismiss snapshot 2/i })).toBeInTheDocument();
   });
+
+  it('renders Undo/Redo controls, dispatches Ctrl+Z / Ctrl+Shift+Z shortcuts, shows window switcher pills, and displays v0.3 badges', () => {
+    const state = makeSampleState();
+    state.undoSummary = {
+      canUndo: true,
+      canRedo: true,
+      undoLabel: 'Move item',
+      redoLabel: 'Create folder',
+    };
+    state.windows.push({
+      windowId: 2,
+      focused: false,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [
+        {
+          nodeId: 't-win2',
+          kind: 'tab',
+          tabId: 901,
+          title: 'Second Window Tab',
+          url: 'https://win2.example',
+          active: true,
+          audible: false,
+          muted: false,
+          discarded: false,
+          collapsed: false,
+          children: [],
+        },
+      ],
+    });
+
+    const mock = createMockStore(state);
+    const { unmount } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const undoBtn = screen.getByRole('button', { name: /Undo: Move item/i });
+    const redoBtn = screen.getByRole('button', { name: /Redo: Create folder/i });
+    expect(undoBtn).not.toBeDisabled();
+    expect(redoBtn).not.toBeDisabled();
+    fireEvent.click(undoBtn);
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'undo' });
+    fireEvent.click(redoBtn);
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'redo' });
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(mock.sendCommand).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true });
+    expect(mock.sendCommand).toHaveBeenCalledTimes(4);
+
+    // Search input Ctrl+Z should NOT hijack undo command
+    const search = screen.getByRole('searchbox', { name: /search/i });
+    fireEvent.keyDown(search, { key: 'z', ctrlKey: true });
+    expect(mock.sendCommand).toHaveBeenCalledTimes(4);
+
+    // Window switcher pills render when >1 window exists and switch displayed tree
+    expect(screen.getByRole('button', { name: /Window 1/i })).toBeInTheDocument();
+    const win2Pill = screen.getByRole('button', { name: /Window 2/i });
+    fireEvent.click(win2Pill);
+    expect(screen.getByText('Second Window Tab')).toBeInTheDocument();
+    expect(screen.getByText(/v0\.3/)).toBeInTheDocument();
+    unmount();
+
+    const optMock = createMockStore(state);
+    render(<OptionsApp store={optMock.store} />);
+    expect(screen.getByText(/v0\.3/)).toBeInTheDocument();
+  });
+
+  it('ignores Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y when disabled and ignores Ctrl+Alt+Z (AltGr)', () => {
+    const disabledState = makeSampleState();
+    disabledState.undoSummary = { canUndo: false, canRedo: false };
+    const disabledMock = createMockStore(disabledState);
+    const { unmount } = render(<PopupApp store={disabledMock.store} currentWindowId={1} />);
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
+    expect(disabledMock.sendCommand).not.toHaveBeenCalled();
+    unmount();
+
+    const enabledState = makeSampleState();
+    enabledState.undoSummary = { canUndo: true, canRedo: true, undoLabel: 'Move item', redoLabel: 'Move item' };
+    const enabledMock = createMockStore(enabledState);
+    render(<PopupApp store={enabledMock.store} currentWindowId={1} />);
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true, altKey: true });
+    expect(enabledMock.sendCommand).not.toHaveBeenCalled();
+  });
 });

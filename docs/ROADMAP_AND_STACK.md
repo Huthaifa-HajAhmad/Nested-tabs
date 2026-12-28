@@ -1,6 +1,6 @@
 # Nested Tabs — Stack Specification & Versioned Roadmap
 
-> **Status:** `v0.2` complete (Helium approved: `0 Blocker, 0 Major`; next up: `v0.3`) — **Virtual folders, opener-lineage nested tabs, omni-search ancestor context, and `idb` durable persistence with conservative restart recovery** on top of the verified `v0.1` Popup-first MV3 foundation.
+> **Status:** `v0.3` complete — **Subtree DnD, LIS minimal strip projection, non-fighting native Chrome drag reconciliation, cross-window moves, and durable compensating Undo/Redo journal (`DB_VERSION = 2`)** on top of the verified `v0.1–v0.2` Popup-first MV3 foundation. Ready for `v0.4` (Focus Mode, command palette, compiled `tldts` Rule Engine, Decision Studio Rule Builder).
 > **Consultation baseline:** Synthesized from the Focus Tab Groups / `TidyTabGroups/TidyTabGroups` audit and design consultations with Codex (`gpt-6.3-astra`, medium).
 
 ## 1. Architectural Posture
@@ -14,7 +14,7 @@
   - No continuous mirroring of virtual subfolders into extra native Chrome groups (no dual-hierarchy sync fighting Chrome).
 - **Zero Content Scripts & Minimal Permissions:**
   - No `<all_urls>` host permissions, no `scripting`, no `sidePanel`, no injected DOM overlays, and no `postMessage` bridges.
-  - Manifest permissions in `v0.2`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`). *(Transparency note: `tabs` + `webNavigation` still show Chrome's standard "Read your browsing history" warning while eliminating `<all_urls>`'s "Read and change all your data on all websites" warning.)*
+  - Manifest permissions in `v0.3`: `tabs`, `tabGroups`, `storage`, `webNavigation` (`alarms` added in `v1.2`). *(Transparency note: `tabs` + `webNavigation` still show Chrome's standard "Read your browsing history" warning while eliminating `<all_urls>`'s "Read and change all your data on all websites" warning.)*
 - **Minimum Chrome version:** `minimum_chrome_version: "137"` for native `TabGroup.shared` awareness (with runtime feature checks for newer properties such as `splitViewId`).
 
 ---
@@ -48,7 +48,7 @@
 | **`v0.0`** *(done)* | Interactive **Toolbar Popup** & **Decision Studio** mockups + stack specification. | Architecture & popup-first pivot locked in. |
 | **`v0.1`** *(done)* | MV3 scaffold (`popup.html`, `options.html`, SW `background.js`, zero content scripts, Chrome 137+), deep-merged Valibot preferences, synchronous SW hydration event buffer, bounded drag-lock retry (never `runtime.reload()`), revisioned `chrome.runtime.connect` stream, instant `storage.session` hydrate, virtualized read-only live tree + search + WAI-ARIA nav, Options shell. | `typecheck`, Vitest + `fast-check` + RTL (`<60` rows on 500-tab fixture), `verify-build.mjs`, and Playwright unpacked MV3 E2E green; Helium approved (`0 Blocker, 0 Major`). |
 | **`v0.2`** *(done)* | Virtual folders, nested tabs (`tab` parent→child via `webNavigation` + `openerTabId`), omni-search ancestor context, `idb` durable persistence + conservative restart recovery snapshots. | `typecheck`, `87` Vitest + `fast-check` + RTL tests, `verify-build.mjs`, and 2 Playwright MV3 E2E tests (including real IndexedDB cold SW wakeup) green; Helium approved (`0 Blocker, 0 Major`). |
-| **`v0.3`** | Subtree DnD (`@atlaskit/pragmatic-drag-and-drop`), LIS minimal strip projection, non-fighting Chrome drag reconciliation, cross-window moves/transfers, durable compensating Undo/Redo journal. | Event-sequence & long-drag tests pass without fighting drags. |
+| **`v0.3`** *(done)* | Subtree DnD (`@atlaskit/pragmatic-drag-and-drop`), LIS minimal strip projection, non-fighting Chrome drag reconciliation, cross-window moves/transfers, durable compensating Undo/Redo journal (`DB_VERSION = 2`). | `typecheck`, `111` Vitest + `fast-check` + RTL tests (including 200-run LIS property tests), `verify-build.mjs`, and 3 Playwright MV3 E2E tests (subtree DnD, non-fighting Chrome drag, cross-window pill drop, cold SW restart IndexedDB Undo/Redo) green; Helium approved (`0 Blocker, 0 Major`). |
 | **`v0.4`** | Focus Mode (safe with `TabGroup.shared` & Split Views, `Keep Open` pins), command palette (`>` including *New tab in new group*), compiled Rule Engine (`tldts`), Decision Studio Rule Builder. | Complete manual + rule-based workflow verified; popup warm first-paint benchmark recorded. |
 | **`v1.0`** | Hardened manual & rule-driven release: 500-tab `<60` mounted DOM row benchmark, snapshot JSON export/import (optional query-param scrubbing), full a11y audit. | Full Vitest + `fast-check` + Playwright suite green; zero content scripts verified. |
 | **`v1.1`** | Zero-AI grouping intelligence + **Assisted Grouping** (`0–100` score & margin gating, OAuth redirect filter, explainable popup cards). | Deterministic fixtures produce identical scores/explanations; `<2ms` p95 scoring on 500 tabs. |

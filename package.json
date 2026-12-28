@@ -1,6 +1,6 @@
 {
   "name": "nested-tabs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Zero-content-script Chrome MV3 extension for virtual nested tabs, Focus Mode, and deterministic zero-AI grouping inside Chrome tab groups.",

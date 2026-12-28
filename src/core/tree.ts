@@ -1,3 +1,4 @@
+import { computeLisKeepSet } from './lis';
 import type {
   ChromeGroupSnapshot,
   ChromeTabSnapshot,
@@ -5,6 +6,7 @@ import type {
   FolderNode,
   GroupNode,
   LiveBindingMap,
+  MoveMode,
   PinnedTabItem,
   TabNode,
   TreeMutationResult,
@@ -99,6 +101,97 @@ function buildPinnedItem(tab: ChromeTabSnapshot, nodeId: string): PinnedTabItem 
   return item;
 }
 
+function hasAnyTab(node: TreeNode): boolean {
+  if (node.kind === 'tab') return true;
+  return node.children.some(hasAnyTab);
+}
+
+function containsTabId(node: TreeNode, tabId: number): boolean {
+  if (node.kind === 'tab') return node.tabId === tabId;
+  return node.children.some((c) => containsTabId(c, tabId));
+}
+
+function insertAfterTabInList(
+  list: TreeNode[],
+  prevTabId: number,
+  nextTabId: number | null,
+  nodeToInsert: TabNode,
+): boolean {
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i]!;
+    if (!containsTabId(entry, prevTabId)) continue;
+    if (entry.kind === 'folder' && nextTabId !== null && containsTabId(entry, nextTabId)) {
+      const nextKids = [...entry.children];
+      if (insertAfterTabInList(nextKids, prevTabId, nextTabId, nodeToInsert)) {
+        list[i] = { ...entry, children: nextKids };
+        return true;
+      }
+    }
+    const split = splitNodeAfterTab(entry, prevTabId);
+    if (split.found) {
+      list.splice(i, 1, ...split.left, nodeToInsert, ...split.right);
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectDfsTabIdsFromNodes(nodes: TreeNode[]): number[] {
+  const ids: number[] = [];
+  const walk = (list: TreeNode[]) => {
+    for (const n of list) {
+      if (n.kind === 'tab') ids.push(n.tabId);
+      walk(n.children);
+    }
+  };
+  walk(nodes);
+  return ids;
+}
+
+function removeTabsPromotingChildren(
+  nodes: TreeNode[],
+  removeIds: ReadonlySet<number>,
+  removedOut: Map<number, TabNode>,
+): TreeNode[] {
+  const out: TreeNode[] = [];
+  for (const node of nodes) {
+    const kids = removeTabsPromotingChildren(node.children, removeIds, removedOut);
+    if (node.kind === 'tab' && removeIds.has(node.tabId)) {
+      removedOut.set(node.tabId, { ...node, children: [] });
+      out.push(...kids);
+    } else {
+      out.push({ ...node, children: kids });
+    }
+  }
+  return out;
+}
+
+function splitNodeAfterTab(
+  node: TreeNode,
+  targetTabId: number,
+): { left: TreeNode[]; right: TreeNode[]; found: boolean } {
+  if (node.kind === 'tab' && node.tabId === targetTabId) {
+    if (node.children.length === 0 || !node.children.some(hasAnyTab)) {
+      return { left: [node], right: [], found: true };
+    }
+    return { left: [{ ...node, children: [] }], right: [...node.children], found: true };
+  }
+  for (let i = 0; i < node.children.length; i++) {
+    const res = splitNodeAfterTab(node.children[i]!, targetTabId);
+    if (!res.found) continue;
+    const trailing = [...res.right, ...node.children.slice(i + 1)];
+    if (!trailing.some(hasAnyTab)) {
+      return { left: [node], right: [], found: true };
+    }
+    const leftNode: TreeNode = {
+      ...node,
+      children: [...node.children.slice(0, i), ...res.left],
+    };
+    return { left: [leftNode], right: trailing, found: true };
+  }
+  return { left: [node], right: [], found: false };
+}
+
 function reconcileNodeList(
   previousNodes: TreeNode[] | undefined,
   liveTabsByNodeId: Map<string, ChromeTabSnapshot>,
@@ -107,58 +200,113 @@ function reconcileNodeList(
   placedTabIds: Set<number>,
   collapsedNodeIds: ReadonlySet<string>,
 ): TreeNode[] {
-  const result: TreeNode[] = [];
+  const skeleton: TreeNode[] = [];
 
-  if (previousNodes) {
-    for (const prev of previousNodes) {
+  const buildSkeleton = (prevList: TreeNode[] | undefined): TreeNode[] => {
+    if (!prevList) return [];
+    const out: TreeNode[] = [];
+    for (const prev of prevList) {
       if (prev.kind === 'folder') {
-        const reconciledChildren = reconcileNodeList(
-          prev.children,
-          liveTabsByNodeId,
-          [],
-          nodeIdForTab,
-          placedTabIds,
-          collapsedNodeIds,
-        );
-        result.push({
+        out.push({
           nodeId: prev.nodeId,
           kind: 'folder',
           title: prev.title,
           collapsed: collapsedNodeIds.has(prev.nodeId),
-          children: reconciledChildren,
+          children: buildSkeleton(prev.children),
         });
       } else {
         const live = liveTabsByNodeId.get(prev.nodeId);
-        const reconciledChildren = reconcileNodeList(
-          prev.children,
-          liveTabsByNodeId,
-          [],
-          nodeIdForTab,
-          placedTabIds,
-          collapsedNodeIds,
-        );
+        const reconciledChildren = buildSkeleton(prev.children);
         if (live && !placedTabIds.has(live.id)) {
           placedTabIds.add(live.id);
-          result.push(
+          out.push(
             buildTabNode(live, prev.nodeId, collapsedNodeIds.has(prev.nodeId), reconciledChildren),
           );
         } else {
-          // Promote surviving children to parent when parent tab closed or moved out
-          result.push(...reconciledChildren);
+          out.push(...reconciledChildren);
         }
       }
     }
-  }
+    return out;
+  };
+
+  skeleton.push(...buildSkeleton(previousNodes));
+
+  const skeletonDfsIds = collectDfsTabIdsFromNodes(skeleton);
+  const skeletonIdSet = new Set(skeletonDfsIds);
+  const observedExistingIds: number[] = [];
+  let sawNewBeforeExisting = false;
+  let sawNew = false;
 
   for (const tab of liveTabsOrdered) {
-    if (!placedTabIds.has(tab.id)) {
-      placedTabIds.add(tab.id);
-      const nodeId = nodeIdForTab(tab.id);
-      result.push(buildTabNode(tab, nodeId, collapsedNodeIds.has(nodeId), []));
+    if (skeletonIdSet.has(tab.id)) {
+      observedExistingIds.push(tab.id);
+      if (sawNew) sawNewBeforeExisting = true;
+    } else {
+      sawNew = true;
     }
   }
 
-  return result;
+  const orderUnchanged =
+    skeletonDfsIds.length === observedExistingIds.length &&
+    skeletonDfsIds.every((id, idx) => id === observedExistingIds[idx]);
+
+  // Fast path: surviving tabs remain in order and newly arriving tabs sit at the tail
+  if (orderUnchanged && !sawNewBeforeExisting) {
+    for (const tab of liveTabsOrdered) {
+      if (!skeletonIdSet.has(tab.id)) {
+        const nodeId = nodeIdForTab(tab.id);
+        skeleton.push(buildTabNode(tab, nodeId, collapsedNodeIds.has(nodeId), []));
+      }
+    }
+    return skeleton;
+  }
+
+  // Non-fighting native Chrome drag reconciliation:
+  // keep a maximum LIS subset of surviving tabs stationary, promote children of displaced tabs,
+  // and re-insert displaced/arriving tabs at their exact physical positions in liveTabsOrdered.
+  const stationarySet = computeLisKeepSet(observedExistingIds, skeletonDfsIds);
+  const displacedIds = new Set<number>();
+  for (const id of skeletonDfsIds) {
+    if (!stationarySet.has(id)) displacedIds.add(id);
+  }
+  const displacedNodes = new Map<number, TabNode>();
+  let working =
+    displacedIds.size > 0
+      ? removeTabsPromotingChildren(skeleton, displacedIds, displacedNodes)
+      : skeleton;
+
+  let prevLiveTabId: number | null = null;
+  const insertedTabIds = new Set<number>(stationarySet);
+  for (let idx = 0; idx < liveTabsOrdered.length; idx++) {
+    const tab = liveTabsOrdered[idx]!;
+    if (stationarySet.has(tab.id)) {
+      prevLiveTabId = tab.id;
+      continue;
+    }
+    let nextTabId: number | null = null;
+    for (let j = idx + 1; j < liveTabsOrdered.length; j++) {
+      if (insertedTabIds.has(liveTabsOrdered[j]!.id)) {
+        nextTabId = liveTabsOrdered[j]!.id;
+        break;
+      }
+    }
+    const existingNode = displacedNodes.get(tab.id);
+    const nodeToInsert: TabNode = existingNode
+      ? existingNode
+      : buildTabNode(tab, nodeIdForTab(tab.id), collapsedNodeIds.has(nodeIdForTab(tab.id)), []);
+
+    if (prevLiveTabId === null) {
+      const firstTabIdx = working.findIndex(hasAnyTab);
+      working.splice(firstTabIdx === -1 ? working.length : firstTabIdx, 0, nodeToInsert);
+    } else if (!insertAfterTabInList(working, prevLiveTabId, nextTabId, nodeToInsert)) {
+      working.push(nodeToInsert);
+    }
+    insertedTabIds.add(tab.id);
+    prevLiveTabId = tab.id;
+  }
+
+  return working;
 }
 
 function collectPreviousWindowIds(snapshot: WindowTreeSnapshot | undefined): {
@@ -680,6 +828,12 @@ function collectSubtreeTabIds(node: TreeNode): number[] {
   return ids;
 }
 
+function subtreeHasSplitView(node: TreeNode, includeChildren = true): boolean {
+  if (node.kind === 'tab' && node.splitViewId !== undefined) return true;
+  if (!includeChildren) return false;
+  return node.children.some((c) => subtreeHasSplitView(c, true));
+}
+
 export function createFolderInWindow(
   win: WindowTreeSnapshot,
   opts: { parentId?: string | null; title?: string; createId?: () => string },
@@ -825,6 +979,12 @@ export function indentNodeInWindow(win: WindowTreeSnapshot, nodeId: string): Tre
       error: { code: 'SHARED_GROUP', message: 'Cannot indent nodes inside a shared tab group.' },
     };
   }
+  if (subtreeHasSplitView(loc.node, true)) {
+    return {
+      ok: false,
+      error: { code: 'SPLIT_VIEW_PROTECTED', message: 'Cannot move tabs inside a split view.' },
+    };
+  }
   if (loc.index === 0) {
     return {
       ok: false,
@@ -863,6 +1023,12 @@ export function outdentNodeInWindow(win: WindowTreeSnapshot, nodeId: string): Tr
       error: { code: 'SHARED_GROUP', message: 'Cannot outdent nodes inside a shared tab group.' },
     };
   }
+  if (subtreeHasSplitView(loc.node, true)) {
+    return {
+      ok: false,
+      error: { code: 'SPLIT_VIEW_PROTECTED', message: 'Cannot move tabs inside a split view.' },
+    };
+  }
   if (!loc.parentNode || !loc.parentList) {
     return {
       ok: false,
@@ -881,8 +1047,9 @@ export function outdentNodeInWindow(win: WindowTreeSnapshot, nodeId: string): Tr
 
 export function moveNodeInWindow(
   win: WindowTreeSnapshot,
-  opts: { nodeId: string; targetParentId: string | null; targetIndex?: number },
+  opts: { nodeId: string; targetParentId: string | null; targetIndex?: number; moveMode?: MoveMode },
 ): TreeMutationResult {
+  const moveMode: MoveMode = opts.moveMode ?? 'subtree';
   const next = cloneWindow(win);
   const source = findNodeLocation(next, opts.nodeId);
   if (!source) {
@@ -897,15 +1064,27 @@ export function moveNodeInWindow(
       error: { code: 'SHARED_GROUP', message: 'Cannot move nodes out of a shared tab group.' },
     };
   }
+  if (subtreeHasSplitView(source.node, moveMode === 'subtree')) {
+    return {
+      ok: false,
+      error: { code: 'SPLIT_VIEW_PROTECTED', message: 'Cannot move tabs inside a split view.' },
+    };
+  }
 
   const targetParentId = opts.targetParentId;
   const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
 
   if (targetParentId !== null && targetParentId !== ungroupedSecId) {
-    if (containsNodeId(source.node, targetParentId)) {
+    if (moveMode === 'subtree' && containsNodeId(source.node, targetParentId)) {
       return {
         ok: false,
         error: { code: 'CYCLE_DETECTED', message: 'Cannot move a node into itself or its descendant.' },
+      };
+    }
+    if (moveMode === 'node-only' && targetParentId === source.node.nodeId) {
+      return {
+        ok: false,
+        error: { code: 'CYCLE_DETECTED', message: 'Cannot move a node into itself.' },
       };
     }
     const groupTarget = next.groups.find((g) => g.nodeId === targetParentId);
@@ -933,8 +1112,17 @@ export function moveNodeInWindow(
     }
   }
 
-  const movedTabIds = collectSubtreeTabIds(source.node);
-  const [removed] = source.list.splice(source.index, 1);
+  const promotedCount = source.node.children.length;
+  let movedTabIds: number[];
+  let removed: TreeNode;
+  if (moveMode === 'node-only') {
+    const [orig] = source.list.splice(source.index, 1, ...source.node.children);
+    removed = { ...orig!, children: [] };
+    movedTabIds = orig!.kind === 'tab' ? [orig!.tabId] : [];
+  } else {
+    movedTabIds = collectSubtreeTabIds(source.node);
+    removed = source.list.splice(source.index, 1)[0]!;
+  }
 
   let targetList: TreeNode[];
   let targetChromeGroupId: number | null = null;
@@ -963,11 +1151,15 @@ export function moveNodeInWindow(
   }
 
   let insertIdx = opts.targetIndex ?? targetList.length;
-  if (targetList === source.list && opts.targetIndex !== undefined && source.index < insertIdx) {
-    insertIdx -= 1;
+  if (targetList === source.list && opts.targetIndex !== undefined && source.index < opts.targetIndex) {
+    if (moveMode === 'subtree') {
+      insertIdx -= 1;
+    } else {
+      insertIdx += promotedCount - 1;
+    }
   }
   insertIdx = Math.max(0, Math.min(targetList.length, insertIdx));
-  targetList.splice(insertIdx, 0, removed!);
+  targetList.splice(insertIdx, 0, removed);
 
   return {
     ok: true,
@@ -975,6 +1167,137 @@ export function moveNodeInWindow(
     movedTabIds,
     targetChromeGroupId,
     ...(expandedNodeIds.length > 0 ? { expandedNodeIds } : {}),
+  };
+}
+
+export type CrossWindowTransferResult =
+  | {
+      ok: true;
+      sourceWindow: WindowTreeSnapshot;
+      targetWindow: WindowTreeSnapshot;
+      movedTabIds: number[];
+      targetChromeGroupId: number | null;
+      expandedNodeIds: string[];
+    }
+  | {
+      ok: false;
+      error: Extract<TreeMutationResult, { ok: false }>['error'];
+    };
+
+export function transferNodeAcrossWindows(
+  sourceWin: WindowTreeSnapshot,
+  targetWin: WindowTreeSnapshot,
+  opts: {
+    nodeId: string;
+    targetParentId: string | null;
+    targetIndex?: number;
+    moveMode?: MoveMode;
+  },
+): CrossWindowTransferResult {
+  if (sourceWin.windowId === targetWin.windowId) {
+    const sameWin = moveNodeInWindow(sourceWin, opts);
+    if (!sameWin.ok) return sameWin;
+    return {
+      ok: true,
+      sourceWindow: sameWin.window,
+      targetWindow: sameWin.window,
+      movedTabIds: sameWin.movedTabIds ?? [],
+      targetChromeGroupId: sameWin.targetChromeGroupId ?? null,
+      expandedNodeIds: sameWin.expandedNodeIds ?? [],
+    };
+  }
+  const moveMode: MoveMode = opts.moveMode ?? 'subtree';
+  const nextSource = cloneWindow(sourceWin);
+  const nextTarget = cloneWindow(targetWin);
+
+  const source = findNodeLocation(nextSource, opts.nodeId);
+  if (!source) {
+    return {
+      ok: false,
+      error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${opts.nodeId}` },
+    };
+  }
+  if (source.inSharedGroup) {
+    return {
+      ok: false,
+      error: { code: 'SHARED_GROUP', message: 'Cannot move nodes out of a shared tab group.' },
+    };
+  }
+  if (subtreeHasSplitView(source.node, moveMode === 'subtree')) {
+    return {
+      ok: false,
+      error: { code: 'SPLIT_VIEW_PROTECTED', message: 'Cannot move tabs inside a split view.' },
+    };
+  }
+
+  const ungroupedSecId = `sec-ungrouped-${targetWin.windowId}`;
+  const targetParentId = opts.targetParentId;
+  let targetList: TreeNode[];
+  let targetChromeGroupId: number | null = null;
+  const expandedNodeIds: string[] = [];
+
+  if (targetParentId === null || targetParentId === ungroupedSecId) {
+    targetList = nextTarget.ungrouped;
+    targetChromeGroupId = null;
+    if (nextTarget.ungroupedCollapsed) {
+      nextTarget.ungroupedCollapsed = false;
+      expandedNodeIds.push(ungroupedSecId);
+    }
+  } else {
+    const groupTarget = nextTarget.groups.find((g) => g.nodeId === targetParentId);
+    if (groupTarget) {
+      if (groupTarget.shared) {
+        return {
+          ok: false,
+          error: { code: 'SHARED_GROUP', message: 'Cannot move nodes into a shared tab group.' },
+        };
+      }
+      targetList = groupTarget.children;
+      targetChromeGroupId = groupTarget.chromeGroupId;
+    } else {
+      const nodeTarget = findNodeLocation(nextTarget, targetParentId);
+      if (!nodeTarget) {
+        return {
+          ok: false,
+          error: { code: 'INVALID_TARGET', message: `Unknown target parent: ${targetParentId}` },
+        };
+      }
+      if (nodeTarget.inSharedGroup) {
+        return {
+          ok: false,
+          error: { code: 'SHARED_GROUP', message: 'Cannot move nodes into a shared tab group.' },
+        };
+      }
+      targetList = nodeTarget.node.children;
+      targetChromeGroupId = nodeTarget.chromeGroupId;
+      if (nodeTarget.node.collapsed) {
+        nodeTarget.node.collapsed = false;
+        expandedNodeIds.push(nodeTarget.node.nodeId);
+      }
+    }
+  }
+
+  let movedTabIds: number[];
+  let removed: TreeNode;
+  if (moveMode === 'node-only') {
+    const [orig] = source.list.splice(source.index, 1, ...source.node.children);
+    removed = { ...orig!, children: [] };
+    movedTabIds = orig!.kind === 'tab' ? [orig!.tabId] : [];
+  } else {
+    movedTabIds = collectSubtreeTabIds(source.node);
+    removed = source.list.splice(source.index, 1)[0]!;
+  }
+
+  const insertIdx = Math.max(0, Math.min(targetList.length, opts.targetIndex ?? targetList.length));
+  targetList.splice(insertIdx, 0, removed);
+
+  return {
+    ok: true,
+    sourceWindow: nextSource,
+    targetWindow: nextTarget,
+    movedTabIds,
+    targetChromeGroupId,
+    expandedNodeIds,
   };
 }
 

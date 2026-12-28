@@ -143,12 +143,22 @@ export interface RecoverySnapshotMeta {
   folderCount: number;
 }
 
+export type MoveMode = 'subtree' | 'node-only';
+
+export interface UndoSummary {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
+}
+
 export interface WorkspaceState {
   revision: number;
   windows: WindowTreeSnapshot[];
   preferences: Preferences;
   lastUpdatedAt: number;
   recoverySnapshots?: RecoverySnapshotMeta[];
+  undoSummary?: UndoSummary;
 }
 
 export interface FlatTreeRow {
@@ -183,6 +193,7 @@ export interface FlatTreeRow {
 
 export type TreeMutationErrorCode =
   | 'SHARED_GROUP'
+  | 'SPLIT_VIEW_PROTECTED'
   | 'INVALID_TITLE'
   | 'NODE_NOT_FOUND'
   | 'CANNOT_INDENT'

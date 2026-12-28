@@ -6,14 +6,21 @@ import {
   type PersistedWorkspaceSnapshot,
   type StoredRecoverySnapshot,
 } from '../core/recovery';
+import {
+  emptyUndoJournal,
+  PersistedUndoJournalSchema,
+  type PersistedUndoJournal,
+} from '../core/undo';
 import type { RecoverySnapshotMeta } from '../core/types';
 
 export const MAX_RECOVERY_SNAPSHOTS = 10;
 const DB_NAME = 'nested-tabs-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_STATE = 'workspace_state';
 const STORE_RECOVERY = 'recovery_snapshots';
+const STORE_UNDO = 'undo_journal';
 const LATEST_KEY = 'latest';
+const UNDO_KEY = 'journal';
 
 export interface WorkspacePersistenceDriver {
   getLatest(): Promise<unknown>;
@@ -22,6 +29,8 @@ export interface WorkspacePersistenceDriver {
   getRecoveryById?(id: string): Promise<unknown>;
   putRecovery(entry: StoredRecoverySnapshot): Promise<void>;
   deleteRecovery(id: string): Promise<void>;
+  getUndoJournal?(): Promise<unknown>;
+  putUndoJournal?(journal: PersistedUndoJournal): Promise<void>;
 }
 
 export interface WorkspacePersistence {
@@ -31,6 +40,8 @@ export interface WorkspacePersistence {
   getRecoverySnapshot(id: string): Promise<StoredRecoverySnapshot | null>;
   saveRecoverySnapshot(entry: StoredRecoverySnapshot): Promise<RecoverySnapshotMeta[]>;
   deleteRecoverySnapshot(id: string): Promise<RecoverySnapshotMeta[]>;
+  loadUndoJournal(): Promise<PersistedUndoJournal>;
+  saveUndoJournal(journal: PersistedUndoJournal): Promise<void>;
 }
 
 function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
@@ -41,6 +52,11 @@ function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
 function parseRecovery(raw: unknown): StoredRecoverySnapshot | null {
   const res = v.safeParse(StoredRecoverySnapshotSchema, raw);
   return res.success ? (res.output as StoredRecoverySnapshot) : null;
+}
+
+function parseUndoJournal(raw: unknown): PersistedUndoJournal {
+  const res = v.safeParse(PersistedUndoJournalSchema, raw);
+  return res.success ? (res.output as PersistedUndoJournal) : emptyUndoJournal();
 }
 
 export function createWorkspacePersistence(
@@ -121,6 +137,24 @@ export function createWorkspacePersistence(
       }
       return this.listRecoveryMetas();
     },
+
+    async loadUndoJournal() {
+      if (!driver.getUndoJournal) return emptyUndoJournal();
+      try {
+        return parseUndoJournal(await driver.getUndoJournal());
+      } catch {
+        return emptyUndoJournal();
+      }
+    },
+
+    async saveUndoJournal(journal) {
+      if (!driver.putUndoJournal) return;
+      try {
+        await driver.putUndoJournal(journal);
+      } catch (err) {
+        console.warn('[nested-tabs] Failed to save undo journal:', err);
+      }
+    },
   };
 }
 
@@ -138,6 +172,9 @@ export function createIdbWorkspacePersistence(
           }
           if (!db.objectStoreNames.contains(STORE_RECOVERY)) {
             db.createObjectStore(STORE_RECOVERY, { keyPath: 'meta.id' });
+          }
+          if (!db.objectStoreNames.contains(STORE_UNDO)) {
+            db.createObjectStore(STORE_UNDO);
           }
         },
         terminated() {
@@ -164,6 +201,8 @@ export function createIdbWorkspacePersistence(
       getRecoveryById: async () => undefined,
       putRecovery: async () => {},
       deleteRecovery: async () => {},
+      getUndoJournal: async () => undefined,
+      putUndoJournal: async () => {},
     });
   }
 
@@ -191,6 +230,14 @@ export function createIdbWorkspacePersistence(
     async deleteRecovery(id) {
       const db = await getDb();
       await db.delete(STORE_RECOVERY, id);
+    },
+    async getUndoJournal() {
+      const db = await getDb();
+      return db.get(STORE_UNDO, UNDO_KEY);
+    },
+    async putUndoJournal(journal) {
+      const db = await getDb();
+      await db.put(STORE_UNDO, journal, UNDO_KEY);
     },
   });
 }

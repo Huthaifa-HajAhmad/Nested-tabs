@@ -1311,4 +1311,434 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
     const savedCollapsed = (fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? [];
     expect(savedCollapsed).toContain(folderId);
   });
+
+  it('uses LIS minimal strip moves (1 move to shift tail tab to front of 10-tab group)', async () => {
+    const tabs: ChromeTabSnapshot[] = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      windowId: 1,
+      index: i,
+      title: `Tab ${i + 1}`,
+      url: `https://t${i + 1}.example`,
+      pinned: false,
+      active: i === 0,
+      groupId: 10,
+      audible: false,
+      muted: false,
+      discarded: false,
+    }));
+    const fake = createFakeAdapter({
+      tabs,
+      groups: [{ id: 10, windowId: 1, title: 'Ten', color: 'cyan', collapsed: false, shared: false }],
+    });
+    let moveCalls = 0;
+    fake.adapter.moveTab = async (tabId, targetIndex) => {
+      moveCalls += 1;
+      const curIdx = fake.tabs.findIndex((t) => t.id === tabId);
+      const [moved] = fake.tabs.splice(curIdx, 1);
+      fake.tabs.splice(targetIndex, 0, moved!);
+      fake.tabs.forEach((t, i) => {
+        t.index = i;
+      });
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const init = await controller.hydrate();
+    const gNodeId = init.windows[0]!.groups[0]!.nodeId;
+    const lastTabNodeId = init.windows[0]!.groups[0]!.children[9]!.nodeId;
+
+    const outcome = await controller.executeCommand({
+      type: 'moveNodeToParent',
+      nodeId: lastTabNodeId,
+      targetParentId: gNodeId,
+      targetIndex: 0,
+    });
+    expect(outcome.ok).toBe(true);
+    expect(moveCalls).toBe(1);
+    expect(fake.tabs.map((t) => t.id)).toEqual([10, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it('supports moveMode=node-only, cross-window subtree transfer, and native cross-window group continuity', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Parent', url: 'https://p.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Child', url: 'https://c.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 2, index: 0, title: 'W2 Tab', url: 'https://w2.example', pinned: false, active: true, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 2, title: 'Target', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => [
+      { id: 1, focused: true },
+      { id: 2, focused: false },
+    ];
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? -1;
+    };
+    (fake.adapter as ChromePlatformAdapter & { moveTabsToWindow?: (ids: number[], winId: number) => Promise<void> }).moveTabsToWindow =
+      async (tabIds, winId) => {
+        for (const tid of tabIds) {
+          const t = fake.tabs.find((x) => x.id === tid);
+          if (t) {
+            t.windowId = winId;
+            t.groupId = -1;
+          }
+        }
+      };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const init = await controller.hydrate();
+    const g1 = init.windows[0]!.groups[0]!.nodeId;
+    const g2 = init.windows[1]!.groups[0]!.nodeId;
+    const parentNodeId = init.windows[0]!.groups[0]!.children[0]!.nodeId;
+    const childNodeId = init.windows[0]!.groups[0]!.children[1]!.nodeId;
+
+    await controller.executeCommand({ type: 'indentNode', nodeId: childNodeId });
+    await controller.executeCommand({
+      type: 'moveNodeToParent',
+      nodeId: parentNodeId,
+      targetParentId: g1,
+      targetIndex: 1,
+      moveMode: 'node-only',
+    } as never);
+    // Child stayed promoted at index 0, Parent moved alone to index 1
+    expect(controller.getState().windows[0]!.groups[0]!.children.map((n) => n.nodeId)).toEqual([
+      childNodeId,
+      parentNodeId,
+    ]);
+
+    // Put Child inside a folder, transfer folder to Window 2 group Target
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: g1, title: 'Portable' });
+    const folderId = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: childNodeId, targetParentId: folderId });
+
+    const transferRes = await controller.executeCommand({
+      type: 'moveNodeAcrossWindows',
+      nodeId: folderId,
+      targetWindowId: 2,
+      targetParentId: g2,
+    } as never);
+    expect(transferRes.ok).toBe(true);
+    const w2Folder = controller.getState().windows[1]!.groups[0]!.children.find((n) => n.kind === 'folder');
+    expect(w2Folder?.nodeId).toBe(folderId);
+    expect(w2Folder?.children[0]?.nodeId).toBe(childNodeId);
+
+    // Native Chrome move of entire group 20 (with Portable folder) from Window 2 back to Window 1
+    fake.groups.find((g) => g.id === 20)!.windowId = 1;
+    for (const t of fake.tabs) {
+      if (t.groupId === 20) t.windowId = 1;
+    }
+    controller.handleExternalEvent({ type: 'groups.changed' });
+    await vi.advanceTimersByTimeAsync(25);
+    const movedGroup = controller.getState().windows[0]!.groups.find((g) => g.chromeGroupId === 20);
+    expect(movedGroup?.children.some((n) => n.kind === 'folder' && n.nodeId === folderId)).toBe(true);
+  });
+
+  it('persists durable compensating Undo/Redo across SW restart and recreates vanished 1-tab Chrome groups', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Res Tab', url: 'https://r.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Solo Design', url: 'https://d.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    let nextGid = 30;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const targetGid = groupId ?? nextGid++;
+      if (!fake.groups.some((g) => g.id === targetGid)) {
+        fake.groups.push({ id: targetGid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = targetGid;
+      }
+      // Chrome removes any group left empty
+      for (let i = fake.groups.length - 1; i >= 0; i--) {
+        const gid = fake.groups[i]!.id;
+        if (!fake.tabs.some((t) => t.groupId === gid)) {
+          fake.groups.splice(i, 1);
+        }
+      }
+      return targetGid;
+    };
+    fake.adapter.updateTabGroupMeta = async (gid, props) => {
+      const g = fake.groups.find((x) => x.id === gid);
+      if (g) {
+        if (props.title !== undefined) g.title = props.title;
+        if (props.color !== undefined) g.color = props.color;
+        if (props.collapsed !== undefined) g.collapsed = props.collapsed;
+      }
+    };
+
+    const mem = createMemPersistence();
+    let storedUndo: unknown = null;
+    (mem.persistence as unknown as {
+      loadUndoJournal: () => Promise<unknown>;
+      saveUndoJournal: (j: unknown) => Promise<void>;
+    }).loadUndoJournal = async () => storedUndo ?? { version: 1, undoStack: [], redoStack: [] };
+    (mem.persistence as unknown as {
+      saveUndoJournal: (j: unknown) => Promise<void>;
+    }).saveUndoJournal = async (j) => {
+      storedUndo = j;
+    };
+
+    const ctrl1 = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const init = await ctrl1.hydrate();
+    const resGroupId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 10)!.nodeId;
+    const soloTabId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 20)!.children[0]!.nodeId;
+
+    await ctrl1.executeCommand({ type: 'createFolder', windowId: 1, parentId: resGroupId, title: 'Temp' });
+    const folderId = ctrl1.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+    await ctrl1.executeCommand({ type: 'renameFolder', nodeId: folderId, title: 'Refs' });
+    await ctrl1.executeCommand({ type: 'moveNodeToParent', nodeId: soloTabId, targetParentId: resGroupId });
+
+    // Confirm Chrome vanished the emptied "Design" group
+    expect(fake.groups.some((g) => g.title === 'Design')).toBe(false);
+
+    // Simulate MV3 SW idle restart with same persistence & session storage
+    const ctrl2 = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const restarted = await ctrl2.hydrate();
+    expect((restarted as { undoSummary?: { canUndo: boolean; canRedo: boolean } }).undoSummary).toMatchObject({
+      canUndo: true,
+      canRedo: false,
+    });
+
+    // Undo move -> recreates "Design" (pink) group in Chrome and puts Solo Design tab back inside it
+    const undo1 = await ctrl2.executeCommand({ type: 'undo' } as never);
+    expect(undo1.ok).toBe(true);
+    const recreated = fake.groups.find((g) => g.title === 'Design');
+    expect(recreated?.color).toBe('pink');
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(recreated?.id);
+
+    // Redo move -> moves Solo Design back into Research
+    const redo1 = await ctrl2.executeCommand({ type: 'redo' } as never);
+    expect(redo1.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+
+    // Undo all 3 ops: move, rename, createFolder
+    await ctrl2.executeCommand({ type: 'undo' } as never);
+    await ctrl2.executeCommand({ type: 'undo' } as never);
+    expect(ctrl2.getState().windows[0]!.groups[0]!.children.find((n) => n.nodeId === folderId)?.title).toBe('Temp');
+    await ctrl2.executeCommand({ type: 'undo' } as never);
+    expect(ctrl2.getState().windows[0]!.groups[0]!.children.some((n) => n.nodeId === folderId)).toBe(false);
+  });
+
+  it('protects splitViewId tabs on Undo, preserves undoJournal on Chrome failure, skips no-op Undo entries, and scopes collapse rollback', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Res', url: 'https://r.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Mover', url: 'https://m.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    let failUndoGroup = false;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (failUndoGroup) throw new Error('drag locked');
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? -1;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      if (failUndoGroup) throw new Error('ungroup locked');
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const init = await controller.hydrate();
+    const gRes = init.windows[0]!.groups[0]!.nodeId;
+    const moverId = init.windows[0]!.ungrouped[0]!.nodeId;
+
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: gRes, title: 'Keep' });
+    const folderId = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+
+    // No-op renameFolder (same title) must NOT push an extra Undo entry
+    const revBeforeNoop = controller.getState().undoSummary?.undoLabel;
+    await controller.executeCommand({ type: 'renameFolder', nodeId: folderId, title: 'Keep' });
+    expect(controller.getState().undoSummary?.undoLabel).toBe(revBeforeNoop);
+
+    // Move Mover into Research, then toggle UNRELATED folder collapsed
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: moverId, targetParentId: gRes });
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: folderId, collapsed: true });
+
+    // No-op moveNodeToParent (same parent & index) must NOT replace undoLabel
+    const curMoverIdx = controller.getState().windows[0]!.groups[0]!.children.findIndex((n) => n.nodeId === moverId);
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: moverId, targetParentId: gRes, targetIndex: curMoverIdx });
+    expect(controller.getState().undoSummary?.undoLabel).toBe('Move item');
+
+    // Failure during undo must return ok:false and KEEP the Undo entry intact
+    failUndoGroup = true;
+    const failedUndo = await controller.executeCommand({ type: 'undo' });
+    expect(failedUndo.ok).toBe(false);
+    expect(controller.getState().undoSummary?.canUndo).toBe(true);
+    expect(controller.getState().undoSummary?.undoLabel).toBe('Move item');
+
+    // When Chrome unlocks, Undo succeeds while preserving unrelated collapse toggle on Keep folder
+    failUndoGroup = false;
+    const okUndo = await controller.executeCommand({ type: 'undo' });
+    expect(okUndo.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(-1);
+    const keepFolder = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.nodeId === folderId);
+    expect(keepFolder?.collapsed).toBe(true);
+
+    // If Mover enters a split view before Redo, Redo must NOT call groupTabs on it
+    fake.tabs.find((t) => t.id === 2)!.splitViewId = 77;
+    const groupSpy = vi.spyOn(fake.adapter, 'groupTabs');
+    await controller.executeCommand({ type: 'redo' });
+    expect(groupSpy).not.toHaveBeenCalled();
+  });
+
+  it('validates target group mutability before moving tabs across windows and rolls back on projection failure', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Src Tab', url: 'https://s.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 2, index: 0, title: 'Dst Tab', url: 'https://d.example', pinned: false, active: true, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Src', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 2, title: 'DstShared', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => [
+      { id: 1, focused: true },
+      { id: 2, focused: false },
+    ];
+    let movedToWinCalls = 0;
+    fake.adapter.moveTabsToWindow = async (tabIds, winId) => {
+      movedToWinCalls += 1;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) {
+          t.windowId = winId;
+          t.groupId = -1;
+        }
+      }
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (groupId === 20) throw new Error('group 20 locked');
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? -1;
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const init = await controller.hydrate();
+    const g1 = init.windows[0]!.groups[0]!.nodeId;
+    const g2 = init.windows[1]!.groups[0]!.nodeId;
+    const srcTabNodeId = init.windows[0]!.groups[0]!.children[0]!.nodeId;
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: g1, title: 'Bundle' });
+    const bundleId = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: srcTabNodeId, targetParentId: bundleId });
+
+    // Case 1: target group is shared live -> reject BEFORE moveTabsToWindow runs
+    fake.groups[1]!.shared = true;
+    const sharedRes = await controller.executeCommand({
+      type: 'moveNodeAcrossWindows',
+      nodeId: bundleId,
+      targetWindowId: 2,
+      targetParentId: g2,
+    });
+    expect(sharedRes.ok).toBe(false);
+    expect(movedToWinCalls).toBe(0);
+    expect(fake.tabs.find((t) => t.id === 1)?.windowId).toBe(1);
+
+    // Case 2: target group mutable, moveTabsToWindow succeeds, then groupTabs fails -> rollback tab 1 to Window 1 group 10
+    fake.groups[1]!.shared = false;
+    const projFailRes = await controller.executeCommand({
+      type: 'moveNodeAcrossWindows',
+      nodeId: bundleId,
+      targetWindowId: 2,
+      targetParentId: g2,
+    });
+    expect(projFailRes.ok).toBe(false);
+    expect(fake.tabs.find((t) => t.id === 1)?.windowId).toBe(1);
+    expect(fake.tabs.find((t) => t.id === 1)?.groupId).toBe(10);
+    expect(
+      controller.getState().windows[0]!.groups[0]!.children.some((n) => n.nodeId === bundleId),
+    ).toBe(true);
+  });
+
+  it('keeps folder with its tabs in sourceWin.ungrouped when rbWin succeeds and vanished source group rbGrp fails', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Src Tab', url: 'https://s.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 2, index: 0, title: 'Dst Tab', url: 'https://d.example', pinned: false, active: true, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Src', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 2, title: 'Dst', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => [
+      { id: 1, focused: true },
+      { id: 2, focused: false },
+    ];
+    fake.adapter.moveTabsToWindow = async (tabIds, winId) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) {
+          t.windowId = winId;
+          t.groupId = -1;
+        }
+      }
+      // Chrome auto-deletes empty native tab groups when their sole tab leaves.
+      fake.groups = fake.groups.filter((g) => fake.tabs.some((t) => t.groupId === g.id));
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (groupId === 20) throw new Error('group 20 locked');
+      if (groupId === undefined || !fake.groups.some((g) => g.id === groupId)) {
+        throw new Error(`group ${groupId} no longer exists`);
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = groupId;
+      }
+      return groupId;
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const init = await controller.hydrate();
+    const g1 = init.windows[0]!.groups[0]!.nodeId;
+    const g2 = init.windows[1]!.groups[0]!.nodeId;
+    const srcTabNodeId = init.windows[0]!.groups[0]!.children[0]!.nodeId;
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: g1, title: 'Bundle' });
+    const bundleId = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: srcTabNodeId, targetParentId: bundleId });
+
+    const res = await controller.executeCommand({
+      type: 'moveNodeAcrossWindows',
+      nodeId: bundleId,
+      targetWindowId: 2,
+      targetParentId: g2,
+    });
+    expect(res.ok).toBe(false);
+    expect(fake.tabs.find((t) => t.id === 1)?.windowId).toBe(1);
+    expect(fake.tabs.find((t) => t.id === 1)?.groupId).toBe(-1);
+
+    const win1 = controller.getState().windows.find((w) => w.windowId === 1)!;
+    const win2 = controller.getState().windows.find((w) => w.windowId === 2)!;
+    const bundleInWin1 = win1.ungrouped.find((n) => n.nodeId === bundleId);
+    expect(bundleInWin1).toBeDefined();
+    expect(bundleInWin1?.children.some((n) => n.nodeId === srcTabNodeId)).toBe(true);
+    expect(win2.ungrouped.some((n) => n.nodeId === bundleId)).toBe(false);
+    expect(win2.groups.some((g) => g.children.some((n) => n.nodeId === bundleId))).toBe(false);
+  });
 });

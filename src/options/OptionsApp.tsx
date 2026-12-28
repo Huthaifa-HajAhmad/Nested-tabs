@@ -148,7 +148,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v0.2 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v0.3 · {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -347,7 +347,8 @@ export function OptionsApp({ store }: OptionsAppProps) {
                 <h1 className={styles.title}>Tree &amp; Worker</h1>
                 <p className={styles.subtitle}>
                   Single authoritative virtual tree inside native Chrome groups, owned by the MV3
-                  Service Worker with zero content scripts.
+                  Service Worker with zero content scripts, LIS minimal strip projection, and a
+                  durable 100-op / 7-day IndexedDB Undo/Redo journal.
                 </p>
               </div>
 
