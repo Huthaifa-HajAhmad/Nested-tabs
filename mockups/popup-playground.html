@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nested Tabs — Toolbar Popup Playground</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    color-scheme: light dark;
+    --nt-bg: #0f1115;
+    --nt-fg: #eef0f4;
+    --nt-card: #171a21;
+    --nt-muted: #222630;
+    --nt-muted-fg: #9aa4b4;
+    --nt-secondary: #1f242e;
+    --nt-secondary-fg: #dce1ea;
+    --nt-border: #2c3240;
+    --nt-primary: #2563eb;
+    --nt-primary-fg: #ffffff;
+    --nt-accent-surface: rgba(37, 99, 235, 0.18);
+    --nt-info: #22d3ee;
+    --nt-success: #4ade80;
+    --nt-warning: #fbbf24;
+    --nt-purple: #c084fc;
+    --nt-row-h: 28px;
+    --nt-indent: 14px;
+    --nt-font-size: 12px;
+    --nt-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --nt-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --nt-bg: #f6f7f9;
+      --nt-fg: #141820;
+      --nt-card: #ffffff;
+      --nt-muted: #eef0f4;
+      --nt-muted-fg: #525d70;
+      --nt-secondary: #f2f4f7;
+      --nt-secondary-fg: #222937;
+      --nt-border: #d8dde6;
+      --nt-accent-surface: rgba(37, 99, 235, 0.11);
+      --nt-info: #0e7490;
+      --nt-success: #15803d;
+      --nt-warning: #b45309;
+      --nt-purple: #7e22ce;
+    }
+  }
+  .shell[data-theme="dark"] {
+    color-scheme: dark;
+    --nt-bg: #0f1115; --nt-fg: #eef0f4; --nt-card: #171a21; --nt-muted: #222630;
+    --nt-muted-fg: #9aa4b4; --nt-secondary: #1f242e; --nt-secondary-fg: #dce1ea;
+    --nt-border: #2c3240; --nt-accent-surface: rgba(37, 99, 235, 0.18);
+    --nt-info: #22d3ee; --nt-success: #4ade80; --nt-purple: #c084fc;
+  }
+  .shell[data-theme="light"] {
+    color-scheme: light;
+    --nt-bg: #f6f7f9; --nt-fg: #141820; --nt-card: #ffffff; --nt-muted: #eef0f4;
+    --nt-muted-fg: #525d70; --nt-secondary: #f2f4f7; --nt-secondary-fg: #222937;
+    --nt-border: #d8dde6; --nt-accent-surface: rgba(37, 99, 235, 0.11);
+    --nt-info: #0e7490; --nt-success: #15803d; --nt-purple: #7e22ce;
+  }
+  body {
+    margin: 0; padding: 16px; background: var(--nt-bg); color: var(--nt-fg);
+    font-family: var(--nt-font); font-size: 13px; line-height: 1.4;
+  }
+  .shell { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .controls {
+    background: var(--nt-card); border: 1px solid var(--nt-border); border-radius: 10px;
+    padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+  }
+  .cg { display: inline-flex; align-items: center; gap: 6px; }
+  .cl { font-size: 11px; font-weight: 600; color: var(--nt-muted-fg); }
+  .seg { display: inline-flex; background: var(--nt-secondary); border: 1px solid var(--nt-border); border-radius: 7px; padding: 2px; gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--nt-muted-fg); font: inherit; font-size: 11px;
+    padding: 3px 7px; border-radius: 5px; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"] { background: var(--nt-primary); color: var(--nt-primary-fg); font-weight: 600; }
+  .stage { display: flex; justify-content: center; }
+  .popup-frame {
+    width: 420px; max-width: 100%; height: 560px; background: var(--nt-card);
+    border: 1px solid var(--nt-border); border-radius: 12px; overflow: hidden;
+    display: flex; flex-direction: column; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  }
+  .pop-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-bottom: 1px solid var(--nt-border); background: var(--nt-secondary);
+  }
+  .pop-brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; }
+  .mark {
+    width: 20px; height: 20px; border-radius: 5px; background: #dc2626; color: #fff;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700;
+  }
+  .pill {
+    font-size: 10.5px; font-weight: 600; color: var(--nt-muted-fg); background: var(--nt-card);
+    border: 1px solid var(--nt-border); border-radius: 999px; padding: 1px 6px;
+  }
+  .pill.purple { color: var(--nt-purple); border-color: color-mix(in srgb, var(--nt-purple) 40%, transparent); }
+  .pill.info { color: var(--nt-info); border-color: color-mix(in srgb, var(--nt-info) 40%, transparent); }
+  .pill.success { color: var(--nt-success); border-color: color-mix(in srgb, var(--nt-success) 40%, transparent); }
+  .search-wrap { padding: 7px 10px; border-bottom: 1px solid var(--nt-border); display: flex; flex-direction: column; gap: 6px; }
+  .search-box {
+    display: flex; align-items: center; gap: 6px; background: var(--nt-secondary);
+    border: 1px solid var(--nt-border); border-radius: 7px; padding: 0 8px; height: 30px;
+  }
+  .search-box input { flex: 1; border: 0; background: transparent; color: var(--nt-fg); font: inherit; font-size: 12px; outline: none; }
+  .focus-bar { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--nt-secondary-fg); }
+  .pinned { display: flex; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--nt-border); }
+  .pin-chip {
+    flex: 1; min-width: 0; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    background: var(--nt-secondary); border: 1px solid var(--nt-border); border-radius: 6px;
+    font-size: 11px; color: var(--nt-secondary-fg);
+  }
+  .tree-scroll { flex: 1; overflow: auto; padding: 4px 6px; }
+  .row {
+    height: var(--nt-row-h); display: flex; align-items: center; gap: 4px; padding: 0 6px;
+    border-radius: 6px; cursor: pointer; font-size: var(--nt-font-size); position: relative;
+  }
+  .row:hover { background: color-mix(in srgb, var(--nt-fg) 6%, transparent); }
+  .row.is-active { background: var(--nt-accent-surface); }
+  .row.is-active.style-bar { box-shadow: inset 2px 0 0 var(--nt-primary); border-radius: 0 6px 6px 0; }
+  .row.is-dimmed { opacity: 0.45; }
+  .guides { display: inline-flex; align-self: stretch; flex-shrink: 0; }
+  .gcol { width: var(--nt-indent); position: relative; flex-shrink: 0; }
+  .guides.show .gcol::before {
+    content: ""; position: absolute; left: calc(var(--nt-indent) / 2); top: 0; bottom: 0;
+    border-left: 1px solid var(--nt-border);
+  }
+  .guides.show .gcol.empty::before { display: none; }
+  .chev {
+    width: 16px; height: 16px; border: 0; background: transparent; color: var(--nt-muted-fg);
+    padding: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.is-group .title { font-weight: 600; }
+  .sug {
+    border-top: 1px solid var(--nt-border); background: var(--nt-secondary);
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .sug-card {
+    background: var(--nt-card); border: 1px solid var(--nt-border); border-radius: 8px;
+    padding: 7px 9px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .btn {
+    border: 1px solid var(--nt-border); background: var(--nt-card); color: var(--nt-fg);
+    font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  }
+  .btn.primary { background: var(--nt-primary); border-color: var(--nt-primary); color: #fff; font-weight: 600; }
+  .toast {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px; border-top: 1px solid var(--nt-border); background: var(--nt-muted); font-size: 11px;
+  }
+  .hidden { display: none !important; }
+  .actions { display: inline-flex; gap: 3px; opacity: 0; }
+  .row:hover .actions, .popup-frame[data-actions="always"] .actions { opacity: 1; }
+  .mono { font-family: var(--nt-mono); font-size: 10.5px; color: var(--nt-muted-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <section class="controls" aria-label="Toolbar Popup customization controls">
+    <div class="cg"><span class="cl">Density</span><div class="seg" role="group">
+      <button type="button" data-k="density" data-v="26" aria-pressed="false">26px</button>
+      <button type="button" data-k="density" data-v="28" aria-pressed="true">28px</button>
+      <button type="button" data-k="density" data-v="30" aria-pressed="false">30px</button>
+      <button type="button" data-k="density" data-v="32" aria-pressed="false">32px</button>
+    </div></div>
+    <div class="cg"><span class="cl">Connectors</span><div class="seg" role="group">
+      <button type="button" data-k="connectors" data-v="on" aria-pressed="true">On</button>
+      <button type="button" data-k="connectors" data-v="off" aria-pressed="false">Off</button>
+    </div></div>
+    <div class="cg"><span class="cl">Active Row</span><div class="seg" role="group">
+      <button type="button" data-k="activeStyle" data-v="pill" aria-pressed="true">Pill</button>
+      <button type="button" data-k="activeStyle" data-v="bar" aria-pressed="false">Accent Bar</button>
+    </div></div>
+    <div class="cg"><span class="cl">Row Actions</span><div class="seg" role="group">
+      <button type="button" data-k="rowActions" data-v="hover" aria-pressed="true">Hover</button>
+      <button type="button" data-k="rowActions" data-v="always" aria-pressed="false">Always</button>
+    </div></div>
+    <div class="cg"><span class="cl">Focus Mode</span><div class="seg" role="group">
+      <button type="button" data-k="focus" data-v="on" aria-pressed="true">On</button>
+      <button type="button" data-k="focus" data-v="off" aria-pressed="false">Off</button>
+    </div></div>
+    <div class="cg"><span class="cl">Theme</span><div class="seg" role="group">
+      <button type="button" data-k="theme" data-v="auto" aria-pressed="true">Auto</button>
+      <button type="button" data-k="theme" data-v="dark" aria-pressed="false">Dark</button>
+      <button type="button" data-k="theme" data-v="light" aria-pressed="false">Light</button>
+    </div></div>
+  </section>
+
+  <div class="stage">
+    <section class="popup-frame" id="frame" data-actions="hover" aria-label="420 by 560 pixel Toolbar Popup">
+      <header class="pop-head">
+        <div class="pop-brand"><span class="mark">NT</span><span>Nested Tabs</span><span class="pill">W1 · 18 tabs</span></div>
+        <button type="button" class="btn" id="btn-studio">Studio</button>
+      </header>
+      <div class="search-wrap">
+        <div class="search-box">
+          <input id="search" type="search" placeholder="Search tabs/groups or / to focus" aria-label="Search tabs">
+        </div>
+        <div class="focus-bar">
+          <span id="focus-lbl"><strong>Focus:</strong> Research (other groups dimmed)</span>
+          <button type="button" class="btn" id="btn-focus">Toggle</button>
+        </div>
+      </div>
+      <div class="pinned" aria-label="Pinned tabs">
+        <div class="pin-chip">Mail</div><div class="pin-chip">Cal</div><div class="pin-chip">Lin</div><div class="pin-chip">Doc</div>
+      </div>
+      <div class="tree-scroll"><div id="tree" role="tree" aria-label="Virtual nested tab tree"></div></div>
+      <div class="sug" id="sug"></div>
+      <div class="toast hidden" id="toast" role="status"><span id="toast-msg"></span><button type="button" class="btn hidden" id="btn-undo">Undo</button></div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  const esc = (s) => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const state = {
+    density: '28', connectors: 'on', activeStyle: 'pill', rowActions: 'hover', focus: 'on', theme: 'auto',
+    activeId: 't-pdf', q: '', collapsed: new Set(['g-dev']), suggestions: [
+      { id: 's1', dest: 'Development › PR #42', url: 'github.com/acme/nested-tabs/issues/51', score: '86 · +68' }
+    ], undoFn: null
+  };
+  const TREE = [
+    { id: 'g-res', kind: 'group', label: 'Research', color: '#0891b2', children: [
+      { id: 'f-lit', kind: 'folder', label: 'Literature review', children: [
+        { id: 't-pubmed', kind: 'tab', label: 'PubMed — Tree ergonomics', children: [
+          { id: 't-pdf', kind: 'tab', label: 'ACM CHI PDF — Hierarchical tabs', children: [
+            { id: 't-notes', kind: 'tab', label: 'Reading notes (level 5)', children: [] }
+          ] }
+        ] }
+      ] },
+      { id: 'f-ref', kind: 'folder', label: 'References', children: [
+        { id: 't-psl', kind: 'tab', label: 'Public Suffix List spec', children: [] }
+      ] }
+    ] },
+    { id: 'g-dev', kind: 'group', label: 'Development', color: '#2563eb', children: [
+      { id: 'f-pr', kind: 'folder', label: 'PR #42', children: [
+        { id: 't-ci', kind: 'tab', label: 'CI #1084 — Vitest & Playwright', children: [] }
+      ] }
+    ] },
+    { id: 'g-sh', kind: 'group', label: 'Team Sprint', color: '#9333ea', shared: true, children: [
+      { id: 't-rm', kind: 'tab', label: 'Q1 Roadmap Sync (Shared)', children: [] }
+    ] },
+    { id: 'g-un', kind: 'section', label: 'Ungrouped', children: [
+      { id: 't-i51', kind: 'tab', label: 'github.com/acme/nested-tabs/issues/51', children: [] },
+      { id: 't-val', kind: 'tab', label: 'Valibot schema docs', children: [] }
+    ] }
+  ];
+  const count = (n) => n.kind === 'tab' ? 1 + n.children.reduce((a,c)=>a+count(c),0) : n.children.reduce((a,c)=>a+count(c),0);
+  const matches = (n, q) => !q || n.label.toLowerCase().includes(q) || n.children.some(c => matches(c, q));
+  function toast(msg, undoFn = null) {
+    document.getElementById('toast-msg').textContent = msg;
+    const u = document.getElementById('btn-undo');
+    state.undoFn = undoFn;
+    u.classList.toggle('hidden', !undoFn);
+    document.getElementById('toast').classList.remove('hidden');
+  }
+  function render() {
+    const shell = document.getElementById('shell');
+    const frame = document.getElementById('frame');
+    if (state.theme === 'auto') shell.removeAttribute('data-theme'); else shell.dataset.theme = state.theme;
+    const indentMap = { '26': '12px', '28': '14px', '30': '16px', '32': '18px' };
+    frame.style.setProperty('--nt-row-h', state.density + 'px');
+    frame.style.setProperty('--nt-indent', indentMap[state.density]);
+    frame.dataset.actions = state.rowActions;
+    document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', String(state[b.dataset.k] === b.dataset.v)));
+    document.getElementById('focus-lbl').innerHTML = state.focus === 'on' ? '<strong>Focus:</strong> Research (other groups dimmed)' : '<strong>Focus:</strong> Off';
+    const q = state.q.trim().toLowerCase();
+    const flat = [];
+    const walk = (nodes, depth, ancLast, rootId) => {
+      const vis = nodes.filter(n => matches(n, q));
+      vis.forEach((n, i) => {
+        const isLast = i === vis.length - 1;
+        const rId = depth === 0 ? n.id : rootId;
+        const kids = n.children.filter(c => matches(c, q));
+        flat.push({ n, depth, ancLast, rId, hasKids: kids.length > 0 });
+        if (kids.length > 0 && (q || !state.collapsed.has(n.id))) {
+          walk(n.children, depth + 1, depth === 0 ? [] : [...ancLast, isLast], rId);
+        }
+      });
+    };
+    walk(TREE, 0, [], null);
+    document.getElementById('tree').innerHTML = flat.map(({ n, depth, ancLast, rId, hasKids }) => {
+      const cls = ['row'];
+      if (n.kind === 'group' || n.kind === 'section') cls.push('is-group');
+      if (n.id === state.activeId) { cls.push('is-active'); if (state.activeStyle === 'bar') cls.push('style-bar'); }
+      if (state.focus === 'on' && rId !== 'g-res') cls.push('is-dimmed');
+      let guides = '';
+      if (depth > 0) {
+        guides = `<span class="guides ${state.connectors === 'on' ? 'show' : ''}">`;
+        for (let i = 0; i < depth; i++) guides += `<span class="gcol ${i < depth - 1 && ancLast[i] ? 'empty' : ''}"></span>`;
+        guides += '</span>';
+      }
+      const chev = hasKids ? `<button type="button" class="chev" data-tog="${n.id}" aria-label="Toggle">${state.collapsed.has(n.id) && !q ? '▸' : '▾'}</button>` : '<span style="width:16px;flex-shrink:0"></span>';
+      const dot = n.kind === 'group' ? `<span class="dot" style="background:${n.color}"></span>` : '';
+      const badge = n.shared ? '<span class="pill purple">Shared</span>' : '';
+      const cnt = n.kind !== 'tab' ? `<span class="pill">${count(n)}</span>` : '';
+      const act = n.kind === 'tab' ? `<span class="actions"><button type="button" class="btn" data-close="${n.id}" aria-label="Close">×</button></span>` : '';
+      return `<div class="${cls.join(' ')}" role="treeitem" aria-level="${depth+1}" data-id="${n.id}">${guides}${chev}${dot}<span class="title">${esc(n.label)}</span>${badge}${cnt}${act}</div>`;
+    }).join('');
+    const sug = state.suggestions[0];
+    document.getElementById('sug').innerHTML = sug
+      ? `<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:600"><span>Assisted Grouping</span><span class="pill info">1 pending</span></div>
+         <div class="sug-card"><div style="display:flex;justify-content:space-between;gap:6px"><strong style="font-size:11.5px">${esc(sug.dest)}</strong><span class="pill success">${esc(sug.score)}</span></div>
+         <span class="mono">${esc(sug.url)}</span>
+         <div style="display:flex;gap:6px"><button type="button" class="btn primary" id="sug-acc">Accept</button><button type="button" class="btn" id="sug-dis">Dismiss</button></div></div>`
+      : '<div style="display:flex;justify-content:space-between;font-size:11px"><span>All tabs organized</span><span class="pill success">0 pending</span></div>';
+  }
+  document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => { state[b.dataset.k] = b.dataset.v; render(); }));
+  document.getElementById('btn-focus').addEventListener('click', () => { state.focus = state.focus === 'on' ? 'off' : 'on'; render(); });
+  document.getElementById('btn-studio').addEventListener('click', () => toast('Calls chrome.runtime.openOptionsPage() → Decision Studio'));
+  document.getElementById('search').addEventListener('input', (e) => { state.q = e.target.value; render(); });
+  document.getElementById('tree').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tog]');
+    if (t) { const id = t.dataset.tog; state.collapsed.has(id) ? state.collapsed.delete(id) : state.collapsed.add(id); render(); return; }
+    const c = e.target.closest('[data-close]');
+    if (c) { toast('Closed tab (dispatched to Service Worker)'); return; }
+    const r = e.target.closest('[data-id]');
+    if (r) { state.activeId = r.dataset.id; render(); }
+  });
+  document.getElementById('sug').addEventListener('click', (e) => {
+    if (e.target.id === 'sug-acc' || e.target.id === 'sug-dis') {
+      const prev = [...state.suggestions];
+      state.suggestions = [];
+      toast(e.target.id === 'sug-acc' ? 'Moved to Development › PR #42' : 'Dismissed suggestion', () => { state.suggestions = prev; document.getElementById('toast').classList.add('hidden'); render(); });
+      render();
+    }
+  });
+  document.getElementById('btn-undo').addEventListener('click', () => { if (state.undoFn) { const f = state.undoFn; state.undoFn = null; f(); } });
+  render();
+})();
+</script>
+</body>
+</html>

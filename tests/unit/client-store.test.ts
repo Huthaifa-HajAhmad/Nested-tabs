@@ -1,0 +1,304 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PREFERENCES } from '../../src/core/schemas';
+import type { ClientMessage, ServerMessage } from '../../src/core/protocol';
+import type { WorkspaceState } from '../../src/core/types';
+import {
+  createWorkspaceClientStore,
+  type ExtensionClientBridge,
+  type UiPortLike,
+} from '../../src/ui/client-store';
+
+function makeState(revision: number, title = 'Tab A'): WorkspaceState {
+  return {
+    revision,
+    lastUpdatedAt: 1700000000000 + revision,
+    preferences: DEFAULT_PREFERENCES,
+    windows: [
+      {
+        windowId: 1,
+        focused: true,
+        pinnedTabs: [],
+        groups: [],
+        ungrouped: [
+          {
+            nodeId: 't-1',
+            kind: 'tab',
+            tabId: 1,
+            title,
+            url: 'https://example.com',
+            active: true,
+            audible: false,
+            muted: false,
+            discarded: false,
+            collapsed: false,
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function createFakeBridge(sessionSummary: WorkspaceState | null = null) {
+  const ports: Array<{
+    sent: ClientMessage[];
+    emitMessage: (msg: ServerMessage) => void;
+    emitDisconnect: () => void;
+    disconnected: boolean;
+  }> = [];
+  const runtimeCommands: ClientMessage[] = [];
+  const optionsOpened = vi.fn();
+
+  const bridge: ExtensionClientBridge = {
+    connect() {
+      const msgListeners: Array<(m: unknown) => void> = [];
+      const discListeners: Array<() => void> = [];
+      const rec = {
+        sent: [] as ClientMessage[],
+        disconnected: false,
+        emitMessage(msg: ServerMessage) {
+          msgListeners.forEach((fn) => fn(msg));
+        },
+        emitDisconnect() {
+          rec.disconnected = true;
+          discListeners.forEach((fn) => fn());
+        },
+      };
+      ports.push(rec);
+      const port: UiPortLike = {
+        postMessage(msg) {
+          rec.sent.push(msg);
+        },
+        disconnect() {
+          rec.disconnected = true;
+        },
+        onMessage: {
+          addListener(fn) {
+            msgListeners.push(fn);
+          },
+        },
+        onDisconnect: {
+          addListener(fn) {
+            discListeners.push(fn);
+          },
+        },
+      };
+      return port;
+    },
+    async getSessionSummary() {
+      return sessionSummary;
+    },
+    async sendRuntimeCommand(payload, commandId) {
+      runtimeCommands.push({ type: 'command', commandId, payload });
+      return { type: 'ack', commandId, ok: true, revision: 9 };
+    },
+    openOptionsPage: optionsOpened,
+  };
+
+  return { bridge, ports, runtimeCommands, optionsOpened };
+}
+
+describe('createWorkspaceClientStore', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('hydrates instantly from session summary before port snapshot arrives', async () => {
+    const cached = makeState(3, 'Cached Tab');
+    const fake = createFakeBridge(cached);
+    const store = createWorkspaceClientStore(fake.bridge, { reconnectDelayMs: 50 });
+
+    store.start();
+    await Promise.resolve();
+    expect(store.getSnapshot().state?.revision).toBe(3);
+    expect(store.getSnapshot().state?.windows[0]?.ungrouped[0]?.title).toBe('Cached Tab');
+
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(4, 'Live Tab') });
+    expect(store.getSnapshot().connectionState).toBe('connected');
+    expect(store.getSnapshot().state?.revision).toBe(4);
+    store.dispose();
+  });
+
+  it('applies contiguous patches and triggers resync on revision gaps', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge, { reconnectDelayMs: 50 });
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.start();
+
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(1, 'v1') });
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 1,
+      revision: 2,
+      windows: makeState(2, 'v2').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 2,
+    });
+
+    expect(store.getSnapshot().state?.revision).toBe(2);
+    expect(store.getSnapshot().state?.windows[0]?.ungrouped[0]?.title).toBe('v2');
+    expect(listener).toHaveBeenCalled();
+
+    const sentBefore = fake.ports[0]!.sent.length;
+    // Non-contiguous gap: expects baseRevision 2, receives 4
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 4,
+      revision: 5,
+      windows: makeState(5, 'gap').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 5,
+    });
+
+    expect(store.getSnapshot().state?.revision).toBe(2);
+    expect(fake.ports[0]!.sent.length).toBe(sentBefore + 1);
+    expect(fake.ports[0]!.sent[sentBefore]).toEqual({ type: 'subscribe' });
+    store.dispose();
+  });
+
+  it('transitions to reconnecting on port disconnect and reconnects cleanly', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge, { reconnectDelayMs: 100 });
+    store.start();
+
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(1) });
+    expect(store.getSnapshot().connectionState).toBe('connected');
+
+    fake.ports[0]?.emitDisconnect();
+    expect(store.getSnapshot().connectionState).toBe('reconnecting');
+
+    await vi.advanceTimersByTimeAsync(110);
+    expect(fake.ports).toHaveLength(2);
+    fake.ports[1]?.emitMessage({ type: 'snapshot', state: makeState(2) });
+    expect(store.getSnapshot().connectionState).toBe('connected');
+    expect(store.getSnapshot().state?.revision).toBe(2);
+    store.dispose();
+  });
+
+  it('resolves sendCommand via port ack or falls back to runtime message when disconnected', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge, { reconnectDelayMs: 500 });
+    store.start();
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(1) });
+
+    const p = store.sendCommand({ type: 'closeTab', tabId: 1 });
+    const sentCmd = fake.ports[0]!.sent[1];
+    expect(sentCmd?.type).toBe('command');
+    if (sentCmd?.type === 'command') {
+      fake.ports[0]?.emitMessage({ type: 'ack', commandId: sentCmd.commandId, ok: true, revision: 2 });
+    }
+    expect(await p).toEqual({ ok: true, revision: 2 });
+
+    fake.ports[0]?.emitDisconnect();
+    const fallbackRes = await store.sendCommand({ type: 'toggleMuteTab', tabId: 1 });
+    expect(fallbackRes).toEqual({ ok: true, revision: 9 });
+    expect(fake.runtimeCommands).toHaveLength(1);
+    store.dispose();
+  });
+
+  it('rejects pendingAcks on disconnect and times out unanswered commands', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge, {
+      reconnectDelayMs: 500,
+      commandTimeoutMs: 200,
+    });
+    store.start();
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(1) });
+
+    const pDisconnect = store.sendCommand({ type: 'closeTab', tabId: 1 });
+    fake.ports[0]?.emitDisconnect();
+    expect(await pDisconnect).toMatchObject({ ok: false, error: { code: 'DISCONNECTED' } });
+
+    await vi.advanceTimersByTimeAsync(510);
+    fake.ports[1]?.emitMessage({ type: 'snapshot', state: makeState(1) });
+    const pTimeout = store.sendCommand({ type: 'closeTab', tabId: 1 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await pTimeout).toMatchObject({ ok: false, error: { code: 'COMMAND_TIMEOUT' } });
+    store.dispose();
+  });
+
+  it('never lets a late getSessionSummary overwrite a live snapshot', async () => {
+    let resolveSummary!: (s: WorkspaceState | null) => void;
+    const fake = createFakeBridge();
+    fake.bridge.getSessionSummary = () =>
+      new Promise((res) => {
+        resolveSummary = res;
+      });
+    const store = createWorkspaceClientStore(fake.bridge);
+    store.start();
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(5, 'Live Newer') });
+
+    resolveSummary(makeState(1, 'Stale Cached'));
+    await Promise.resolve();
+    expect(store.getSnapshot().state?.revision).toBe(5);
+    expect(store.getSnapshot().state?.windows[0]?.ungrouped[0]?.title).toBe('Live Newer');
+    store.dispose();
+  });
+
+  it('uses bounded exponential reconnect backoff and stops when extension context is invalidated', async () => {
+    let valid = true;
+    const fake = createFakeBridge();
+    fake.bridge.isContextValid = () => valid;
+    const store = createWorkspaceClientStore(fake.bridge, {
+      reconnectDelayMs: 100,
+      maxReconnectDelayMs: 400,
+    });
+    store.start();
+    fake.ports[0]?.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(110);
+    expect(fake.ports).toHaveLength(2);
+
+    fake.ports[1]?.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(fake.ports).toHaveLength(2); // backoff doubled to 200ms
+    await vi.advanceTimersByTimeAsync(70);
+    expect(fake.ports).toHaveLength(3);
+
+    valid = false;
+    fake.ports[2]?.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fake.ports).toHaveLength(3);
+    store.dispose();
+  });
+
+  it('resyncs on non-increasing patch revisions and manages lastError lifecycle', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge);
+    store.start();
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(5, 'v5') });
+
+    const sentBefore = fake.ports[0]!.sent.length;
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 5,
+      revision: 5,
+      windows: makeState(5, 'bad').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 5,
+    });
+    expect(store.getSnapshot().state?.windows[0]?.ungrouped[0]?.title).toBe('v5');
+    expect(fake.ports[0]!.sent[sentBefore]).toEqual({ type: 'subscribe' });
+
+    const pErr = store.sendCommand({ type: 'toggleChromeGroupCollapse', groupId: 9, collapsed: true });
+    const cmd = fake.ports[0]!.sent[fake.ports[0]!.sent.length - 1];
+    if (cmd?.type === 'command') {
+      fake.ports[0]?.emitMessage({
+        type: 'ack',
+        commandId: cmd.commandId,
+        ok: false,
+        revision: 5,
+        error: { code: 'SHARED_GROUP', message: 'Read-only shared group' },
+      });
+    }
+    await pErr;
+    expect(store.getSnapshot().lastError).toBe('Read-only shared group');
+    store.clearError();
+    expect(store.getSnapshot().lastError).toBeNull();
+    store.dispose();
+  });
+});

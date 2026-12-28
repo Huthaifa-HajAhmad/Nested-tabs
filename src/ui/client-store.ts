@@ -1,0 +1,362 @@
+import { useSyncExternalStore } from 'react';
+import * as v from 'valibot';
+import {
+  parseServerMessage,
+  PORT_NAME,
+  SESSION_SUMMARY_KEY,
+  type ClientMessage,
+  type CommandError,
+  type ServerMessage,
+  type WorkspaceCommand,
+} from '../core/protocol';
+import { WorkspaceStateSchema } from '../core/schemas';
+import type { WorkspaceState } from '../core/types';
+
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
+
+export interface UiPortLike {
+  postMessage(msg: ClientMessage): void;
+  disconnect(): void;
+  onMessage: { addListener(fn: (msg: unknown) => void): void };
+  onDisconnect: { addListener(fn: () => void): void };
+}
+
+export interface ExtensionClientBridge {
+  connect(name: string): UiPortLike;
+  getSessionSummary(): Promise<WorkspaceState | null>;
+  sendRuntimeCommand(command: WorkspaceCommand, commandId: string): Promise<ServerMessage | null>;
+  openOptionsPage(): void;
+  isContextValid?(): boolean;
+}
+
+export interface ClientStoreSnapshot {
+  state: WorkspaceState | null;
+  connectionState: ConnectionState;
+  lastError: string | null;
+}
+
+export interface CommandResult {
+  ok: boolean;
+  revision?: number;
+  error?: CommandError;
+}
+
+export interface WorkspaceClientStoreOptions {
+  reconnectDelayMs?: number;
+  maxReconnectDelayMs?: number;
+  commandTimeoutMs?: number;
+}
+
+export interface WorkspaceClientStore {
+  start(): void;
+  dispose(): void;
+  getSnapshot(): ClientStoreSnapshot;
+  subscribe(listener: () => void): () => void;
+  sendCommand(payload: WorkspaceCommand): Promise<CommandResult>;
+  clearError(): void;
+  openOptionsPage(): void;
+}
+
+interface PendingAck {
+  resolve: (result: CommandResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export function createChromeClientBridge(): ExtensionClientBridge {
+  return {
+    connect(name) {
+      return chrome.runtime.connect({ name });
+    },
+    async getSessionSummary() {
+      const sessionArea = chrome.storage?.session;
+      if (!sessionArea) return null;
+      try {
+        const result = await sessionArea.get(SESSION_SUMMARY_KEY);
+        const parsed = v.safeParse(WorkspaceStateSchema, result[SESSION_SUMMARY_KEY]);
+        return parsed.success ? (parsed.output as WorkspaceState) : null;
+      } catch {
+        return null;
+      }
+    },
+    async sendRuntimeCommand(payload, commandId) {
+      try {
+        const response: unknown = await chrome.runtime.sendMessage({
+          type: 'command',
+          commandId,
+          payload,
+        });
+        return parseServerMessage(response);
+      } catch {
+        return null;
+      }
+    },
+    openOptionsPage() {
+      chrome.runtime.openOptionsPage();
+    },
+    isContextValid() {
+      return Boolean(typeof chrome !== 'undefined' && chrome.runtime?.id);
+    },
+  };
+}
+
+export function createWorkspaceClientStore(
+  bridge: ExtensionClientBridge,
+  options: WorkspaceClientStoreOptions = {},
+): WorkspaceClientStore {
+  const baseReconnectDelayMs = options.reconnectDelayMs ?? 150;
+  const maxReconnectDelayMs = options.maxReconnectDelayMs ?? 5_000;
+  const commandTimeoutMs = options.commandTimeoutMs ?? 8_000;
+  const listeners = new Set<() => void>();
+
+  let snapshot: ClientStoreSnapshot = {
+    state: null,
+    connectionState: 'connecting',
+    lastError: null,
+  };
+  let started = false;
+  let disposed = false;
+  let port: UiPortLike | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
+  let commandSeq = 0;
+  const pendingAcks = new Map<string, PendingAck>();
+
+  function emit() {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  function updateSnapshot(partial: Partial<ClientStoreSnapshot>) {
+    snapshot = { ...snapshot, ...partial };
+    emit();
+  }
+
+  function contextIsValid(): boolean {
+    return bridge.isContextValid ? bridge.isContextValid() : true;
+  }
+
+  function failPendingAcks(code: string, reason: string) {
+    for (const [id, entry] of pendingAcks) {
+      pendingAcks.delete(id);
+      clearTimeout(entry.timer);
+      entry.resolve({ ok: false, error: { code, message: reason } });
+    }
+  }
+
+  function connectPort() {
+    if (disposed || !contextIsValid()) return;
+    let nextPort: UiPortLike;
+    try {
+      nextPort = bridge.connect(PORT_NAME);
+    } catch {
+      updateSnapshot({ connectionState: 'reconnecting' });
+      scheduleReconnect();
+      return;
+    }
+
+    port = nextPort;
+    nextPort.onMessage.addListener((raw) => {
+      const msg = parseServerMessage(raw);
+      if (!msg) return;
+
+      if (msg.type === 'snapshot') {
+        reconnectAttempt = 0;
+        updateSnapshot({
+          state: msg.state,
+          connectionState: 'connected',
+        });
+        return;
+      }
+
+      if (msg.type === 'patch') {
+        if (
+          !snapshot.state ||
+          msg.baseRevision !== snapshot.state.revision ||
+          msg.revision <= msg.baseRevision
+        ) {
+          try {
+            nextPort.postMessage({ type: 'subscribe' });
+          } catch {
+            // handled onDisconnect
+          }
+          return;
+        }
+        reconnectAttempt = 0;
+        updateSnapshot({
+          state: {
+            revision: msg.revision,
+            windows: msg.windows,
+            preferences: msg.preferences,
+            lastUpdatedAt: msg.lastUpdatedAt,
+            ...(msg.recoverySnapshots !== undefined
+              ? { recoverySnapshots: msg.recoverySnapshots }
+              : snapshot.state.recoverySnapshots !== undefined
+                ? { recoverySnapshots: snapshot.state.recoverySnapshots }
+                : {}),
+          },
+          connectionState: 'connected',
+        });
+        return;
+      }
+
+      if (msg.type === 'ack') {
+        const entry = pendingAcks.get(msg.commandId);
+        if (entry) {
+          pendingAcks.delete(msg.commandId);
+          clearTimeout(entry.timer);
+          entry.resolve({
+            ok: msg.ok,
+            revision: msg.revision,
+            ...(msg.error ? { error: msg.error } : {}),
+          });
+        }
+        if (!msg.ok && msg.error) {
+          updateSnapshot({ lastError: msg.error.message });
+        } else if (msg.ok && snapshot.lastError !== null) {
+          updateSnapshot({ lastError: null });
+        }
+      }
+    });
+
+    nextPort.onDisconnect.addListener(() => {
+      if (port === nextPort) {
+        port = null;
+      }
+      if (disposed) return;
+      failPendingAcks('DISCONNECTED', 'Service worker disconnected; command may still complete.');
+      updateSnapshot({ connectionState: 'reconnecting' });
+      scheduleReconnect();
+    });
+
+    try {
+      nextPort.postMessage({ type: 'subscribe' });
+    } catch {
+      port = null;
+      updateSnapshot({ connectionState: 'reconnecting' });
+      scheduleReconnect();
+    }
+  }
+
+  function scheduleReconnect() {
+    if (disposed || reconnectTimer !== null || !contextIsValid()) return;
+    const delay = Math.min(maxReconnectDelayMs, baseReconnectDelayMs * 2 ** reconnectAttempt);
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectPort();
+    }, delay);
+  }
+
+  async function sendFallback(payload: WorkspaceCommand, commandId: string): Promise<CommandResult> {
+    const resp = await bridge.sendRuntimeCommand(payload, commandId);
+    if (resp && resp.type === 'ack') {
+      if (!resp.ok && resp.error) {
+        updateSnapshot({ lastError: resp.error.message });
+      } else if (resp.ok && snapshot.lastError !== null) {
+        updateSnapshot({ lastError: null });
+      }
+      return {
+        ok: resp.ok,
+        revision: resp.revision,
+        ...(resp.error ? { error: resp.error } : {}),
+      };
+    }
+    return {
+      ok: false,
+      error: { code: 'NO_RESPONSE', message: 'Extension worker did not acknowledge command.' },
+    };
+  }
+
+  return {
+    start() {
+      if (started || disposed) return;
+      started = true;
+
+      void bridge.getSessionSummary().then((summary) => {
+        if (disposed || !summary) return;
+        // Never overwrite a live snapshot that already arrived over the port
+        if (snapshot.state === null) {
+          updateSnapshot({ state: summary });
+        }
+      });
+
+      connectPort();
+    },
+
+    dispose() {
+      disposed = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (port) {
+        const active = port;
+        port = null;
+        try {
+          active.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      failPendingAcks('DISPOSED', 'Store disposed.');
+      listeners.clear();
+    },
+
+    getSnapshot() {
+      return snapshot;
+    },
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    sendCommand(payload) {
+      const commandId = `cmd-${++commandSeq}-${Date.now()}`;
+      if (!port) {
+        return sendFallback(payload, commandId);
+      }
+
+      return new Promise<CommandResult>((resolve) => {
+        const timer = setTimeout(() => {
+          const entry = pendingAcks.get(commandId);
+          if (!entry) return;
+          pendingAcks.delete(commandId);
+          entry.resolve({
+            ok: false,
+            error: {
+              code: 'COMMAND_TIMEOUT',
+              message: 'Extension worker did not acknowledge command in time.',
+            },
+          });
+        }, commandTimeoutMs);
+
+        pendingAcks.set(commandId, { resolve, timer });
+        try {
+          port!.postMessage({ type: 'command', commandId, payload });
+        } catch {
+          pendingAcks.delete(commandId);
+          clearTimeout(timer);
+          void sendFallback(payload, commandId).then(resolve);
+        }
+      });
+    },
+
+    clearError() {
+      if (snapshot.lastError !== null) {
+        updateSnapshot({ lastError: null });
+      }
+    },
+
+    openOptionsPage() {
+      bridge.openOptionsPage();
+    },
+  };
+}
+
+export function useWorkspaceStore(store: WorkspaceClientStore): ClientStoreSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}

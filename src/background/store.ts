@@ -1,0 +1,1932 @@
+import {
+  LOCAL_PREFERENCES_KEY,
+  parseClientMessage,
+  PORT_NAME,
+  SESSION_BINDINGS_KEY,
+  SESSION_COLLAPSED_KEY,
+  SESSION_SUMMARY_KEY,
+  type CommandError,
+  type ServerMessage,
+  type WorkspaceCommand,
+} from '../core/protocol';
+import {
+  computeSnapshotCounts,
+  persistedSnapshotHasStructure,
+  recoverWorkspaceAfterRestart,
+  serializeWorkspaceForPersistence,
+  type PersistedNodeRecord,
+  type PersistedWorkspaceSnapshot,
+} from '../core/recovery';
+import { DEFAULT_PREFERENCES, mergePreferences } from '../core/schemas';
+import {
+  closeSubtreeInWindow,
+  createFolderInWindow,
+  deleteFolderInWindow,
+  indentNodeInWindow,
+  moveNodeInWindow,
+  nestNewTabUnderOpener,
+  outdentNodeInWindow,
+  rebindReplacedTab,
+  reconcileWindowFromChrome,
+  renameFolderInWindow,
+} from '../core/tree';
+import type {
+  ChromeGroupSnapshot,
+  ChromeTabSnapshot,
+  GroupNode,
+  LiveBindingMap,
+  Preferences,
+  RecoverySnapshotMeta,
+  TreeMutationResult,
+  TreeNode,
+  WindowTreeSnapshot,
+  WorkspaceState,
+} from '../core/types';
+import type { ChromePlatformAdapter, ChromePortLike } from './chrome-adapter';
+import { canMutateChromeGroup, runChromeTabOpWithRetry } from './chrome-retry';
+import type { WorkspacePersistence } from './persistence';
+
+export type ChromeWorkspaceEvent =
+  | { type: 'tabs.created' }
+  | { type: 'tabs.removed' }
+  | { type: 'tabs.moved' }
+  | { type: 'tabs.attached' }
+  | { type: 'tabs.detached' }
+  | { type: 'tabs.activated' }
+  | { type: 'tabs.updated'; changeInfo: Record<string, unknown> }
+  | { type: 'tabs.replaced'; addedTabId: number; removedTabId: number }
+  | { type: 'navigation.createdTarget'; sourceTabId: number; tabId: number }
+  | { type: 'groups.changed' }
+  | { type: 'windows.changed' }
+  | { type: 'preferences.changed'; value: unknown };
+
+export interface CommandOutcome {
+  ok: boolean;
+  revision: number;
+  error?: CommandError;
+}
+
+export interface WorkspaceControllerOptions {
+  coalesceMs?: number;
+  maxCoalesceMs?: number;
+  durableSaveDebounceMs?: number;
+  persistence?: WorkspacePersistence;
+}
+
+const RELEVANT_TAB_UPDATE_KEYS = new Set([
+  'title',
+  'url',
+  'favIconUrl',
+  'pinned',
+  'groupId',
+  'audible',
+  'mutedInfo',
+  'discarded',
+  'status',
+]);
+
+const MAX_SESSION_FAVICON_LENGTH = 256;
+const ECHO_TTL_MS = 5_000;
+const OPENER_TTL_MS = 15_000;
+const MAX_PENDING_OPENERS = 256;
+
+export function hasRelevantTabUpdate(changeInfo: Record<string, unknown>): boolean {
+  for (const key of Object.keys(changeInfo)) {
+    if (RELEVANT_TAB_UPDATE_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
+function preferencesSignature(prefs: Preferences): string {
+  return JSON.stringify([
+    prefs.appearance.density,
+    prefs.appearance.showConnectors,
+    prefs.appearance.rowActions,
+    prefs.appearance.activeRowStyle,
+    prefs.appearance.theme,
+    prefs.behavior.closeParentPolicy,
+    prefs.behavior.nestUnderOpener,
+    prefs.focus.enabled,
+    prefs.focus.keepOpenGroupIds,
+  ]);
+}
+
+function preferencesEqual(a: Preferences, b: Preferences): boolean {
+  return preferencesSignature(a) === preferencesSignature(b);
+}
+
+function parseBindings(raw: unknown): LiveBindingMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { tabToNodeId: {}, groupToNodeId: {} };
+  }
+  const obj = raw as Record<string, unknown>;
+  const tabToNodeId: Record<string, string> = {};
+  const groupToNodeId: Record<string, string> = {};
+
+  if (obj.tabToNodeId && typeof obj.tabToNodeId === 'object') {
+    for (const [k, v] of Object.entries(obj.tabToNodeId as Record<string, unknown>)) {
+      if (typeof v === 'string') tabToNodeId[k] = v;
+    }
+  }
+  if (obj.groupToNodeId && typeof obj.groupToNodeId === 'object') {
+    for (const [k, v] of Object.entries(obj.groupToNodeId as Record<string, unknown>)) {
+      if (typeof v === 'string') groupToNodeId[k] = v;
+    }
+  }
+  return { tabToNodeId, groupToNodeId };
+}
+
+function parseCollapsedIds(raw: unknown): Set<string> {
+  if (!Array.isArray(raw)) return new Set();
+  return new Set(raw.filter((item): item is string => typeof item === 'string'));
+}
+
+function stripIconForSummary(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith('data:')) return undefined;
+  if (url.length > MAX_SESSION_FAVICON_LENGTH) return undefined;
+  return url;
+}
+
+function stripNodesForSummary(nodes: TreeNode[]): TreeNode[] {
+  return nodes.map((node) => {
+    const children = stripNodesForSummary(node.children);
+    if (node.kind === 'folder') {
+      return { ...node, children };
+    }
+    const cleanIcon = stripIconForSummary(node.favIconUrl);
+    if (cleanIcon !== undefined) {
+      return { ...node, favIconUrl: cleanIcon, children };
+    }
+    const { favIconUrl: _dropped, ...rest } = node;
+    return { ...rest, children };
+  });
+}
+
+function buildSessionSummary(state: WorkspaceState): WorkspaceState {
+  return {
+    ...state,
+    windows: state.windows.map((win) => ({
+      ...win,
+      pinnedTabs: win.pinnedTabs.map((p) => {
+        const cleanIcon = stripIconForSummary(p.favIconUrl);
+        if (cleanIcon !== undefined) return { ...p, favIconUrl: cleanIcon };
+        const { favIconUrl: _dropped, ...rest } = p;
+        return rest;
+      }),
+      groups: win.groups.map((g) => ({
+        ...g,
+        children: stripNodesForSummary(g.children),
+      })),
+      ungrouped: stripNodesForSummary(win.ungrouped),
+    })),
+    ...(state.recoverySnapshots && state.recoverySnapshots.length > 0
+      ? { recoverySnapshots: state.recoverySnapshots }
+      : {}),
+  };
+}
+
+function updateNodeCollapsed(
+  nodes: TreeNode[],
+  nodeId: string,
+  collapsed: boolean,
+): { nodes: TreeNode[]; changed: boolean; found: boolean } {
+  let changed = false;
+  let found = false;
+  const next = nodes.map((node) => {
+    const childResult = updateNodeCollapsed(node.children, nodeId, collapsed);
+    if (childResult.found) found = true;
+    if (node.nodeId === nodeId) {
+      found = true;
+      if (node.collapsed !== collapsed || childResult.changed) {
+        changed = true;
+        return { ...node, collapsed, children: childResult.nodes };
+      }
+      return node;
+    }
+    if (childResult.changed) {
+      changed = true;
+      return { ...node, children: childResult.nodes };
+    }
+    return node;
+  });
+  return { nodes: changed ? next : nodes, changed, found };
+}
+
+function collectLiveNodeIds(windows: WindowTreeSnapshot[]): Set<string> {
+  const ids = new Set<string>();
+  const walk = (nodes: TreeNode[]) => {
+    for (const node of nodes) {
+      ids.add(node.nodeId);
+      walk(node.children);
+    }
+  };
+  for (const win of windows) {
+    for (const p of win.pinnedTabs) ids.add(p.nodeId);
+    for (const g of win.groups) {
+      ids.add(g.nodeId);
+      walk(g.children);
+    }
+    walk(win.ungrouped);
+    if (win.ungrouped.length > 0) {
+      ids.add(`sec-ungrouped-${win.windowId}`);
+    }
+  }
+  return ids;
+}
+
+function collectWindowTabIds(win: WindowTreeSnapshot): Set<number> {
+  const ids = new Set<number>(win.pinnedTabs.map((p) => p.tabId));
+  const walk = (nodes: TreeNode[]) => {
+    for (const n of nodes) {
+      if (n.kind === 'tab') ids.add(n.tabId);
+      walk(n.children);
+    }
+  };
+  for (const g of win.groups) walk(g.children);
+  walk(win.ungrouped);
+  return ids;
+}
+
+function buildWarmSnapshotsFromDurable(
+  persisted: PersistedWorkspaceSnapshot,
+  bindings: LiveBindingMap,
+  liveWindows: Array<{ windowId: number; focused: boolean; tabs: ChromeTabSnapshot[]; groups: ChromeGroupSnapshot[] }>,
+): WindowTreeSnapshot[] {
+  const nodeIdToTabId = new Map<string, number>();
+  for (const [tid, nid] of Object.entries(bindings.tabToNodeId)) {
+    nodeIdToTabId.set(nid, Number(tid));
+  }
+  const nodeIdToGroupId = new Map<string, number>();
+  for (const [gid, nid] of Object.entries(bindings.groupToNodeId)) {
+    nodeIdToGroupId.set(nid, Number(gid));
+  }
+
+  const liveGroupById = new Map<number, ChromeGroupSnapshot>();
+  const liveTabById = new Map<number, ChromeTabSnapshot>();
+  for (const w of liveWindows) {
+    for (const g of w.groups) liveGroupById.set(g.id, g);
+    for (const t of w.tabs) liveTabById.set(t.id, t);
+  }
+
+  const convertNodes = (nodes: PersistedNodeRecord[]): TreeNode[] => {
+    const out: TreeNode[] = [];
+    for (const node of nodes) {
+      const children = convertNodes(node.children);
+      if (node.kind === 'folder') {
+        out.push({
+          nodeId: node.nodeId,
+          kind: 'folder',
+          title: node.title,
+          collapsed: node.collapsed,
+          children,
+        });
+      } else {
+        const liveTabId = nodeIdToTabId.get(node.nodeId);
+        const liveTab = liveTabId !== undefined ? liveTabById.get(liveTabId) : undefined;
+        if (liveTab) {
+          out.push({
+            nodeId: node.nodeId,
+            kind: 'tab',
+            tabId: liveTab.id,
+            title: liveTab.title || node.title,
+            url: liveTab.url || node.rawUrl,
+            active: liveTab.active,
+            audible: liveTab.audible,
+            muted: liveTab.muted,
+            discarded: liveTab.discarded,
+            collapsed: node.collapsed,
+            ...(liveTab.favIconUrl ? { favIconUrl: liveTab.favIconUrl } : {}),
+            ...(liveTab.splitViewId !== undefined && liveTab.splitViewId !== -1
+              ? { splitViewId: liveTab.splitViewId }
+              : {}),
+            children,
+          });
+        } else {
+          out.push(...children);
+        }
+      }
+    }
+    return out;
+  };
+
+  const prevByWindow = new Map<number, WindowTreeSnapshot>();
+  for (const pw of persisted.windows) {
+    let winId: number | undefined;
+    for (const pg of pw.groups) {
+      const gid = nodeIdToGroupId.get(pg.nodeId);
+      const lg = gid !== undefined ? liveGroupById.get(gid) : undefined;
+      if (lg) {
+        winId = lg.windowId;
+        break;
+      }
+    }
+    if (winId === undefined) {
+      const stack = [...pw.ungrouped];
+      while (stack.length > 0 && winId === undefined) {
+        const item = stack.pop()!;
+        if (item.kind === 'tab') {
+          const tid = nodeIdToTabId.get(item.nodeId);
+          const lt = tid !== undefined ? liveTabById.get(tid) : undefined;
+          if (lt) winId = lt.windowId;
+        }
+        for (const c of item.children) stack.push(c);
+      }
+    }
+    if (winId === undefined) continue;
+
+    const existing = prevByWindow.get(winId) ?? {
+      windowId: winId,
+      focused: false,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [],
+      ...(pw.ungroupedCollapsed ? { ungroupedCollapsed: true } : {}),
+    };
+
+    for (const pg of pw.groups) {
+      const gid = nodeIdToGroupId.get(pg.nodeId);
+      const lg = gid !== undefined ? liveGroupById.get(gid) : undefined;
+      if (lg && lg.windowId === winId) {
+        existing.groups.push({
+          nodeId: pg.nodeId,
+          kind: 'group',
+          chromeGroupId: lg.id,
+          title: lg.title || pg.title,
+          color: lg.color,
+          collapsed: lg.collapsed,
+          shared: Boolean(lg.shared),
+          children: convertNodes(pg.children),
+        });
+      }
+    }
+    existing.ungrouped.push(...convertNodes(pw.ungrouped));
+    prevByWindow.set(winId, existing);
+  }
+
+  return Array.from(prevByWindow.values());
+}
+
+export interface WorkspaceController {
+  hydrate(): Promise<WorkspaceState>;
+  ensureHydrated(): Promise<WorkspaceState>;
+  isHydrated(): boolean;
+  onHydrated(listener: () => void): () => void;
+  getState(): WorkspaceState;
+  handlePortConnect(port: ChromePortLike): void;
+  handleExternalEvent(event: ChromeWorkspaceEvent): void;
+  executeCommand(command: WorkspaceCommand): Promise<CommandOutcome>;
+  flushPendingReconcile(): Promise<void>;
+}
+
+interface PortClient {
+  port: ChromePortLike;
+  disconnected: boolean;
+  send(msg: ServerMessage): void;
+}
+
+export function createWorkspaceController(
+  adapter: ChromePlatformAdapter,
+  options: WorkspaceControllerOptions = {},
+): WorkspaceController {
+  const coalesceMs = options.coalesceMs ?? 75;
+  const maxCoalesceMs = options.maxCoalesceMs ?? 300;
+  const durableSaveDebounceMs = options.durableSaveDebounceMs ?? 150;
+  const persistence = options.persistence;
+
+  let state: WorkspaceState = {
+    revision: 0,
+    windows: [],
+    preferences: mergePreferences(DEFAULT_PREFERENCES),
+    lastUpdatedAt: 0,
+  };
+  let bindings: LiveBindingMap = { tabToNodeId: {}, groupToNodeId: {} };
+  let collapsedNodeIds = new Set<string>();
+  const clients = new Set<PortClient>();
+
+  let hydrationState: 'idle' | 'hydrating' | 'ready' | 'failed' = 'idle';
+  let hydrationInFlight: Promise<WorkspaceState> | null = null;
+  const hydrationListeners = new Set<() => void>();
+  const pendingReplacements: Array<{ addedTabId: number; removedTabId: number }> = [];
+  const pendingNavigationOpeners = new Map<number, { openerTabId: number; expiresAt: number }>();
+  const pendingLocalPrefEchoes = new Map<string, { count: number; expiresAt: number }>();
+
+  let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  let firstPendingAt: number | null = null;
+  let durableSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let mutationChain: Promise<unknown> = Promise.resolve();
+
+  function notifyHydrated() {
+    for (const listener of hydrationListeners) {
+      listener();
+    }
+  }
+
+  function enqueueMutation<T>(task: () => Promise<T>): Promise<T> {
+    const run = mutationChain.then(task, task);
+    mutationChain = run.catch(() => {});
+    return run;
+  }
+
+  function broadcast(msg: ServerMessage) {
+    for (const client of clients) {
+      if (!client.disconnected) {
+        client.send(msg);
+      }
+    }
+  }
+
+  function broadcastPatch(baseRevision: number) {
+    broadcast({
+      type: 'patch',
+      baseRevision,
+      revision: state.revision,
+      windows: state.windows,
+      preferences: state.preferences,
+      lastUpdatedAt: state.lastUpdatedAt,
+      ...(state.recoverySnapshots ? { recoverySnapshots: state.recoverySnapshots } : {}),
+    });
+  }
+
+  async function safeSetSession(key: string, value: unknown): Promise<void> {
+    try {
+      await adapter.setSessionStorage(key, value);
+    } catch (err) {
+      console.warn(`[nested-tabs] Failed to write session key "${key}":`, err);
+    }
+  }
+
+  async function persistSessionSummary(): Promise<void> {
+    await safeSetSession(SESSION_SUMMARY_KEY, buildSessionSummary(state));
+  }
+
+  async function persistBindings(): Promise<void> {
+    await safeSetSession(SESSION_BINDINGS_KEY, bindings);
+  }
+
+  async function persistCollapsed(): Promise<void> {
+    await safeSetSession(SESSION_COLLAPSED_KEY, Array.from(collapsedNodeIds));
+  }
+
+  async function saveDurableNow(): Promise<void> {
+    if (!persistence) return;
+    if (durableSaveTimer !== null) {
+      clearTimeout(durableSaveTimer);
+      durableSaveTimer = null;
+    }
+    const snapshot = serializeWorkspaceForPersistence(
+      state.windows,
+      collapsedNodeIds,
+      adapter.now(),
+    );
+    await persistence.saveLatest(snapshot);
+  }
+
+  function scheduleDurableSave() {
+    if (!persistence) return;
+    if (durableSaveTimer !== null) {
+      clearTimeout(durableSaveTimer);
+    }
+    durableSaveTimer = setTimeout(() => {
+      durableSaveTimer = null;
+      void saveDurableNow().catch((err) => {
+        console.warn('[nested-tabs] Debounced durable save failed:', err);
+      });
+    }, durableSaveDebounceMs);
+  }
+
+  function recordNavigationOpener(tabId: number, sourceTabId: number) {
+    const now = adapter.now();
+    for (const [k, entry] of pendingNavigationOpeners) {
+      if (entry.expiresAt <= now) pendingNavigationOpeners.delete(k);
+    }
+    if (pendingNavigationOpeners.size >= MAX_PENDING_OPENERS) {
+      const oldestKey = pendingNavigationOpeners.keys().next().value;
+      if (oldestKey !== undefined) pendingNavigationOpeners.delete(oldestKey);
+    }
+    pendingNavigationOpeners.set(tabId, {
+      openerTabId: sourceTabId,
+      expiresAt: now + OPENER_TTL_MS,
+    });
+  }
+
+  function consumeNavigationOpener(tabId: number): number | undefined {
+    const entry = pendingNavigationOpeners.get(tabId);
+    if (!entry) return undefined;
+    pendingNavigationOpeners.delete(tabId);
+    if (entry.expiresAt <= adapter.now()) return undefined;
+    return entry.openerTabId;
+  }
+
+  function collectDfsTabIds(nodes: TreeNode[]): number[] {
+    const ids: number[] = [];
+    const walk = (list: TreeNode[]) => {
+      for (const node of list) {
+        if (node.kind === 'tab') ids.push(node.tabId);
+        walk(node.children);
+      }
+    };
+    walk(nodes);
+    return ids;
+  }
+
+  function sanitizeRestorableUrl(raw: string): string {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // fall through to about:blank
+    }
+    return 'about:blank';
+  }
+
+  function allocateNodeId(preferred: string, usedIds: Set<string>): string {
+    if (preferred && !usedIds.has(preferred)) {
+      usedIds.add(preferred);
+      return preferred;
+    }
+    const generated =
+      typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID()
+        : `rec-${adapter.now()}-${usedIds.size}`;
+    usedIds.add(generated);
+    return generated;
+  }
+
+  async function resolveGroupMutability(
+    chromeGroupId: number,
+    fallbackGroup?: { shared?: boolean },
+  ): Promise<'mutable' | 'shared' | 'missing'> {
+    if (adapter.getTabGroup) {
+      const liveGroup = await adapter.getTabGroup(chromeGroupId);
+      if (!liveGroup) {
+        return fallbackGroup?.shared ? 'shared' : 'missing';
+      }
+      return canMutateChromeGroup(liveGroup) ? 'mutable' : 'shared';
+    }
+    return fallbackGroup?.shared ? 'shared' : 'mutable';
+  }
+
+  async function syncPhysicalTabProjection(
+    win: WindowTreeSnapshot,
+    movedTabIds: number[] | undefined,
+    targetChromeGroupId: number | null | undefined,
+  ): Promise<{ ok: true } | { ok: false; error: CommandError }> {
+    const protectedTabIds = new Set<number>();
+    for (const g of win.groups) {
+      if (g.shared) {
+        for (const tid of collectDfsTabIds(g.children)) protectedTabIds.add(tid);
+      }
+    }
+    const markSplit = (nodes: TreeNode[]) => {
+      for (const n of nodes) {
+        if (n.kind === 'tab' && n.splitViewId !== undefined) protectedTabIds.add(n.tabId);
+        markSplit(n.children);
+      }
+    };
+    for (const g of win.groups) markSplit(g.children);
+    markSplit(win.ungrouped);
+
+    const eligibleMovedIds = (movedTabIds ?? []).filter((id) => !protectedTabIds.has(id));
+    if (eligibleMovedIds.length > 0 && targetChromeGroupId !== undefined) {
+      if (targetChromeGroupId !== null && adapter.groupTabs) {
+        const mutability = await resolveGroupMutability(
+          targetChromeGroupId,
+          win.groups.find((g) => g.chromeGroupId === targetChromeGroupId),
+        );
+        if (mutability === 'shared') {
+          return {
+            ok: false,
+            error: {
+              code: 'SHARED_GROUP',
+              message: 'Shared tab groups are read-only for automated moves.',
+            },
+          };
+        }
+        if (mutability === 'missing') {
+          return {
+            ok: false,
+            error: {
+              code: 'GROUP_NOT_FOUND',
+              message: `Tab group ${targetChromeGroupId} no longer exists.`,
+            },
+          };
+        }
+        const groupRes = await runChromeTabOpWithRetry(() =>
+          adapter.groupTabs!(eligibleMovedIds, targetChromeGroupId),
+        );
+        if (!groupRes.ok) {
+          console.warn(
+            `[nested-tabs] Failed to group tabs into ${targetChromeGroupId}:`,
+            groupRes.message,
+          );
+          return {
+            ok: false,
+            error: { code: groupRes.code, message: groupRes.message },
+          };
+        }
+      } else if (targetChromeGroupId === null && adapter.ungroupTabs) {
+        const ungroupRes = await runChromeTabOpWithRetry(() =>
+          adapter.ungroupTabs!(eligibleMovedIds),
+        );
+        if (!ungroupRes.ok) {
+          console.warn('[nested-tabs] Failed to ungroup tabs:', ungroupRes.message);
+          return {
+            ok: false,
+            error: { code: ungroupRes.code, message: ungroupRes.message },
+          };
+        }
+      }
+    }
+
+    if (!adapter.moveTab) return { ok: true };
+
+    const allTabs = await adapter.getTabs();
+    const pinnedCount = allTabs.filter((t) => t.windowId === win.windowId && t.pinned).length;
+    const strip = allTabs
+      .filter((t) => t.windowId === win.windowId && !t.pinned)
+      .sort((a, b) => a.index - b.index);
+
+    const moveInStrip = async (tabId: number, targetPos: number) => {
+      const curPos = strip.findIndex((t) => t.id === tabId);
+      if (curPos === -1 || curPos === targetPos) return;
+      const clamped = Math.max(0, Math.min(strip.length - 1, targetPos));
+      if (curPos === clamped) return;
+      const moveRes = await runChromeTabOpWithRetry(() =>
+        adapter.moveTab!(tabId, pinnedCount + clamped),
+      );
+      if (moveRes.ok) {
+        const [moved] = strip.splice(curPos, 1);
+        strip.splice(clamped, 0, moved!);
+      } else {
+        console.warn(`[nested-tabs] Failed to move tab ${tabId}:`, moveRes.message);
+      }
+    };
+
+    // Reorder tabs strictly inside each native group's existing contiguous slot.
+    for (const g of win.groups) {
+      if (g.shared) continue;
+      const desiredGroupIds = collectDfsTabIds(g.children);
+      if (desiredGroupIds.some((id) => protectedTabIds.has(id))) continue;
+
+      const groupPositions: number[] = [];
+      const liveGroupTabIds = new Set<number>();
+      for (let i = 0; i < strip.length; i++) {
+        const t = strip[i]!;
+        if (t.groupId === g.chromeGroupId) {
+          groupPositions.push(i);
+          liveGroupTabIds.add(t.id);
+        }
+      }
+      if (groupPositions.length < 2) continue;
+      const firstPos = groupPositions[0]!;
+      const lastPos = groupPositions[groupPositions.length - 1]!;
+      if (lastPos - firstPos + 1 !== groupPositions.length) continue;
+
+      const orderedIds = desiredGroupIds.filter((id) => liveGroupTabIds.has(id));
+      for (let k = 0; k < orderedIds.length; k++) {
+        await moveInStrip(orderedIds[k]!, firstPos + k);
+      }
+    }
+
+    // Reorder ungrouped tabs safely without moving into any group's interior.
+    const rawDesiredUngrouped = collectDfsTabIds(win.ungrouped);
+    if (!rawDesiredUngrouped.some((id) => protectedTabIds.has(id))) {
+      const liveUngroupedIds = new Set(strip.filter((t) => t.groupId === -1).map((t) => t.id));
+      const desiredUngrouped = rawDesiredUngrouped.filter((id) => liveUngroupedIds.has(id));
+      const curUngrouped = strip.filter((t) => t.groupId === -1).map((t) => t.id);
+      if (
+        curUngrouped.length === desiredUngrouped.length &&
+        curUngrouped.some((id, i) => id !== desiredUngrouped[i])
+      ) {
+        for (let k = 1; k < desiredUngrouped.length; k++) {
+          const prevId = desiredUngrouped[k - 1]!;
+          const curId = desiredUngrouped[k]!;
+          const prevPos = strip.findIndex((t) => t.id === prevId);
+          const curPos = strip.findIndex((t) => t.id === curId);
+          if (prevPos === -1 || curPos === -1) continue;
+          const ungroupedBetween =
+            curPos > prevPos && strip.slice(prevPos + 1, curPos).some((t) => t.groupId === -1);
+          if (curPos < prevPos || ungroupedBetween) {
+            const targetPos = curPos < prevPos ? prevPos : prevPos + 1;
+            await moveInStrip(curId, targetPos);
+          }
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  async function reconcileFromChromeLocked(
+    prevWindowsOverride?: WindowTreeSnapshot[],
+    allowOpenerNesting = true,
+  ): Promise<WorkspaceState> {
+    const [windowsRaw, tabsAll, groupsAll] = await Promise.all([
+      adapter.getWindows(),
+      adapter.getTabs(),
+      adapter.getTabGroups(),
+    ]);
+
+    const normalWindowIds = new Set(windowsRaw.map((w) => w.id));
+    const tabs = tabsAll.filter((t) => normalWindowIds.has(t.windowId));
+    const groups = groupsAll.filter((g) => normalWindowIds.has(g.windowId));
+
+    const prevList = prevWindowsOverride ?? state.windows;
+    const prevByWindow = new Map<number, WindowTreeSnapshot>();
+    const prevTabIds = new Set<number>();
+    for (const w of prevList) {
+      prevByWindow.set(w.windowId, w);
+      for (const tid of collectWindowTabIds(w)) prevTabIds.add(tid);
+    }
+
+    const tabsByWindow = new Map<number, ChromeTabSnapshot[]>();
+    for (const tab of tabs) {
+      let bucket = tabsByWindow.get(tab.windowId);
+      if (!bucket) {
+        bucket = [];
+        tabsByWindow.set(tab.windowId, bucket);
+      }
+      bucket.push(tab);
+    }
+
+    const groupsByWindow = new Map<number, ChromeGroupSnapshot[]>();
+    for (const group of groups) {
+      let bucket = groupsByWindow.get(group.windowId);
+      if (!bucket) {
+        bucket = [];
+        groupsByWindow.set(group.windowId, bucket);
+      }
+      bucket.push(group);
+    }
+
+    let nextBindings: LiveBindingMap = {
+      tabToNodeId: { ...bindings.tabToNodeId },
+      groupToNodeId: { ...bindings.groupToNodeId },
+    };
+
+    const groupsToAssign: Array<{ tabId: number; groupId: number }> = [];
+    const projectedWindowIds = new Set<number>();
+    const openerPlansByWin = new Map<
+      number,
+      Array<{
+        tabId: number;
+        openerTabId: number;
+        targetChromeGroupId: number | null;
+        expandedNodeIds: string[];
+      }>
+    >();
+    let collapsedPruned = false;
+    const nextWindows: WindowTreeSnapshot[] = windowsRaw.map((win) => {
+      const winTabs = tabsByWindow.get(win.id) ?? [];
+      const reconciled = reconcileWindowFromChrome({
+        windowId: win.id,
+        focused: win.focused,
+        tabs: winTabs,
+        groups: groupsByWindow.get(win.id) ?? [],
+        previousSnapshot: prevByWindow.get(win.id),
+        bindings: nextBindings,
+        collapsedNodeIds,
+        pruneStaleBindings: false,
+      });
+      nextBindings = reconciled.bindings;
+      let snap = reconciled.snapshot;
+
+      if (allowOpenerNesting && state.preferences.behavior.nestUnderOpener) {
+        const winPlans: Array<{
+          tabId: number;
+          openerTabId: number;
+          targetChromeGroupId: number | null;
+          expandedNodeIds: string[];
+        }> = [];
+        for (const tab of winTabs) {
+          if (tab.pinned) continue;
+          const navOpener = consumeNavigationOpener(tab.id);
+          const isNewTab = !prevTabIds.has(tab.id);
+          const openerTabId = navOpener ?? (isNewTab ? tab.openerTabId : undefined);
+          if (openerTabId === undefined) continue;
+          const nestRes = nestNewTabUnderOpener(snap, tab.id, openerTabId);
+          if (nestRes.nested) {
+            snap = nestRes.window;
+            winPlans.push({
+              tabId: tab.id,
+              openerTabId,
+              targetChromeGroupId: nestRes.targetChromeGroupId,
+              expandedNodeIds: nestRes.expandedNodeIds,
+            });
+            projectedWindowIds.add(win.id);
+            if (nestRes.targetChromeGroupId !== null && tab.groupId !== nestRes.targetChromeGroupId) {
+              groupsToAssign.push({ tabId: tab.id, groupId: nestRes.targetChromeGroupId });
+            }
+          }
+        }
+        if (winPlans.length > 0) {
+          openerPlansByWin.set(win.id, winPlans);
+        }
+      }
+
+      return snap;
+    });
+
+    // Sync any newly auto-nested tabs into their opener's native Chrome tab group, then project once per window
+    const failedGroupIds = new Set<number>();
+    if (adapter.groupTabs && groupsToAssign.length > 0) {
+      const byGroup = new Map<number, number[]>();
+      for (const assign of groupsToAssign) {
+        const list = byGroup.get(assign.groupId) ?? [];
+        if (!list.includes(assign.tabId)) list.push(assign.tabId);
+        byGroup.set(assign.groupId, list);
+      }
+      for (const [groupId, tabIds] of byGroup) {
+        const targetWin = nextWindows.find((w) =>
+          w.groups.some((g) => g.chromeGroupId === groupId),
+        );
+        const mutability = await resolveGroupMutability(
+          groupId,
+          targetWin?.groups.find((g) => g.chromeGroupId === groupId),
+        );
+        if (mutability !== 'mutable') {
+          failedGroupIds.add(groupId);
+          continue;
+        }
+        const res = await runChromeTabOpWithRetry(() => adapter.groupTabs!(tabIds, groupId));
+        if (!res.ok) {
+          console.warn(
+            `[nested-tabs] Failed to assign opener tabs to group ${groupId}:`,
+            res.message,
+          );
+          failedGroupIds.add(groupId);
+        }
+      }
+    }
+
+    let liveTabsForCleanup = tabs;
+    let liveGroupsForCleanup = groups;
+    if (failedGroupIds.size === 0) {
+      for (const plans of openerPlansByWin.values()) {
+        for (const plan of plans) {
+          for (const expandedId of plan.expandedNodeIds) {
+            if (collapsedNodeIds.delete(expandedId)) collapsedPruned = true;
+          }
+        }
+      }
+    } else {
+      const [freshTabsAll, freshGroupsAll] = await Promise.all([
+        adapter.getTabs(),
+        adapter.getTabGroups(),
+      ]);
+      const freshTabs = freshTabsAll.filter((t) => normalWindowIds.has(t.windowId));
+      const freshGroups = freshGroupsAll.filter((g) => normalWindowIds.has(g.windowId));
+      liveTabsForCleanup = freshTabs;
+      liveGroupsForCleanup = freshGroups;
+
+      for (let i = 0; i < nextWindows.length; i++) {
+        const winId = nextWindows[i]!.windowId;
+        const plans = openerPlansByWin.get(winId) ?? [];
+        const hasFailedPlan = plans.some(
+          (p) => p.targetChromeGroupId !== null && failedGroupIds.has(p.targetChromeGroupId),
+        );
+        if (!hasFailedPlan) {
+          for (const plan of plans) {
+            for (const expandedId of plan.expandedNodeIds) {
+              if (collapsedNodeIds.delete(expandedId)) collapsedPruned = true;
+            }
+          }
+          continue;
+        }
+
+        const winRaw = windowsRaw.find((w) => w.id === winId);
+        if (!winRaw) {
+          projectedWindowIds.delete(winId);
+          continue;
+        }
+        const fallback = reconcileWindowFromChrome({
+          windowId: winRaw.id,
+          focused: winRaw.focused,
+          tabs: freshTabs.filter((t) => t.windowId === winRaw.id),
+          groups: freshGroups.filter((g) => g.windowId === winRaw.id),
+          previousSnapshot: prevByWindow.get(winRaw.id),
+          bindings: nextBindings,
+          collapsedNodeIds,
+          pruneStaleBindings: false,
+        });
+        nextBindings = fallback.bindings;
+        let rebuiltSnap = fallback.snapshot;
+        let anySucceeded = false;
+
+        for (const plan of plans) {
+          if (plan.targetChromeGroupId !== null && failedGroupIds.has(plan.targetChromeGroupId)) {
+            continue;
+          }
+          const replayed = nestNewTabUnderOpener(rebuiltSnap, plan.tabId, plan.openerTabId);
+          if (replayed.nested) {
+            rebuiltSnap = replayed.window;
+            anySucceeded = true;
+            for (const expandedId of replayed.expandedNodeIds) {
+              if (collapsedNodeIds.delete(expandedId)) collapsedPruned = true;
+            }
+          }
+        }
+        nextWindows[i] = rebuiltSnap;
+        if (anySucceeded) {
+          projectedWindowIds.add(winId);
+        } else {
+          projectedWindowIds.delete(winId);
+        }
+      }
+    }
+
+    for (const winId of projectedWindowIds) {
+      const targetWin = nextWindows.find((w) => w.windowId === winId);
+      if (targetWin) {
+        await syncPhysicalTabProjection(targetWin, undefined, undefined);
+      }
+    }
+
+    // Global cleanup after ALL windows are reconciled so cross-window moves keep nodeIds
+    const liveTabKeys = new Set(liveTabsForCleanup.map((t) => String(t.id)));
+    const liveGroupKeys = new Set(liveGroupsForCleanup.map((g) => String(g.id)));
+    for (const key of Object.keys(nextBindings.tabToNodeId)) {
+      if (!liveTabKeys.has(key)) delete nextBindings.tabToNodeId[key];
+    }
+    for (const key of Object.keys(nextBindings.groupToNodeId)) {
+      if (!liveGroupKeys.has(key)) delete nextBindings.groupToNodeId[key];
+    }
+
+    // Prune stale collapsedNodeIds that no longer exist in any normal window
+    const liveNodeIds = collectLiveNodeIds(nextWindows);
+    for (const id of Array.from(collapsedNodeIds)) {
+      if (!liveNodeIds.has(id)) {
+        collapsedNodeIds.delete(id);
+        collapsedPruned = true;
+      }
+    }
+
+    const baseRevision = state.revision;
+    const nextRevision = baseRevision + 1;
+    const lastUpdatedAt = adapter.now();
+
+    bindings = nextBindings;
+    state = {
+      ...state,
+      revision: nextRevision,
+      windows: nextWindows,
+      preferences: state.preferences,
+      lastUpdatedAt,
+    };
+
+    const writes: Promise<void>[] = [persistBindings(), persistSessionSummary()];
+    if (collapsedPruned) {
+      writes.push(persistCollapsed());
+    }
+    await Promise.all(writes);
+    scheduleDurableSave();
+
+    if (baseRevision > 0) {
+      broadcastPatch(baseRevision);
+    }
+
+    return state;
+  }
+
+  function runReconcileQueued(): Promise<WorkspaceState> {
+    return enqueueMutation(() => reconcileFromChromeLocked());
+  }
+
+  function clearCoalesceTimer() {
+    if (coalesceTimer !== null) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = null;
+    }
+    firstPendingAt = null;
+  }
+
+  function scheduleReconcile() {
+    const now = adapter.now();
+    if (firstPendingAt === null) {
+      firstPendingAt = now;
+    }
+    const elapsed = now - firstPendingAt;
+    const remainingCap = Math.max(0, maxCoalesceMs - elapsed);
+    const delay = Math.min(coalesceMs, remainingCap);
+
+    if (coalesceTimer !== null) {
+      clearTimeout(coalesceTimer);
+    }
+    coalesceTimer = setTimeout(() => {
+      clearCoalesceTimer();
+      void runReconcileQueued().catch((err) => {
+        console.warn('[nested-tabs] Scheduled reconcile failed:', err);
+      });
+    }, delay);
+  }
+
+  function recordLocalPrefEcho(sig: string) {
+    const now = adapter.now();
+    for (const [k, entry] of pendingLocalPrefEchoes) {
+      if (entry.expiresAt <= now) pendingLocalPrefEchoes.delete(k);
+    }
+    const existing = pendingLocalPrefEchoes.get(sig);
+    pendingLocalPrefEchoes.set(sig, {
+      count: (existing?.count ?? 0) + 1,
+      expiresAt: now + ECHO_TTL_MS,
+    });
+  }
+
+  function consumeLocalPrefEcho(sig: string): boolean {
+    const now = adapter.now();
+    const entry = pendingLocalPrefEchoes.get(sig);
+    if (!entry) return false;
+    if (entry.expiresAt <= now) {
+      pendingLocalPrefEchoes.delete(sig);
+      return false;
+    }
+    if (entry.count <= 1) {
+      pendingLocalPrefEchoes.delete(sig);
+    } else {
+      pendingLocalPrefEchoes.set(sig, { count: entry.count - 1, expiresAt: entry.expiresAt });
+    }
+    return true;
+  }
+
+  async function applyPreferenceUpdateLocked(
+    rawInput: unknown,
+    isPartialPatch: boolean,
+  ): Promise<void> {
+    const nextPreferences: Preferences = isPartialPatch
+      ? mergePreferences(
+          {
+            appearance: {
+              ...state.preferences.appearance,
+              ...((rawInput as { appearance?: Record<string, unknown> })?.appearance ?? {}),
+            },
+            behavior: {
+              ...state.preferences.behavior,
+              ...((rawInput as { behavior?: Record<string, unknown> })?.behavior ?? {}),
+            },
+            focus: {
+              ...state.preferences.focus,
+              ...((rawInput as { focus?: Record<string, unknown> })?.focus ?? {}),
+            },
+          },
+          state.preferences,
+        )
+      : mergePreferences(rawInput);
+
+    const nextSig = preferencesSignature(nextPreferences);
+    if (!isPartialPatch) {
+      if (consumeLocalPrefEcho(nextSig) || preferencesEqual(nextPreferences, state.preferences)) {
+        return;
+      }
+    } else if (preferencesEqual(nextPreferences, state.preferences)) {
+      return;
+    }
+
+    if (isPartialPatch) {
+      recordLocalPrefEcho(nextSig);
+      try {
+        await adapter.setLocalStorage(LOCAL_PREFERENCES_KEY, nextPreferences);
+      } catch (err) {
+        consumeLocalPrefEcho(nextSig);
+        throw err;
+      }
+    }
+
+    const baseRevision = state.revision;
+    const nextRevision = baseRevision + 1;
+    const lastUpdatedAt = adapter.now();
+
+    state = {
+      ...state,
+      revision: nextRevision,
+      preferences: nextPreferences,
+      lastUpdatedAt,
+    };
+
+    await persistSessionSummary();
+    broadcastPatch(baseRevision);
+  }
+
+  function findGroupById(chromeGroupId: number) {
+    for (const win of state.windows) {
+      const found = win.groups.find((g) => g.chromeGroupId === chromeGroupId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  function findWindowContainingNode(nodeId: string): WindowTreeSnapshot | undefined {
+    const walk = (nodes: TreeNode[]): boolean => {
+      for (const n of nodes) {
+        if (n.nodeId === nodeId) return true;
+        if (walk(n.children)) return true;
+      }
+      return false;
+    };
+    return state.windows.find(
+      (win) =>
+        win.groups.some((g) => g.nodeId === nodeId || walk(g.children)) ||
+        walk(win.ungrouped) ||
+        nodeId === `sec-ungrouped-${win.windowId}`,
+    );
+  }
+
+  async function commitWindowMutation(
+    result: TreeMutationResult,
+    syncGroupMembership = true,
+  ): Promise<CommandOutcome> {
+    if (!result.ok) {
+      return { ok: false, revision: state.revision, error: result.error };
+    }
+
+    const projRes = await syncPhysicalTabProjection(
+      result.window,
+      syncGroupMembership ? result.movedTabIds : undefined,
+      syncGroupMembership ? result.targetChromeGroupId : undefined,
+    );
+    if (!projRes.ok) {
+      await reconcileFromChromeLocked(undefined, false);
+      return { ok: false, revision: state.revision, error: projRes.error };
+    }
+
+    let collapsedChanged = false;
+    if (result.expandedNodeIds && result.expandedNodeIds.length > 0) {
+      for (const id of result.expandedNodeIds) {
+        if (collapsedNodeIds.delete(id)) collapsedChanged = true;
+      }
+    }
+
+    const baseRevision = state.revision;
+    const nextRevision = baseRevision + 1;
+    const lastUpdatedAt = adapter.now();
+    const nextWindows = state.windows.map((w) =>
+      w.windowId === result.window.windowId ? result.window : w,
+    );
+    state = {
+      ...state,
+      revision: nextRevision,
+      windows: nextWindows,
+      lastUpdatedAt,
+    };
+
+    const writes: Promise<void>[] = [persistSessionSummary(), saveDurableNow()];
+    if (collapsedChanged) {
+      writes.push(persistCollapsed());
+    }
+    await Promise.all(writes);
+    broadcastPatch(baseRevision);
+    return { ok: true, revision: state.revision };
+  }
+
+  function executeCommand(command: WorkspaceCommand): Promise<CommandOutcome> {
+    return enqueueMutation(async (): Promise<CommandOutcome> => {
+      switch (command.type) {
+        case 'activateTab': {
+          const res = await runChromeTabOpWithRetry(() =>
+            adapter.activateTab(command.tabId, command.windowId),
+          );
+          if (!res.ok) {
+            return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
+          }
+          await reconcileFromChromeLocked();
+          return { ok: true, revision: state.revision };
+        }
+        case 'toggleMuteTab': {
+          const res = await runChromeTabOpWithRetry(() => adapter.toggleMuteTab(command.tabId));
+          if (!res.ok) {
+            return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
+          }
+          await reconcileFromChromeLocked();
+          return { ok: true, revision: state.revision };
+        }
+        case 'closeTab': {
+          const res = await runChromeTabOpWithRetry(() => adapter.closeTab(command.tabId));
+          if (!res.ok) {
+            return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
+          }
+          await reconcileFromChromeLocked();
+          return { ok: true, revision: state.revision };
+        }
+        case 'toggleChromeGroupCollapse': {
+          const mutability = await resolveGroupMutability(
+            command.groupId,
+            findGroupById(command.groupId),
+          );
+          if (mutability === 'shared') {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'SHARED_GROUP',
+                message: 'Shared tab groups are read-only for automated collapse.',
+              },
+            };
+          }
+          if (mutability === 'missing') {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'GROUP_NOT_FOUND',
+                message: `Tab group ${command.groupId} no longer exists.`,
+              },
+            };
+          }
+          const res = await runChromeTabOpWithRetry(() =>
+            adapter.updateTabGroup(command.groupId, { collapsed: command.collapsed }),
+          );
+          if (!res.ok) {
+            return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
+          }
+          await reconcileFromChromeLocked();
+          return { ok: true, revision: state.revision };
+        }
+        case 'toggleNodeCollapse': {
+          let found = false;
+          let anyChanged = false;
+
+          const nextWindows = state.windows.map((win) => {
+            const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
+            if (command.nodeId === ungroupedSecId && win.ungrouped.length > 0) {
+              found = true;
+              const prevCollapsed = Boolean(win.ungroupedCollapsed);
+              if (prevCollapsed !== command.collapsed) {
+                anyChanged = true;
+                return { ...win, ungroupedCollapsed: command.collapsed };
+              }
+              return win;
+            }
+
+            let winChanged = false;
+            const updatedGroups = win.groups.map((g) => {
+              const c = updateNodeCollapsed(g.children, command.nodeId, command.collapsed);
+              if (c.found) found = true;
+              if (c.changed) winChanged = true;
+              return c.changed ? { ...g, children: c.nodes } : g;
+            });
+            const updatedUngrouped = updateNodeCollapsed(win.ungrouped, command.nodeId, command.collapsed);
+            if (updatedUngrouped.found) found = true;
+            if (updatedUngrouped.changed) winChanged = true;
+            if (!winChanged) return win;
+            anyChanged = true;
+            return { ...win, groups: updatedGroups, ungrouped: updatedUngrouped.nodes };
+          });
+
+          if (!found) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
+            };
+          }
+
+          if (command.collapsed) collapsedNodeIds.add(command.nodeId);
+          else collapsedNodeIds.delete(command.nodeId);
+          await persistCollapsed();
+
+          if (anyChanged) {
+            const baseRevision = state.revision;
+            const nextRevision = baseRevision + 1;
+            const lastUpdatedAt = adapter.now();
+            state = { ...state, revision: nextRevision, windows: nextWindows, lastUpdatedAt };
+            await Promise.all([persistSessionSummary(), saveDurableNow()]);
+            broadcastPatch(baseRevision);
+          }
+          return { ok: true, revision: state.revision };
+        }
+        case 'createFolder': {
+          const win = state.windows.find((w) => w.windowId === command.windowId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'WINDOW_NOT_FOUND', message: `Unknown window: ${command.windowId}` },
+            };
+          }
+          const result = createFolderInWindow(win, {
+            parentId: command.parentId ?? null,
+            title: command.title,
+          });
+          return commitWindowMutation(result);
+        }
+        case 'renameFolder': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown folder: ${command.nodeId}` },
+            };
+          }
+          return commitWindowMutation(renameFolderInWindow(win, command.nodeId, command.title));
+        }
+        case 'deleteFolder': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown folder: ${command.nodeId}` },
+            };
+          }
+          const delResult = deleteFolderInWindow(win, command.nodeId);
+          if (!delResult.ok) {
+            return { ok: false, revision: state.revision, error: delResult.error };
+          }
+          const outcome = await commitWindowMutation(delResult);
+          if (outcome.ok && collapsedNodeIds.delete(command.nodeId)) {
+            await persistCollapsed();
+          }
+          return outcome;
+        }
+        case 'indentNode': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
+            };
+          }
+          return commitWindowMutation(indentNodeInWindow(win, command.nodeId), false);
+        }
+        case 'outdentNode': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
+            };
+          }
+          return commitWindowMutation(outdentNodeInWindow(win, command.nodeId), false);
+        }
+        case 'moveNodeToParent': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
+            };
+          }
+          return commitWindowMutation(
+            moveNodeInWindow(win, {
+              nodeId: command.nodeId,
+              targetParentId: command.targetParentId,
+              targetIndex: command.targetIndex,
+            }),
+          );
+        }
+        case 'closeSubtree': {
+          const win = findWindowContainingNode(command.nodeId);
+          if (!win) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
+            };
+          }
+          const result = closeSubtreeInWindow(win, command.nodeId);
+          if (!result.ok) {
+            return { ok: false, revision: state.revision, error: result.error };
+          }
+          const tabIds = result.closedTabIds ?? [];
+          if (tabIds.length > 0) {
+            const closeRes = await runChromeTabOpWithRetry(async () => {
+              if (adapter.closeTabs) {
+                await adapter.closeTabs(tabIds);
+              } else {
+                for (const tid of tabIds) await adapter.closeTab(tid);
+              }
+            });
+            if (!closeRes.ok) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: closeRes.code, message: closeRes.message },
+              };
+            }
+          }
+          await reconcileFromChromeLocked([result.window], false);
+          await saveDurableNow();
+          return { ok: true, revision: state.revision };
+        }
+        case 'dismissRecoverySnapshot': {
+          if (!persistence) {
+            return { ok: true, revision: state.revision };
+          }
+          const nextMetas = await persistence.deleteRecoverySnapshot(command.snapshotId);
+          const baseRevision = state.revision;
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            recoverySnapshots: nextMetas,
+            lastUpdatedAt: adapter.now(),
+          };
+          await persistSessionSummary();
+          broadcastPatch(baseRevision);
+          return { ok: true, revision: state.revision };
+        }
+        case 'restoreRecoverySnapshot': {
+          if (!persistence || !adapter.createTab) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'UNSUPPORTED', message: 'Snapshot restore is unavailable.' },
+            };
+          }
+          const stored = await persistence.getRecoverySnapshot(command.snapshotId);
+          if (!stored) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'SNAPSHOT_NOT_FOUND', message: 'Recovery snapshot no longer exists.' },
+            };
+          }
+          const targetWin = state.windows.find((w) => w.focused) ?? state.windows[0];
+          const targetWindowId = targetWin?.windowId;
+          if (targetWindowId === undefined) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'WINDOW_NOT_FOUND', message: 'No open browser window available.' },
+            };
+          }
+
+          const countExpectedTabs = (nodes: PersistedNodeRecord[]): number =>
+            nodes.reduce(
+              (sum, node) => sum + (node.kind === 'tab' ? 1 : 0) + countExpectedTabs(node.children),
+              0,
+            );
+          const expectedTabCount = stored.snapshot.windows.reduce(
+            (sum, pw) =>
+              sum +
+              pw.groups.reduce((gSum, pg) => gSum + countExpectedTabs(pg.children), 0) +
+              countExpectedTabs(pw.ungrouped),
+            0,
+          );
+
+          const usedNodeIds = collectLiveNodeIds(state.windows);
+          const stagedCollapsed = new Set(collapsedNodeIds);
+          const restoredBindings: LiveBindingMap = {
+            tabToNodeId: { ...bindings.tabToNodeId },
+            groupToNodeId: { ...bindings.groupToNodeId },
+          };
+          const restoredGroups: GroupNode[] = [];
+          const restoredUngrouped: TreeNode[] = [];
+          let createdTabCount = 0;
+          let failedTabCount = 0;
+
+          const createNodes = async (
+            nodes: PersistedNodeRecord[],
+            groupTabIds: number[],
+          ): Promise<TreeNode[]> => {
+            const out: TreeNode[] = [];
+            for (const n of nodes) {
+              if (n.kind === 'folder') {
+                const nodeId = allocateNodeId(n.nodeId, usedNodeIds);
+                if (n.collapsed) stagedCollapsed.add(nodeId);
+                const children = await createNodes(n.children, groupTabIds);
+                out.push({
+                  nodeId,
+                  kind: 'folder',
+                  title: n.title,
+                  collapsed: n.collapsed,
+                  children,
+                });
+              } else {
+                const url = sanitizeRestorableUrl(n.rawUrl || n.normalizedUrl);
+                const createRes = await runChromeTabOpWithRetry(() =>
+                  adapter.createTab!({ windowId: targetWindowId, url, active: false }),
+                );
+                if (!createRes.ok) {
+                  failedTabCount += 1;
+                  console.warn('[nested-tabs] Failed to restore tab:', createRes.message);
+                  const children = await createNodes(n.children, groupTabIds);
+                  out.push(...children);
+                  continue;
+                }
+                createdTabCount += 1;
+                const created = createRes.value;
+                groupTabIds.push(created.id);
+                const nodeId = allocateNodeId(n.nodeId, usedNodeIds);
+                restoredBindings.tabToNodeId[String(created.id)] = nodeId;
+                if (n.collapsed) stagedCollapsed.add(nodeId);
+                const children = await createNodes(n.children, groupTabIds);
+                out.push({
+                  nodeId,
+                  kind: 'tab',
+                  tabId: created.id,
+                  title: created.title || n.title,
+                  url: created.url || url,
+                  active: created.active,
+                  audible: created.audible,
+                  muted: created.muted,
+                  discarded: created.discarded,
+                  collapsed: n.collapsed,
+                  children,
+                });
+              }
+            }
+            return out;
+          };
+
+          for (const pw of stored.snapshot.windows) {
+            for (const pg of pw.groups) {
+              const gTabIds: number[] = [];
+              const gChildren = await createNodes(pg.children, gTabIds);
+              if (gTabIds.length > 0 && adapter.groupTabs) {
+                const groupRes = await runChromeTabOpWithRetry(() =>
+                  adapter.groupTabs!(gTabIds),
+                );
+                if (groupRes.ok && groupRes.value !== -1) {
+                  const newGid = groupRes.value;
+                  if (adapter.updateTabGroupMeta) {
+                    await runChromeTabOpWithRetry(() =>
+                      adapter.updateTabGroupMeta!(newGid, {
+                        title: pg.title,
+                        color: pg.color,
+                        collapsed: pg.collapsed,
+                      }),
+                    );
+                  }
+                  const gNodeId = allocateNodeId(pg.nodeId, usedNodeIds);
+                  restoredBindings.groupToNodeId[String(newGid)] = gNodeId;
+                  restoredGroups.push({
+                    nodeId: gNodeId,
+                    kind: 'group',
+                    chromeGroupId: newGid,
+                    title: pg.title,
+                    color: pg.color,
+                    collapsed: pg.collapsed,
+                    shared: false,
+                    children: gChildren,
+                  });
+                } else {
+                  restoredUngrouped.push(...gChildren);
+                }
+              } else if (gChildren.length > 0) {
+                restoredUngrouped.push(...gChildren);
+              }
+            }
+            const uChildren = await createNodes(pw.ungrouped, []);
+            restoredUngrouped.push(...uChildren);
+          }
+
+          if (failedTabCount > 0 && createdTabCount === 0 && expectedTabCount > 0) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'RESTORE_FAILED',
+                message: 'Failed to create tabs from recovery snapshot.',
+              },
+            };
+          }
+
+          bindings = restoredBindings;
+          collapsedNodeIds = stagedCollapsed;
+          await Promise.all([persistBindings(), persistCollapsed()]);
+          const mergedPrevWindows = state.windows.map((w) =>
+            w.windowId === targetWindowId
+              ? {
+                  ...w,
+                  groups: [...w.groups, ...restoredGroups],
+                  ungrouped: [...w.ungrouped, ...restoredUngrouped],
+                }
+              : w,
+          );
+
+          if (failedTabCount > 0) {
+            await reconcileFromChromeLocked(mergedPrevWindows, false);
+            await saveDurableNow();
+            return {
+              ok: false,
+              revision: state.revision,
+              error: {
+                code: 'PARTIAL_RESTORE_FAILED',
+                message: `${failedTabCount} tab(s) could not be restored; snapshot kept.`,
+              },
+            };
+          }
+
+          const nextMetas = await persistence.deleteRecoverySnapshot(command.snapshotId);
+          state = { ...state, recoverySnapshots: nextMetas };
+          await reconcileFromChromeLocked(mergedPrevWindows, false);
+          await saveDurableNow();
+          return { ok: true, revision: state.revision };
+        }
+        case 'updatePreferences': {
+          await applyPreferenceUpdateLocked(command.patch, true);
+          return { ok: true, revision: state.revision };
+        }
+        case 'resync': {
+          await reconcileFromChromeLocked();
+          broadcast({ type: 'snapshot', state });
+          return { ok: true, revision: state.revision };
+        }
+      }
+    });
+  }
+
+  function ensureHydrated(): Promise<WorkspaceState> {
+    if (hydrationState === 'ready') {
+      return Promise.resolve(state);
+    }
+    if (hydrationInFlight) {
+      return hydrationInFlight;
+    }
+
+    hydrationState = 'hydrating';
+    const promise = enqueueMutation(async () => {
+      try {
+        const [rawPrefs, rawBindings, rawCollapsed, latestDurable, recoveryMetas] = await Promise.all([
+          adapter.getLocalStorage(LOCAL_PREFERENCES_KEY),
+          adapter.getSessionStorage(SESSION_BINDINGS_KEY),
+          adapter.getSessionStorage(SESSION_COLLAPSED_KEY),
+          persistence ? persistence.loadLatest() : Promise.resolve(null),
+          persistence ? persistence.listRecoveryMetas() : Promise.resolve([] as RecoverySnapshotMeta[]),
+        ]);
+
+        state = {
+          ...state,
+          preferences: mergePreferences(rawPrefs),
+          recoverySnapshots: recoveryMetas,
+        };
+
+        let loadedBindings = parseBindings(rawBindings);
+        // Apply any tabs.replaced events received during cold-start BEFORE pruning
+        while (pendingReplacements.length > 0) {
+          const rep = pendingReplacements.shift()!;
+          loadedBindings = rebindReplacedTab(loadedBindings, rep.addedTabId, rep.removedTabId);
+        }
+        bindings = loadedBindings;
+        collapsedNodeIds = parseCollapsedIds(rawCollapsed);
+
+        let hydrated: WorkspaceState;
+        if (latestDurable) {
+          const [windowsRaw, tabsAll, groupsAll] = await Promise.all([
+            adapter.getWindows(),
+            adapter.getTabs(),
+            adapter.getTabGroups(),
+          ]);
+          const normalIds = new Set(windowsRaw.map((w) => w.id));
+          const tabs = tabsAll.filter((t) => normalIds.has(t.windowId));
+          const groups = groupsAll.filter((g) => normalIds.has(g.windowId));
+          const liveWindows = windowsRaw.map((w) => ({
+            windowId: w.id,
+            focused: w.focused,
+            tabs: tabs.filter((t) => t.windowId === w.id),
+            groups: groups.filter((g) => g.windowId === w.id),
+          }));
+
+          const hasLiveBindingHit =
+            tabs.some((t) => bindings.tabToNodeId[String(t.id)] !== undefined) ||
+            groups.some((g) => bindings.groupToNodeId[String(g.id)] !== undefined);
+
+          if (hasLiveBindingHit) {
+            // Tier 1: Warm 30s SW wakeup — restore exact folders & nesting via live bindings
+            const warmPrev = buildWarmSnapshotsFromDurable(latestDurable, bindings, liveWindows);
+            hydrated = await reconcileFromChromeLocked(warmPrev, true);
+          } else {
+            // Tier 2: Full browser restart — run conservative URL + neighbor recovery
+            const recovered = recoverWorkspaceAfterRestart({
+              persisted: latestDurable,
+              liveWindows,
+            });
+            bindings = recovered.bindings;
+            collapsedNodeIds = recovered.collapsedNodeIds;
+            const shouldSaveRecovery =
+              recovered.ambiguous ||
+              (recovered.unmatchedCount > 0 && persistedSnapshotHasStructure(latestDurable));
+            if (shouldSaveRecovery && persistence) {
+              const counts = computeSnapshotCounts(latestDurable);
+              const id =
+                typeof globalThis.crypto?.randomUUID === 'function'
+                  ? globalThis.crypto.randomUUID()
+                  : `rec-${adapter.now()}`;
+              const nextMetas = await persistence.saveRecoverySnapshot({
+                meta: {
+                  id,
+                  createdAt: adapter.now(),
+                  reason: 'ambiguous_restart',
+                  ...counts,
+                },
+                snapshot: latestDurable,
+              });
+              state = { ...state, recoverySnapshots: nextMetas };
+            }
+            const baseRevision = state.revision;
+            state = {
+              ...state,
+              revision: baseRevision + 1,
+              windows: recovered.windows,
+              lastUpdatedAt: adapter.now(),
+            };
+            await Promise.all([persistBindings(), persistCollapsed(), persistSessionSummary()]);
+            await saveDurableNow();
+            hydrated = state;
+          }
+        } else {
+          hydrated = await reconcileFromChromeLocked(undefined, true);
+        }
+
+        hydrationState = 'ready';
+        if (pendingReplacements.length > 0) {
+          let updatedBindings = bindings;
+          while (pendingReplacements.length > 0) {
+            const rep = pendingReplacements.shift()!;
+            updatedBindings = rebindReplacedTab(updatedBindings, rep.addedTabId, rep.removedTabId);
+          }
+          bindings = updatedBindings;
+          await persistBindings();
+          hydrated = await reconcileFromChromeLocked();
+        }
+        notifyHydrated();
+        return hydrated;
+      } catch (err) {
+        hydrationState = 'failed';
+        throw err;
+      } finally {
+        hydrationInFlight = null;
+      }
+    });
+    hydrationInFlight = promise;
+    return promise;
+  }
+
+  function processPortMessage(client: PortClient, raw: unknown) {
+    const msg = parseClientMessage(raw);
+    if (!msg) return;
+    if (msg.type === 'subscribe') {
+      if (msg.lastKnownRevision === undefined || msg.lastKnownRevision !== state.revision) {
+        client.send({ type: 'snapshot', state });
+      }
+      return;
+    }
+    void executeCommand(msg.payload)
+      .then((outcome) => {
+        const ack: ServerMessage = {
+          type: 'ack',
+          commandId: msg.commandId,
+          ok: outcome.ok,
+          revision: outcome.revision,
+          ...(outcome.error ? { error: outcome.error } : {}),
+        };
+        client.send(ack);
+      })
+      .catch((err) => {
+        client.send({
+          type: 'ack',
+          commandId: msg.commandId,
+          ok: false,
+          revision: state.revision,
+          error: {
+            code: 'COMMAND_FAILED',
+            message: err instanceof Error ? err.message : String(err),
+          },
+        });
+      });
+  }
+
+  return {
+    hydrate: ensureHydrated,
+    ensureHydrated,
+    isHydrated: () => hydrationState === 'ready',
+    onHydrated(listener) {
+      hydrationListeners.add(listener);
+      if (hydrationState === 'ready') {
+        listener();
+      }
+      return () => {
+        hydrationListeners.delete(listener);
+      };
+    },
+
+    getState() {
+      return state;
+    },
+
+    handlePortConnect(port) {
+      if (port.name !== PORT_NAME) return;
+      const buffered: unknown[] = [];
+      let pendingSubscribe = false;
+      const client: PortClient = {
+        port,
+        disconnected: false,
+        send(msg) {
+          if (client.disconnected) return;
+          try {
+            port.postMessage(msg);
+          } catch {
+            client.disconnected = true;
+            clients.delete(client);
+          }
+        },
+      };
+
+      const attachWhenHydrated = () => {
+        void ensureHydrated()
+          .then(() => {
+            if (client.disconnected) return;
+            clients.add(client);
+            if (pendingSubscribe) {
+              pendingSubscribe = false;
+              client.send({ type: 'snapshot', state });
+            }
+            const queue = buffered.splice(0);
+            for (const item of queue) processPortMessage(client, item);
+          })
+          .catch((err) => {
+            const message = err instanceof Error ? err.message : String(err);
+            const queue = buffered.splice(0);
+            for (const item of queue) {
+              const parsed = parseClientMessage(item);
+              if (parsed?.type === 'command') {
+                client.send({
+                  type: 'ack',
+                  commandId: parsed.commandId,
+                  ok: false,
+                  revision: state.revision,
+                  error: { code: 'HYDRATION_FAILED', message },
+                });
+              }
+            }
+          });
+      };
+
+      port.onDisconnect.addListener(() => {
+        client.disconnected = true;
+        pendingSubscribe = false;
+        buffered.length = 0;
+        clients.delete(client);
+      });
+
+      port.onMessage.addListener((raw) => {
+        if (hydrationState !== 'ready') {
+          const parsed = parseClientMessage(raw);
+          if (parsed?.type === 'subscribe') {
+            pendingSubscribe = true;
+          } else {
+            buffered.push(raw);
+          }
+          if (hydrationState === 'idle' || hydrationState === 'failed') {
+            attachWhenHydrated();
+          }
+          return;
+        }
+        processPortMessage(client, raw);
+      });
+
+      if (hydrationState === 'ready') {
+        clients.add(client);
+      } else {
+        attachWhenHydrated();
+      }
+    },
+
+    handleExternalEvent(event) {
+      if (event.type === 'tabs.updated' && !hasRelevantTabUpdate(event.changeInfo)) {
+        return;
+      }
+      if (event.type === 'navigation.createdTarget') {
+        recordNavigationOpener(event.tabId, event.sourceTabId);
+        return;
+      }
+      if (event.type === 'tabs.replaced') {
+        if (hydrationState !== 'ready') {
+          pendingReplacements.push({
+            addedTabId: event.addedTabId,
+            removedTabId: event.removedTabId,
+          });
+          return;
+        }
+        void enqueueMutation(async () => {
+          bindings = rebindReplacedTab(bindings, event.addedTabId, event.removedTabId);
+          await persistBindings();
+        }).then(() => scheduleReconcile());
+        return;
+      }
+      if (event.type === 'preferences.changed') {
+        void enqueueMutation(() => applyPreferenceUpdateLocked(event.value, false)).catch((err) => {
+          console.warn('[nested-tabs] Failed to apply preference change:', err);
+        });
+        return;
+      }
+      scheduleReconcile();
+    },
+
+    executeCommand,
+
+    async flushPendingReconcile() {
+      if (coalesceTimer !== null) {
+        clearCoalesceTimer();
+        await runReconcileQueued();
+      } else {
+        await mutationChain;
+      }
+    },
+  };
+}

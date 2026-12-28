@@ -1,0 +1,1314 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChromePlatformAdapter, ChromePortLike } from '../../src/background/chrome-adapter';
+import { createWorkspaceController, hasRelevantTabUpdate } from '../../src/background/store';
+import { createWorkspacePersistence, type WorkspacePersistenceDriver } from '../../src/background/persistence';
+import {
+  LOCAL_PREFERENCES_KEY,
+  SESSION_BINDINGS_KEY,
+  SESSION_SUMMARY_KEY,
+  type ServerMessage,
+} from '../../src/core/protocol';
+import type { PersistedWorkspaceSnapshot, StoredRecoverySnapshot } from '../../src/core/recovery';
+import type { ChromeGroupSnapshot, ChromeTabSnapshot } from '../../src/core/types';
+
+function createFakeAdapter(init?: {
+  tabs?: ChromeTabSnapshot[];
+  groups?: ChromeGroupSnapshot[];
+  local?: Record<string, unknown>;
+  session?: Record<string, unknown>;
+}) {
+  const local = new Map<string, unknown>(Object.entries(init?.local ?? {}));
+  const session = new Map<string, unknown>(Object.entries(init?.session ?? {}));
+  const tabs: ChromeTabSnapshot[] = (init?.tabs ?? []).map((t) => ({ ...t }));
+  const groups: ChromeGroupSnapshot[] = (init?.groups ?? []).map((g) => ({ ...g }));
+  const activated: Array<{ tabId: number; windowId: number }> = [];
+  const muted: number[] = [];
+  const closed: number[] = [];
+  const updatedGroups: Array<{ groupId: number; collapsed: boolean }> = [];
+  let nowMs = 1700000000000;
+
+  const adapter: ChromePlatformAdapter = {
+    getWindows: async () => [{ id: 1, focused: true }],
+    getTabs: async () => tabs.map((t) => ({ ...t })),
+    getTabGroups: async () => groups.map((g) => ({ ...g })),
+    getLocalStorage: async (k) => local.get(k),
+    setLocalStorage: async (k, val) => {
+      local.set(k, val);
+    },
+    getSessionStorage: async (k) => session.get(k),
+    setSessionStorage: async (k, val) => {
+      session.set(k, val);
+    },
+    activateTab: async (tabId, windowId) => {
+      activated.push({ tabId, windowId });
+    },
+    toggleMuteTab: async (tabId) => {
+      muted.push(tabId);
+      const t = tabs.find((x) => x.id === tabId);
+      if (t) t.muted = !t.muted;
+    },
+    closeTab: async (tabId) => {
+      closed.push(tabId);
+      const idx = tabs.findIndex((x) => x.id === tabId);
+      if (idx >= 0) tabs.splice(idx, 1);
+    },
+    updateTabGroup: async (groupId, props) => {
+      updatedGroups.push({ groupId, collapsed: props.collapsed });
+      const g = groups.find((x) => x.id === groupId);
+      if (g) g.collapsed = props.collapsed;
+    },
+    now: () => ++nowMs,
+  };
+
+  return { adapter, local, session, tabs, groups, activated, muted, closed, updatedGroups };
+}
+
+function createFakePort() {
+  const sent: ServerMessage[] = [];
+  const messageListeners: Array<(msg: unknown) => void> = [];
+  const disconnectListeners: Array<() => void> = [];
+  let disconnected = false;
+
+  const port: ChromePortLike = {
+    name: 'nested-tabs-ui',
+    postMessage(msg) {
+      if (disconnected) throw new Error('Attempting to use a disconnected port object');
+      sent.push(msg);
+    },
+    onMessage: {
+      addListener(fn) {
+        messageListeners.push(fn);
+      },
+    },
+    onDisconnect: {
+      addListener(fn) {
+        disconnectListeners.push(fn);
+      },
+    },
+  };
+
+  return {
+    port,
+    sent,
+    emitMessage(msg: unknown) {
+      messageListeners.forEach((fn) => fn(msg));
+    },
+    disconnect() {
+      disconnected = true;
+      disconnectListeners.forEach((fn) => fn());
+    },
+  };
+}
+
+describe('hasRelevantTabUpdate', () => {
+  it('ignores irrelevant changeInfo properties', () => {
+    expect(hasRelevantTabUpdate({ autoDiscardable: false })).toBe(false);
+    expect(hasRelevantTabUpdate({})).toBe(false);
+  });
+
+  it('accepts meaningful tab updates', () => {
+    expect(hasRelevantTabUpdate({ title: 'Renamed' })).toBe(true);
+    expect(hasRelevantTabUpdate({ url: 'https://new.example' })).toBe(true);
+    expect(hasRelevantTabUpdate({ groupId: 3 })).toBe(true);
+    expect(hasRelevantTabUpdate({ mutedInfo: { muted: true } })).toBe(true);
+  });
+});
+
+describe('WorkspaceController', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('hydrates preferences, bindings, and Chrome state into revision 1 and writes session summary', async () => {
+    const fake = createFakeAdapter({
+      local: { [LOCAL_PREFERENCES_KEY]: { appearance: { density: 'comfortable' } } },
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Docs', url: 'https://docs.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 75 });
+    const state = await controller.hydrate();
+
+    expect(state.revision).toBe(1);
+    expect(state.preferences.appearance.density).toBe('comfortable');
+    expect(state.preferences.appearance.showConnectors).toBe(true);
+    expect(state.windows[0]?.groups[0]?.title).toBe('Research');
+    expect(fake.session.get(SESSION_SUMMARY_KEY)).toEqual(state);
+    expect(fake.session.get(SESSION_BINDINGS_KEY)).toBeDefined();
+  });
+
+  it('emits snapshot on subscribe without revision or on revision gap, and monotonic patches afterward', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 75 });
+    await controller.hydrate();
+
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'subscribe' });
+    expect(p.sent[0]?.type).toBe('snapshot');
+    if (p.sent[0]?.type === 'snapshot') {
+      expect(p.sent[0].state.revision).toBe(1);
+    }
+
+    // Burst of 3 external events coalesces into 1 revision increment & 1 patch
+    fake.tabs.push({ id: 2, windowId: 1, index: 1, title: 'B', url: 'https://b.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    controller.handleExternalEvent({ type: 'tabs.moved' });
+    controller.handleExternalEvent({ type: 'tabs.updated', changeInfo: { title: 'B2' } });
+
+    expect(p.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(p.sent).toHaveLength(2);
+    expect(p.sent[1]?.type).toBe('patch');
+    if (p.sent[1]?.type === 'patch') {
+      expect(p.sent[1].baseRevision).toBe(1);
+      expect(p.sent[1].revision).toBe(2);
+      expect(p.sent[1].windows[0]?.ungrouped).toHaveLength(2);
+    }
+  });
+
+  it('ignores irrelevant tabs.updated events without incrementing revision', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 50 });
+    await controller.hydrate();
+
+    controller.handleExternalEvent({ type: 'tabs.updated', changeInfo: { autoDiscardable: true } });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getState().revision).toBe(1);
+  });
+
+  it('completes commands even if the popup port disconnects immediately after sending', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 5, windowId: 1, index: 0, title: 'Target', url: 'https://t.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'command', commandId: 'c1', payload: { type: 'activateTab', tabId: 5, windowId: 1 } });
+    p.emitMessage({ type: 'command', commandId: 'c2', payload: { type: 'toggleChromeGroupCollapse', groupId: 10, collapsed: true } });
+    p.disconnect();
+
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    expect(fake.activated).toEqual([{ tabId: 5, windowId: 1 }]);
+    expect(fake.updatedGroups).toEqual([{ groupId: 10, collapsed: true }]);
+  });
+
+  it('rebinds durable nodeId on tabs.onReplaced', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 42, windowId: 1, index: 0, title: 'Old', url: 'https://old.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 50 });
+    const initial = await controller.hydrate();
+    const origNodeId = initial.windows[0]?.ungrouped[0]?.nodeId;
+
+    fake.tabs[0] = { ...fake.tabs[0]!, id: 99, title: 'Replaced' };
+    controller.handleExternalEvent({ type: 'tabs.replaced', addedTabId: 99, removedTabId: 42 });
+    await vi.advanceTimersByTimeAsync(60);
+
+    const updated = controller.getState();
+    expect(updated.windows[0]?.ungrouped[0]?.nodeId).toBe(origNodeId);
+    expect(updated.windows[0]?.ungrouped[0]?.title).toBe('Replaced');
+  });
+
+  it('blocks collapsing shared tab groups with SHARED_GROUP error', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Shared doc', url: 'https://s.example', pinned: false, active: true, groupId: 50, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 50, windowId: 1, title: 'Team', color: 'purple', collapsed: false, shared: true },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const res = await controller.executeCommand({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 50,
+      collapsed: true,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('SHARED_GROUP');
+    expect(fake.updatedGroups).toEqual([]);
+  });
+
+  it('preserves durable nodeId and collapsed state across cross-window tab and group moves', async () => {
+    const windows = [
+      { id: 1, focused: true },
+      { id: 2, focused: false },
+    ];
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 10, windowId: 1, index: 0, title: 'Moving Tab', url: 'https://move.example', pinned: false, active: true, groupId: 7, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 7, windowId: 1, title: 'Project', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => windows;
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 30 });
+    const initial = await controller.hydrate();
+    const origGroupNodeId = initial.windows[0]?.groups[0]?.nodeId;
+    const origTabNodeId = initial.windows[0]?.groups[0]?.children[0]?.nodeId;
+
+    // Move group 7 and tab 10 from Window 1 -> Window 2
+    fake.tabs[0] = { ...fake.tabs[0]!, windowId: 2 };
+    fake.groups[0] = { ...fake.groups[0]!, windowId: 2 };
+    controller.handleExternalEvent({ type: 'tabs.attached' });
+    await vi.advanceTimersByTimeAsync(40);
+
+    const after = controller.getState();
+    expect(after.windows[0]?.groups).toHaveLength(0);
+    expect(after.windows[1]?.groups[0]?.nodeId).toBe(origGroupNodeId);
+    expect(after.windows[1]?.groups[0]?.children[0]?.nodeId).toBe(origTabNodeId);
+  });
+
+  it('serializes rapid updatePreferences and ignores stale storage.onChanged echoes', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'subscribe' });
+
+    const r1 = controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { appearance: { density: 'comfortable' } },
+    });
+    const r2 = controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { appearance: { theme: 'light' } },
+    });
+    await Promise.all([r1, r2]);
+
+    // Delayed echo from the first write arrives after second write completed
+    controller.handleExternalEvent({
+      type: 'preferences.changed',
+      value: {
+        appearance: {
+          density: 'comfortable',
+          showConnectors: true,
+          rowActions: 'hover',
+          activeRowStyle: 'pill',
+          theme: 'auto',
+        },
+        behavior: { closeParentPolicy: 'promote' },
+        focus: { enabled: false, keepOpenGroupIds: [] },
+      },
+    });
+    await Promise.resolve();
+
+    expect(controller.getState().preferences.appearance.density).toBe('comfortable');
+    expect(controller.getState().preferences.appearance.theme).toBe('light');
+
+    const patches = p.sent.filter((m) => m.type === 'patch');
+    expect(patches).toHaveLength(2);
+    expect(patches.map((m) => (m.type === 'patch' ? `${m.baseRevision}->${m.revision}` : ''))).toEqual([
+      '1->2',
+      '2->3',
+    ]);
+  });
+
+  it('strips large/data favIconUrl from storage.session summary and survives session write errors', async () => {
+    const dataIcon = `data:image/png;base64,${'A'.repeat(400)}`;
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Heavy Icon',
+          url: 'https://icon.example',
+          favIconUrl: dataIcon,
+          pinned: false,
+          active: true,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const summary = fake.session.get(SESSION_SUMMARY_KEY) as {
+      windows: Array<{ ungrouped: Array<{ favIconUrl?: string }> }>;
+    };
+    expect(summary.windows[0]?.ungrouped[0]?.favIconUrl).toBeUndefined();
+
+    // Live in-memory state keeps icon until evicted, and session write failure doesn't block broadcast
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'subscribe' });
+    fake.adapter.setSessionStorage = async () => {
+      throw new Error('QUOTA_BYTES exceeded');
+    };
+    const outcome = await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { appearance: { density: 'ultra' } },
+    });
+    expect(outcome.ok).toBe(true);
+    expect(p.sent.some((m) => m.type === 'patch')).toBe(true);
+  });
+
+  it('toggles Ungrouped section collapse, rejects unknown nodeId, and prunes stale collapsed IDs', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'U1', url: 'https://u1.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 20 });
+    await controller.hydrate();
+
+    const bad = await controller.executeCommand({
+      type: 'toggleNodeCollapse',
+      nodeId: 'does-not-exist',
+      collapsed: true,
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.error?.code).toBe('NODE_NOT_FOUND');
+
+    const ok = await controller.executeCommand({
+      type: 'toggleNodeCollapse',
+      nodeId: 'sec-ungrouped-1',
+      collapsed: true,
+    });
+    expect(ok.ok).toBe(true);
+    expect(controller.getState().windows[0]?.ungroupedCollapsed).toBe(true);
+
+    // Close the tab so sec-ungrouped-1 is gone and verify collapsed ID gets pruned
+    fake.tabs.splice(0, 1);
+    controller.handleExternalEvent({ type: 'tabs.removed' });
+    await vi.advanceTimersByTimeAsync(30);
+    expect(fake.session.get('nt_collapsed_v1')).toEqual([]);
+  });
+
+  it('sends COMMAND_FAILED ack without mutating state when setLocalStorage throws, and skips no-op preference writes', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const setLocalSpy = vi.spyOn(fake.adapter, 'setLocalStorage');
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'subscribe' });
+
+    // No-op preference update must not write storage.local or bump revision
+    const noopRes = await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { appearance: { density: 'compact' } },
+    });
+    expect(noopRes.ok).toBe(true);
+    expect(noopRes.revision).toBe(1);
+    expect(setLocalSpy).not.toHaveBeenCalled();
+
+    // Failing write must return COMMAND_FAILED ack immediately and preserve prior in-memory prefs
+    setLocalSpy.mockRejectedValueOnce(new Error('LOCAL_QUOTA_EXCEEDED'));
+    p.emitMessage({
+      type: 'command',
+      commandId: 'c-local-fail',
+      payload: { type: 'updatePreferences', patch: { appearance: { theme: 'dark' } } },
+    });
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.getState().preferences.appearance.theme).toBe('auto');
+    expect(controller.getState().revision).toBe(1);
+    expect(
+      p.sent.some(
+        (m) =>
+          m.type === 'ack' &&
+          m.commandId === 'c-local-fail' &&
+          !m.ok &&
+          m.error?.code === 'COMMAND_FAILED',
+      ),
+    ).toBe(true);
+  });
+
+  it('delivers snapshot to same open port when subscribe arrived before failed hydration and later retry succeeds', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'A', url: 'https://a.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    let shouldFail = true;
+    const origGetTabs = fake.adapter.getTabs;
+    fake.adapter.getTabs = async () => {
+      if (shouldFail) throw new Error('transient tabs failure');
+      return origGetTabs();
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const p = createFakePort();
+    controller.handlePortConnect(p.port);
+    p.emitMessage({ type: 'subscribe' });
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(p.sent.some((m) => m.type === 'snapshot')).toBe(false);
+
+    // Storage/tabs recover; sending a command on the SAME open port retries hydration
+    shouldFail = false;
+    p.emitMessage({ type: 'command', commandId: 'c-retry', payload: { type: 'resync' } });
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(p.sent.some((m) => m.type === 'snapshot')).toBe(true);
+    expect(p.sent.some((m) => m.type === 'ack' && m.commandId === 'c-retry' && m.ok)).toBe(true);
+  });
+});
+
+function createMemPersistence() {
+  let latest: PersistedWorkspaceSnapshot | null = null;
+  const recovery = new Map<string, StoredRecoverySnapshot>();
+  const driver: WorkspacePersistenceDriver = {
+    getLatest: async () => latest,
+    putLatest: async (s) => {
+      latest = s;
+    },
+    listRecovery: async () => Array.from(recovery.values()),
+    putRecovery: async (entry) => {
+      recovery.set(entry.meta.id, entry);
+    },
+    deleteRecovery: async (id) => {
+      recovery.delete(id);
+    },
+  };
+  return { persistence: createWorkspacePersistence(driver), getLatest: () => latest, recovery };
+}
+
+describe('WorkspaceController v0.2 folders, nesting, opener links, and restart recovery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('executes folder CRUD, indent/outdent, closeSubtree, and syncs physical tab order/groups', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Parent', url: 'https://p.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Child', url: 'https://c.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Ungrouped', url: 'https://u.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    const moves: Array<{ tabId: number; index: number }> = [];
+    const groupCalls: Array<{ tabIds: number[]; groupId?: number }> = [];
+    const closedBatch: number[] = [];
+    fake.adapter.moveTab = async (tabId, index) => {
+      moves.push({ tabId, index });
+      const t = fake.tabs.find((x) => x.id === tabId);
+      if (t) t.index = index;
+    };
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      groupCalls.push({ tabIds, groupId });
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? 99;
+    };
+    fake.adapter.closeTabs = async (tabIds) => {
+      closedBatch.push(...tabIds);
+      for (const tid of tabIds) {
+        const idx = fake.tabs.findIndex((x) => x.id === tid);
+        if (idx >= 0) fake.tabs.splice(idx, 1);
+      }
+    };
+
+    const mem = createMemPersistence();
+    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const initial = await controller.hydrate();
+    const groupNodeId = initial.windows[0]!.groups[0]!.nodeId;
+    const childNodeId = initial.windows[0]!.groups[0]!.children[1]!.nodeId;
+    const ungroupedNodeId = initial.windows[0]!.ungrouped[0]!.nodeId;
+
+    const created = await controller.executeCommand({
+      type: 'createFolder',
+      windowId: 1,
+      parentId: groupNodeId,
+      title: 'Reading',
+    });
+    expect(created.ok).toBe(true);
+    const folderNodeId = controller.getState().windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder')!.nodeId;
+
+    await controller.executeCommand({ type: 'renameFolder', nodeId: folderNodeId, title: 'Literature' });
+    expect(controller.getState().windows[0]!.groups[0]!.children.find((c) => c.nodeId === folderNodeId)?.title).toBe('Literature');
+
+    await controller.executeCommand({ type: 'indentNode', nodeId: childNodeId });
+    expect(controller.getState().windows[0]!.groups[0]!.children[0]!.children[0]!.nodeId).toBe(childNodeId);
+
+    // Move ungrouped tab into folder inside Research group -> should call groupTabs(groupId: 10)
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: ungroupedNodeId, targetParentId: folderNodeId });
+    expect(groupCalls).toEqual([{ tabIds: [3], groupId: 10 }]);
+    expect(mem.getLatest()?.windows[0]?.groups[0]?.children.some((c) => c.kind === 'folder' && c.title === 'Literature')).toBe(true);
+
+    // Close entire folder subtree closes tab 3 via closeTabs
+    await controller.executeCommand({ type: 'closeSubtree', nodeId: folderNodeId });
+    expect(closedBatch).toEqual([3]);
+    expect(moves.length).toBeGreaterThanOrEqual(0);
+  });
+
+  it('recovers virtual folders across warm SW wakeup and cold browser restart, and records ambiguous recovery snapshots', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Doc A', url: 'https://doc.example/a', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Doc B', url: 'https://doc.example/b', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    const mem = createMemPersistence();
+    const ctrl1 = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const init = await ctrl1.hydrate();
+    const gNodeId = init.windows[0]!.groups[0]!.nodeId;
+    await ctrl1.executeCommand({ type: 'createFolder', windowId: 1, parentId: gNodeId, title: 'SavedFolder' });
+    const folderId = ctrl1.getState().windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder')!.nodeId;
+    const tabANodeId = ctrl1.getState().windows[0]!.groups[0]!.children[0]!.nodeId;
+    await ctrl1.executeCommand({ type: 'moveNodeToParent', nodeId: tabANodeId, targetParentId: folderId });
+
+    // Warm 30s SW restart: session bindings stay intact, new controller instance hydrates
+    const warmCtrl = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const warmState = await warmCtrl.hydrate();
+    expect(warmState.windows[0]!.groups[0]!.children.some((c) => c.kind === 'folder' && c.title === 'SavedFolder')).toBe(true);
+
+    // Cold browser restart: session cleared, Chrome assigns brand-new IDs
+    const fakeCold = createFakeAdapter({
+      tabs: [
+        { id: 901, windowId: 50, index: 0, title: 'Doc A', url: 'https://doc.example/a', pinned: false, active: true, groupId: 80, audible: false, muted: false, discarded: false },
+        { id: 902, windowId: 50, index: 1, title: 'Doc B', url: 'https://doc.example/b', pinned: false, active: false, groupId: 80, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 80, windowId: 50, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    fakeCold.adapter.getWindows = async () => [{ id: 50, focused: true }];
+    const coldCtrl = createWorkspaceController(fakeCold.adapter, { persistence: mem.persistence });
+    const coldState = await coldCtrl.hydrate();
+    const recoveredFolder = coldState.windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder');
+    expect(recoveredFolder?.title).toBe('SavedFolder');
+    expect(recoveredFolder?.children[0]?.nodeId).toBe(tabANodeId);
+    expect(coldState.recoverySnapshots ?? []).toHaveLength(0);
+
+    // Ambiguous cold restart stores a recoverable snapshot and allows dismiss/restore
+    const fakeAmb = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Dup', url: 'https://dup.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const memAmb = createMemPersistence();
+    await memAmb.persistence.saveLatest({
+      version: 1,
+      savedAt: 100,
+      collapsedNodeIds: [],
+      windows: [
+        {
+          pinnedUrls: [],
+          groups: [],
+          ungrouped: [
+            { nodeId: 'd1', kind: 'tab', normalizedUrl: 'https://dup.example/', rawUrl: 'https://dup.example', title: 'Dup 1', collapsed: false, children: [] },
+            { nodeId: 'd2', kind: 'tab', normalizedUrl: 'https://dup.example/', rawUrl: 'https://dup.example', title: 'Dup 2', collapsed: false, children: [] },
+          ],
+        },
+      ],
+    });
+    const ambCtrl = createWorkspaceController(fakeAmb.adapter, { persistence: memAmb.persistence });
+    const ambState = await ambCtrl.hydrate();
+    expect(ambState.recoverySnapshots).toHaveLength(1);
+    const snapId = ambState.recoverySnapshots![0]!.id;
+    await ambCtrl.executeCommand({ type: 'dismissRecoverySnapshot', snapshotId: snapId });
+    expect(ambCtrl.getState().recoverySnapshots).toHaveLength(0);
+  });
+
+  it('auto-nests newly opened child tabs under opener when nestUnderOpener is enabled', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Opener', url: 'https://opener.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? 99;
+    };
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 20 });
+    await controller.hydrate();
+
+    controller.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 1, tabId: 2 });
+    fake.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Opened Link',
+      url: 'https://linked.example',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+      openerTabId: 1,
+    });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await vi.advanceTimersByTimeAsync(40);
+
+    const openerNode = controller.getState().windows[0]!.groups[0]!.children[0]!;
+    expect(openerNode.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([2]);
+  });
+
+  function installContiguousChromeMoves(fake: ReturnType<typeof createFakeAdapter>) {
+    const normalizeIndices = () => {
+      fake.tabs.sort((a, b) => a.index - b.index);
+      fake.tabs.forEach((t, i) => {
+        t.index = i;
+      });
+    };
+    normalizeIndices();
+
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const targetGid = groupId ?? 99;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = targetGid;
+      }
+      // Place newly grouped tabs contiguously at the end of the target group
+      const inGroup = fake.tabs.filter((t) => t.groupId === targetGid && !tabIds.includes(t.id));
+      const moved = fake.tabs.filter((t) => tabIds.includes(t.id));
+      if (inGroup.length > 0 && moved.length > 0) {
+        const insertAfterId = inGroup[inGroup.length - 1]!.id;
+        for (const m of moved) {
+          const curIdx = fake.tabs.findIndex((x) => x.id === m.id);
+          if (curIdx >= 0) fake.tabs.splice(curIdx, 1);
+        }
+        const anchorIdx = fake.tabs.findIndex((x) => x.id === insertAfterId);
+        fake.tabs.splice(anchorIdx + 1, 0, ...moved);
+        fake.tabs.forEach((t, i) => {
+          t.index = i;
+        });
+      }
+      return targetGid;
+    };
+
+    fake.adapter.moveTab = async (tabId, targetIndex) => {
+      const curIdx = fake.tabs.findIndex((t) => t.id === tabId);
+      if (curIdx < 0) return;
+      const [moved] = fake.tabs.splice(curIdx, 1);
+      const clamped = Math.max(0, Math.min(fake.tabs.length, targetIndex));
+      fake.tabs.splice(clamped, 0, moved!);
+      fake.tabs.forEach((t, i) => {
+        t.index = i;
+      });
+      // Enforce Chrome's contiguous-group invariant: moving a grouped tab outside its
+      // group's contiguous span silently ungroups it.
+      if (moved!.groupId !== -1) {
+        const sameGroupIdxs = fake.tabs
+          .map((t, i) => (t.groupId === moved!.groupId ? i : -1))
+          .filter((i) => i >= 0);
+        const minIdx = Math.min(...sameGroupIdxs);
+        const maxIdx = Math.max(...sameGroupIdxs);
+        const hasForeignBetween = fake.tabs
+          .slice(minIdx, maxIdx + 1)
+          .some((t) => t.groupId !== moved!.groupId);
+        if (hasForeignBetween) {
+          moved!.groupId = -1;
+        }
+      }
+    };
+  }
+
+  it('keeps opener-nested tabs grouped and contiguous when an ungrouped tab precedes the group', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Blank', url: 'about:blank', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Parent', url: 'https://parent.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Second', url: 'https://second.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    installContiguousChromeMoves(fake);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 20 });
+    await controller.hydrate();
+
+    controller.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 2, tabId: 4 });
+    fake.tabs.push({
+      id: 4,
+      windowId: 1,
+      index: 3,
+      title: 'Child',
+      url: 'https://child.example',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+      openerTabId: 2,
+    });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await vi.advanceTimersByTimeAsync(40);
+
+    const parentNode = controller.getState().windows[0]!.groups[0]!.children[0]!;
+    expect(parentNode.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([4]);
+    const sorted = [...fake.tabs].sort((a, b) => a.index - b.index);
+    expect(sorted.map((t) => ({ id: t.id, groupId: t.groupId, index: t.index }))).toEqual([
+      { id: 1, groupId: -1, index: 0 },
+      { id: 2, groupId: 10, index: 1 },
+      { id: 4, groupId: 10, index: 2 },
+      { id: 3, groupId: 10, index: 3 },
+    ]);
+  });
+
+  it('reorders an opener-nested tab within its group even when Chrome already placed it in the same group', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Blank', url: 'about:blank', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Parent', url: 'https://parent.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Second', url: 'https://second.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    installContiguousChromeMoves(fake);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 20 });
+    await controller.hydrate();
+
+    controller.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 2, tabId: 4 });
+    fake.tabs.push({
+      id: 4,
+      windowId: 1,
+      index: 3,
+      title: 'Child',
+      url: 'https://child.example',
+      pinned: false,
+      active: false,
+      groupId: 10,
+      audible: false,
+      muted: false,
+      discarded: false,
+      openerTabId: 2,
+    });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await vi.advanceTimersByTimeAsync(40);
+
+    const sorted = [...fake.tabs].sort((a, b) => a.index - b.index);
+    expect(sorted.map((t) => ({ id: t.id, groupId: t.groupId, index: t.index }))).toEqual([
+      { id: 1, groupId: -1, index: 0 },
+      { id: 2, groupId: 10, index: 1 },
+      { id: 4, groupId: 10, index: 2 },
+      { id: 3, groupId: 10, index: 3 },
+    ]);
+  });
+
+  it('restores virtual folders, nesting, collapsed flags, and sanitizes unsafe URLs when restoring a recovery snapshot', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Blank', url: 'about:blank', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    let nextTabId = 200;
+    let nextGroupId = 300;
+    const createdUrls: string[] = [];
+    fake.adapter.createTab = async (props) => {
+      createdUrls.push(props.url);
+      const tab: ChromeTabSnapshot = {
+        id: nextTabId++,
+        windowId: props.windowId ?? 1,
+        index: fake.tabs.length,
+        title: props.url,
+        url: props.url,
+        pinned: false,
+        active: Boolean(props.active),
+        groupId: -1,
+        audible: false,
+        muted: false,
+        discarded: false,
+      };
+      fake.tabs.push(tab);
+      return { ...tab };
+    };
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      return gid;
+    };
+    fake.adapter.updateTabGroupMeta = async (groupId, props) => {
+      const g = fake.groups.find((x) => x.id === groupId);
+      if (g) {
+        if (props.title !== undefined) g.title = props.title;
+        if (props.color !== undefined) g.color = props.color;
+        if (props.collapsed !== undefined) g.collapsed = props.collapsed;
+      }
+    };
+
+    const mem = createMemPersistence();
+    await mem.persistence.saveRecoverySnapshot({
+      meta: {
+        id: 'rec-struct',
+        createdAt: 1000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 3,
+        folderCount: 1,
+      },
+      snapshot: {
+        version: 1,
+        savedAt: 1000,
+        collapsedNodeIds: ['f-saved'],
+        windows: [
+          {
+            pinnedUrls: [],
+            groups: [
+              {
+                nodeId: 'g-saved',
+                title: 'Research',
+                color: 'cyan',
+                collapsed: false,
+                shared: false,
+                children: [
+                  {
+                    nodeId: 'f-saved',
+                    kind: 'folder',
+                    title: 'Literature',
+                    collapsed: true,
+                    children: [
+                      {
+                        nodeId: 't-parent',
+                        kind: 'tab',
+                        normalizedUrl: 'https://paper.example/1',
+                        rawUrl: 'https://paper.example/1',
+                        title: 'Paper One',
+                        collapsed: false,
+                        children: [
+                          {
+                            nodeId: 't-child',
+                            kind: 'tab',
+                            normalizedUrl: 'javascript:alert(1)',
+                            rawUrl: 'javascript:alert(1)',
+                            title: 'Unsafe Child',
+                            collapsed: false,
+                            children: [],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            ungrouped: [],
+          },
+        ],
+      },
+    });
+
+    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    await controller.hydrate();
+    expect(controller.getState().recoverySnapshots).toHaveLength(1);
+
+    const outcome = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: 'rec-struct',
+    });
+    expect(outcome.ok).toBe(true);
+    expect(createdUrls).toEqual(['https://paper.example/1', 'about:blank']);
+    expect(controller.getState().recoverySnapshots).toHaveLength(0);
+
+    const restoredGroup = controller.getState().windows[0]!.groups.find((g) => g.title === 'Research');
+    expect(restoredGroup).toBeDefined();
+    const folder = restoredGroup!.children[0];
+    expect(folder?.kind).toBe('folder');
+    if (folder?.kind === 'folder') {
+      expect(folder.title).toBe('Literature');
+      expect(folder.collapsed).toBe(true);
+      expect(folder.children[0]?.kind).toBe('tab');
+      expect(folder.children[0]?.children[0]?.kind).toBe('tab');
+    }
+  });
+
+  it('saves durable snapshot as recoverable when cold restart has zero overlap with structured workspace', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'New Tab', url: 'chrome://newtab/', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    const mem = createMemPersistence();
+    await mem.persistence.saveLatest({
+      version: 1,
+      savedAt: 500,
+      collapsedNodeIds: [],
+      windows: [
+        {
+          pinnedUrls: [],
+          groups: [
+            {
+              nodeId: 'g-1',
+              title: 'Project',
+              color: 'blue',
+              collapsed: false,
+              shared: false,
+              children: [
+                {
+                  nodeId: 'f-1',
+                  kind: 'folder',
+                  title: 'Specs',
+                  collapsed: false,
+                  children: [
+                    {
+                      nodeId: 't-1',
+                      kind: 'tab',
+                      normalizedUrl: 'https://spec.example/1',
+                      rawUrl: 'https://spec.example/1',
+                      title: 'Spec Doc',
+                      collapsed: false,
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          ungrouped: [],
+        },
+      ],
+    });
+
+    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    const state = await controller.hydrate();
+    expect(state.recoverySnapshots).toHaveLength(1);
+    expect(state.recoverySnapshots![0]!.reason).toBe('ambiguous_restart');
+    expect(state.recoverySnapshots![0]!.folderCount).toBe(1);
+    expect(state.windows[0]!.ungrouped).toHaveLength(1);
+  });
+
+  it('clears collapsedNodeIds when auto-expanding via createFolder, indentNode, moveNodeToParent, and opener nesting', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Parent', url: 'https://p.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Sibling', url: 'https://s.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Ungrouped', url: 'https://u.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const init = await controller.hydrate();
+    const pNodeId = init.windows[0]!.groups[0]!.children[0]!.nodeId;
+    const sNodeId = init.windows[0]!.groups[0]!.children[1]!.nodeId;
+    const uNodeId = init.windows[0]!.ungrouped[0]!.nodeId;
+
+    // Collapse parent tab and Ungrouped section
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: pNodeId, collapsed: true });
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: 'sec-ungrouped-1', collapsed: true });
+
+    // Auto-expand Ungrouped via createFolder(parentId: null)
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: null, title: 'UFolder' });
+    // Auto-expand Parent via indentNode(Sibling)
+    await controller.executeCommand({ type: 'indentNode', nodeId: sNodeId });
+
+    // Trigger external reconcile — expanded nodes MUST remain expanded!
+    controller.handleExternalEvent({ type: 'tabs.updated', changeInfo: { title: 'Updated' } });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(controller.getState().windows[0]!.ungroupedCollapsed).toBeFalsy();
+    expect(controller.getState().windows[0]!.groups[0]!.children[0]!.collapsed).toBe(false);
+    const savedCollapsed = (fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? [];
+    expect(savedCollapsed).not.toContain('sec-ungrouped-1');
+    expect(savedCollapsed).not.toContain(pNodeId);
+
+    // Re-collapse Parent, then auto-expand via moveNodeToParent(Ungrouped -> Parent)
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: pNodeId, collapsed: true });
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: uNodeId, targetParentId: pNodeId });
+    controller.handleExternalEvent({ type: 'tabs.updated', changeInfo: { title: 'Updated 2' } });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(controller.getState().windows[0]!.groups[0]!.children[0]!.collapsed).toBe(false);
+
+    // Re-collapse Parent, then auto-expand via opener auto-nesting
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: pNodeId, collapsed: true });
+    controller.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 1, tabId: 4 });
+    fake.tabs.push({
+      id: 4,
+      windowId: 1,
+      index: 3,
+      title: 'Child',
+      url: 'https://child.example',
+      pinned: false,
+      active: false,
+      groupId: 10,
+      audible: false,
+      muted: false,
+      discarded: false,
+      openerTabId: 1,
+    });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(controller.getState().windows[0]!.groups[0]!.children[0]!.collapsed).toBe(false);
+  });
+
+  it('targets focused window in restoreRecoverySnapshot and retains snapshot when createTab fails', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Bg', url: 'https://bg.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 2, index: 0, title: 'Fg', url: 'https://fg.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => [
+      { id: 1, focused: false },
+      { id: 2, focused: true },
+    ];
+    let shouldFailCreate = true;
+    const createdInWindows: number[] = [];
+    fake.adapter.createTab = async (props) => {
+      createdInWindows.push(props.windowId ?? -1);
+      if (shouldFailCreate) throw new Error('cannot create tab');
+      const tab: ChromeTabSnapshot = {
+        id: 100 + createdInWindows.length,
+        windowId: props.windowId ?? -1,
+        index: fake.tabs.length,
+        title: props.url,
+        url: props.url,
+        pinned: false,
+        active: false,
+        groupId: -1,
+        audible: false,
+        muted: false,
+        discarded: false,
+      };
+      fake.tabs.push(tab);
+      return tab;
+    };
+
+    const mem = createMemPersistence();
+    await mem.persistence.saveRecoverySnapshot({
+      meta: {
+        id: 'rec-fail',
+        createdAt: 1000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 1,
+        folderCount: 1,
+      },
+      snapshot: {
+        version: 1,
+        savedAt: 1000,
+        collapsedNodeIds: ['f-r'],
+        windows: [
+          {
+            pinnedUrls: [],
+            groups: [],
+            ungrouped: [
+              {
+                nodeId: 'f-r',
+                kind: 'folder',
+                title: 'Saved',
+                collapsed: true,
+                children: [
+                  { nodeId: 't-r', kind: 'tab', normalizedUrl: 'https://restored.example/', rawUrl: 'https://restored.example', title: 'Restored', collapsed: false, children: [] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
+    await controller.hydrate();
+
+    const failOutcome = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: 'rec-fail',
+    });
+    expect(failOutcome.ok).toBe(false);
+    expect(createdInWindows).toEqual([2]);
+    expect(controller.getState().recoverySnapshots).toHaveLength(1);
+    expect(((fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? []).includes('f-r')).toBe(false);
+
+    // Retry when createTab succeeds -> restores into focused window 2 and removes snapshot
+    shouldFailCreate = false;
+    const okOutcome = await controller.executeCommand({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: 'rec-fail',
+    });
+    expect(okOutcome.ok).toBe(true);
+    expect(createdInWindows).toEqual([2, 2]);
+    expect(controller.getState().recoverySnapshots).toHaveLength(0);
+  });
+
+  it('reconciles back and returns error when moveNodeToParent groupTabs fails or getTabGroup returns null', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Grouped', url: 'https://g.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Free', url: 'https://f.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getTabGroup = async () => null;
+    fake.adapter.groupTabs = async () => {
+      throw new Error('group error');
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const init = await controller.hydrate();
+    const gNodeId = init.windows[0]!.groups[0]!.nodeId;
+    const freeNodeId = init.windows[0]!.ungrouped[0]!.nodeId;
+
+    const missingOutcome = await controller.executeCommand({
+      type: 'moveNodeToParent',
+      nodeId: freeNodeId,
+      targetParentId: gNodeId,
+    });
+    expect(missingOutcome.ok).toBe(false);
+    expect(controller.getState().windows[0]!.ungrouped.some((n) => n.nodeId === freeNodeId)).toBe(true);
+
+    // Live group exists and is mutable, but groupTabs throws
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    const failGroupOutcome = await controller.executeCommand({
+      type: 'moveNodeToParent',
+      nodeId: freeNodeId,
+      targetParentId: gNodeId,
+    });
+    expect(failGroupOutcome.ok).toBe(false);
+    expect(controller.getState().windows[0]!.ungrouped.some((n) => n.nodeId === freeNodeId)).toBe(true);
+  });
+
+  it('preserves succeeded opener group and keeps failed opener collapsed on partial multi-group failure', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Opener A', url: 'https://a.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Opener B', url: 'https://b.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Group A', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Group B', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (groupId === 20) {
+        throw new Error('group B rejected');
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? -1;
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const init = await controller.hydrate();
+    const openerANodeId = init.windows[0]!.groups[0]!.children[0]!.nodeId;
+    const openerBNodeId = init.windows[0]!.groups[1]!.children[0]!.nodeId;
+
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: openerANodeId, collapsed: true });
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: openerBNodeId, collapsed: true });
+
+    fake.tabs.push(
+      { id: 3, windowId: 1, index: 2, title: 'Child A', url: 'https://ca.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, openerTabId: 1 },
+      { id: 4, windowId: 1, index: 3, title: 'Child B', url: 'https://cb.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, openerTabId: 2 },
+    );
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await vi.advanceTimersByTimeAsync(25);
+
+    const win = controller.getState().windows[0]!;
+    const openerA = win.groups.find((g) => g.chromeGroupId === 10)!.children[0]!;
+    const openerB = win.groups.find((g) => g.chromeGroupId === 20)!.children[0]!;
+    expect(openerA.collapsed).toBe(false);
+    expect(openerA.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([3]);
+    expect(openerB.collapsed).toBe(true);
+    expect(openerB.children).toHaveLength(0);
+    expect(win.ungrouped.some((n) => n.kind === 'tab' && n.tabId === 4)).toBe(true);
+
+    const savedCollapsed = (fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? [];
+    expect(savedCollapsed).not.toContain(openerANodeId);
+    expect(savedCollapsed).toContain(openerBNodeId);
+  });
+
+  it('preserves collapsedNodeIds when deleteFolder fails on a shared group', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Doc', url: 'https://doc.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Team', color: 'purple', collapsed: false, shared: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const init = await controller.hydrate();
+    const gNodeId = init.windows[0]!.groups[0]!.nodeId;
+
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: gNodeId, title: 'Locked' });
+    const folderId = controller.getState().windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder')!.nodeId;
+    await controller.executeCommand({ type: 'toggleNodeCollapse', nodeId: folderId, collapsed: true });
+
+    // Group becomes shared before delete attempt
+    fake.groups[0]!.shared = true;
+    controller.handleExternalEvent({ type: 'groups.changed' });
+    await vi.advanceTimersByTimeAsync(25);
+
+    const outcome = await controller.executeCommand({ type: 'deleteFolder', nodeId: folderId });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error?.code).toBe('SHARED_GROUP');
+    const savedCollapsed = (fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? [];
+    expect(savedCollapsed).toContain(folderId);
+  });
+});

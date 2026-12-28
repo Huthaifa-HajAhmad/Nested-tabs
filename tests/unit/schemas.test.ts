@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseClientMessage,
+  parseServerMessage,
+  PORT_NAME,
+} from '../../src/core/protocol';
+import { DEFAULT_PREFERENCES, mergePreferences } from '../../src/core/schemas';
+
+describe('mergePreferences', () => {
+  it('returns default preferences for null or non-object input', () => {
+    expect(mergePreferences(null)).toEqual(DEFAULT_PREFERENCES);
+    expect(mergePreferences(undefined)).toEqual(DEFAULT_PREFERENCES);
+    expect(mergePreferences('invalid')).toEqual(DEFAULT_PREFERENCES);
+  });
+
+  it('deep-merges missing nested keys across appearance, behavior, and focus', () => {
+    const merged = mergePreferences({
+      appearance: { density: 'comfortable', theme: 'light' },
+      behavior: {},
+      focus: { enabled: true },
+    });
+
+    expect(merged).toEqual({
+      appearance: {
+        density: 'comfortable',
+        showConnectors: true,
+        rowActions: 'hover',
+        activeRowStyle: 'pill',
+        theme: 'light',
+      },
+      behavior: {
+        closeParentPolicy: 'promote',
+        nestUnderOpener: true,
+      },
+      focus: {
+        enabled: true,
+        keepOpenGroupIds: [],
+      },
+    });
+  });
+
+  it('falls back to field defaults when enum values or field types are invalid', () => {
+    const merged = mergePreferences({
+      appearance: {
+        density: 'giant',
+        showConnectors: 'yes',
+        rowActions: 'always',
+        activeRowStyle: 'glow',
+        theme: 'sepia',
+      },
+      behavior: {
+        closeParentPolicy: 'delete-all',
+        nestUnderOpener: 'yes',
+      },
+      focus: {
+        enabled: 'true',
+        keepOpenGroupIds: ['g-1', 42, 'g-2'],
+      },
+    });
+
+    expect(merged).toEqual({
+      appearance: {
+        density: 'compact',
+        showConnectors: true,
+        rowActions: 'always',
+        activeRowStyle: 'pill',
+        theme: 'auto',
+      },
+      behavior: {
+        closeParentPolicy: 'promote',
+        nestUnderOpener: true,
+      },
+      focus: {
+        enabled: false,
+        keepOpenGroupIds: ['g-1', 'g-2'],
+      },
+    });
+  });
+
+  it('does not mutate DEFAULT_PREFERENCES when returning merged objects', () => {
+    const merged = mergePreferences({ focus: { keepOpenGroupIds: ['group-1'] } });
+    merged.focus.keepOpenGroupIds.push('group-2');
+    expect(DEFAULT_PREFERENCES.focus.keepOpenGroupIds).toEqual([]);
+  });
+});
+
+describe('protocol parsing', () => {
+  it('exports the expected port name', () => {
+    expect(PORT_NAME).toBe('nested-tabs-ui');
+  });
+
+  it('parses valid client subscribe and command messages', () => {
+    expect(parseClientMessage({ type: 'subscribe', lastKnownRevision: 4 })).toEqual({
+      type: 'subscribe',
+      lastKnownRevision: 4,
+    });
+
+    const commands = [
+      { type: 'activateTab', tabId: 10, windowId: 1 },
+      { type: 'toggleMuteTab', tabId: 10 },
+      { type: 'closeTab', tabId: 10 },
+      { type: 'toggleChromeGroupCollapse', groupId: 7, collapsed: true },
+      { type: 'toggleNodeCollapse', nodeId: 'node-1', collapsed: false },
+      { type: 'updatePreferences', patch: { appearance: { density: 'ultra' } } },
+      { type: 'resync' },
+      { type: 'createFolder', windowId: 1, parentId: 'g-res', title: 'Reading' },
+      { type: 'renameFolder', nodeId: 'f-1', title: 'Renamed' },
+      { type: 'deleteFolder', nodeId: 'f-1' },
+      { type: 'indentNode', nodeId: 't-2' },
+      { type: 'outdentNode', nodeId: 't-2' },
+      { type: 'moveNodeToParent', nodeId: 't-2', targetParentId: 'f-1', targetIndex: 0 },
+      { type: 'moveNodeToParent', nodeId: 't-2', targetParentId: null },
+      { type: 'closeSubtree', nodeId: 'f-1' },
+      { type: 'restoreRecoverySnapshot', snapshotId: 'snap-1' },
+      { type: 'dismissRecoverySnapshot', snapshotId: 'snap-1' },
+    ];
+
+    commands.forEach((payload, i) => {
+      const parsed = parseClientMessage({
+        type: 'command',
+        commandId: `cmd-${i}`,
+        payload,
+      });
+      expect(parsed).toEqual({
+        type: 'command',
+        commandId: `cmd-${i}`,
+        payload,
+      });
+    });
+  });
+
+  it('rejects malformed client messages safely', () => {
+    expect(parseClientMessage(null)).toBeNull();
+    expect(parseClientMessage({ type: 'unknown' })).toBeNull();
+    expect(parseClientMessage({ type: 'subscribe', lastKnownRevision: '4' })).toBeNull();
+    expect(
+      parseClientMessage({
+        type: 'command',
+        commandId: 'c1',
+        payload: { type: 'activateTab', tabId: 'not-a-number', windowId: 1 },
+      }),
+    ).toBeNull();
+    expect(
+      parseClientMessage({
+        type: 'command',
+        commandId: 'c2',
+        payload: { type: 'updatePreferences', patch: { appearance: { density: 'huge' } } },
+      }),
+    ).toBeNull();
+    expect(
+      parseClientMessage({
+        type: 'command',
+        commandId: 'c3',
+        payload: { type: 'createFolder', windowId: '1' },
+      }),
+    ).toBeNull();
+    expect(
+      parseClientMessage({
+        type: 'command',
+        commandId: 'c4',
+        payload: { type: 'moveNodeToParent', nodeId: 't-1', targetParentId: 42 },
+      }),
+    ).toBeNull();
+  });
+
+  it('parses valid server snapshot, patch, and ack messages', () => {
+    const sampleWindow = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [],
+    };
+    const state = {
+      revision: 3,
+      windows: [sampleWindow],
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 1700000000000,
+      recoverySnapshots: [
+        {
+          id: 'snap-1',
+          createdAt: 1700000000000,
+          reason: 'ambiguous_restart' as const,
+          windowCount: 1,
+          tabCount: 4,
+          folderCount: 2,
+        },
+      ],
+    };
+
+    expect(parseServerMessage({ type: 'snapshot', state })).toEqual({
+      type: 'snapshot',
+      state,
+    });
+    expect(
+      parseServerMessage({
+        type: 'patch',
+        baseRevision: 2,
+        revision: 3,
+        windows: [sampleWindow],
+        preferences: DEFAULT_PREFERENCES,
+        lastUpdatedAt: 1700000000000,
+      }),
+    ).toEqual({
+      type: 'patch',
+      baseRevision: 2,
+      revision: 3,
+      windows: [sampleWindow],
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 1700000000000,
+    });
+    expect(
+      parseServerMessage({
+        type: 'ack',
+        commandId: 'cmd-1',
+        ok: false,
+        revision: 3,
+        error: { code: 'SHARED_GROUP', message: 'Cannot modify shared group' },
+      }),
+    ).toEqual({
+      type: 'ack',
+      commandId: 'cmd-1',
+      ok: false,
+      revision: 3,
+      error: { code: 'SHARED_GROUP', message: 'Cannot modify shared group' },
+    });
+  });
+
+  it('rejects malformed server messages safely', () => {
+    expect(parseServerMessage({ type: 'snapshot' })).toBeNull();
+    expect(parseServerMessage({ type: 'patch', baseRevision: 1 })).toBeNull();
+    expect(parseServerMessage({ type: 'ack', commandId: 123, ok: true, revision: 1 })).toBeNull();
+  });
+});

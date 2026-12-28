@@ -1,0 +1,1579 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nested Tabs — Options &amp; Decision Studio</title>
+<style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  :root {
+    color-scheme: light dark;
+    --nt-bg: var(--background, #0f1115);
+    --nt-fg: var(--foreground, #eef0f4);
+    --nt-card: var(--card, #171a21);
+    --nt-muted: var(--muted, #222630);
+    --nt-muted-fg: var(--muted-foreground, #a3adbd);
+    --nt-secondary: var(--secondary, #1f242e);
+    --nt-secondary-fg: var(--secondary-foreground, #dce1ea);
+    --nt-border: var(--border, #2c3240);
+    --nt-primary: var(--primary, #2563eb);
+    --nt-primary-fg: var(--primary-foreground, #ffffff);
+    --nt-accent-surface: var(--accent-surface, color-mix(in srgb, var(--nt-primary) 15%, transparent));
+    --nt-success: var(--success, #22c55e);
+    --nt-warning: var(--warning, #f59e0b);
+    --nt-destructive: var(--destructive, #ef4444);
+    --nt-info: var(--info, #06b6d4);
+    --nt-ring: var(--ring, #60a5fa);
+    --nt-code: var(--code-background, #111318);
+    --nt-radius: var(--radius, 10px);
+    --nt-font: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+    --nt-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+    --nt-info-text: color-mix(in srgb, var(--nt-info) 68%, var(--nt-fg));
+    --nt-success-text: color-mix(in srgb, var(--nt-success) 68%, var(--nt-fg));
+    --nt-warning-text: color-mix(in srgb, var(--nt-warning) 68%, var(--nt-fg));
+    --nt-destructive-text: color-mix(in srgb, var(--nt-destructive) 72%, var(--nt-fg));
+
+    /* Explicit semantic colors independent of host --chart-5/--chart-6 ordering */
+    --c1: #2563eb;
+    --c2: #0891b2;
+    --c3: #16a34a;
+    --c4: #7c3aed;
+    --c5: #d97706;
+    --c6: var(--nt-destructive);
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --nt-bg: var(--background, #f6f7f9);
+      --nt-fg: var(--foreground, #141820);
+      --nt-card: var(--card, #ffffff);
+      --nt-muted: var(--muted, #eef0f4);
+      --nt-muted-fg: var(--muted-foreground, #4e586a);
+      --nt-secondary: var(--secondary, #f2f4f7);
+      --nt-secondary-fg: var(--secondary-foreground, #222937);
+      --nt-border: var(--border, #d8dde6);
+      --nt-primary: var(--primary, #2563eb);
+      --nt-primary-fg: var(--primary-foreground, #ffffff);
+      --nt-info: var(--info, #0e7490);
+      --nt-success: var(--success, #15803d);
+      --nt-warning: var(--warning, #b45309);
+      --nt-destructive: var(--destructive, #dc2626);
+      --nt-ring: var(--ring, #2563eb);
+      --nt-code: var(--code-background, #f4f6f9);
+    }
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--nt-font);
+    color: var(--nt-fg);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .ds-shell {
+    width: 100%;
+    max-width: 728px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .ds-frame {
+    background: var(--nt-card);
+    border: 1px solid var(--nt-border);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ds-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: color-mix(in srgb, var(--nt-secondary) 72%, var(--nt-card));
+    border-bottom: 1px solid var(--nt-border);
+  }
+
+  .ds-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .ds-brand-mark {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: #dc2626;
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .ds-mode-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--nt-info-text);
+    background: color-mix(in srgb, var(--nt-info) 13%, transparent);
+    border: 1px solid color-mix(in srgb, var(--nt-info) 30%, transparent);
+    border-radius: 999px;
+    padding: 2px 8px;
+    white-space: nowrap;
+  }
+
+  .ds-tablist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--nt-border);
+    background: var(--nt-card);
+  }
+
+  .ds-tab {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--nt-muted-fg);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .ds-tab:hover {
+    color: var(--nt-fg);
+    background: color-mix(in srgb, var(--nt-fg) 6%, transparent);
+  }
+
+  .ds-tab[aria-selected="true"] {
+    background: var(--nt-accent-surface);
+    color: var(--nt-fg);
+    border-color: color-mix(in srgb, var(--nt-primary) 38%, transparent);
+  }
+
+  .ds-tab:focus-visible,
+  .ds-btn:focus-visible,
+  .ds-input:focus-visible,
+  .ds-select:focus-visible,
+  .ds-preset:focus-visible,
+  .ds-switch:focus-visible,
+  .ds-mode-btn:focus-visible,
+  input[type="range"]:focus-visible {
+    outline: 2px solid var(--nt-ring);
+    outline-offset: 1px;
+  }
+
+  .ds-panel {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+
+  .ds-panel[hidden] {
+    display: none;
+  }
+
+  .ds-section-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--nt-fg);
+  }
+
+  .ds-subtext {
+    margin: 2px 0 0;
+    font-size: 11.5px;
+    color: var(--nt-muted-fg);
+  }
+
+  .ds-subtext code {
+    font-family: var(--nt-mono);
+    font-size: 11px;
+    color: var(--nt-fg);
+  }
+
+  .ds-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ds-preset {
+    appearance: none;
+    border: 1px solid var(--nt-border);
+    background: var(--nt-secondary);
+    color: var(--nt-secondary-fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .ds-preset:hover {
+    color: var(--nt-fg);
+    background: var(--nt-muted);
+  }
+
+  .ds-preset[aria-pressed="true"] {
+    background: var(--nt-accent-surface);
+    border-color: var(--nt-primary);
+    color: var(--nt-fg);
+  }
+
+  .ds-input-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .ds-field label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--nt-muted-fg);
+  }
+
+  .ds-input,
+  .ds-select {
+    width: 100%;
+    background: var(--nt-code);
+    border: 1px solid var(--nt-border);
+    border-radius: 7px;
+    color: var(--nt-fg);
+    font-size: 12px;
+    padding: 6px 9px;
+    font-family: inherit;
+  }
+
+  .ds-input.mono {
+    font-family: var(--nt-mono);
+    font-size: 11.5px;
+  }
+
+  .ds-verdict {
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .ds-verdict-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ds-verdict-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ds-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .ds-pill.auto {
+    color: var(--nt-success-text);
+    background: color-mix(in srgb, var(--nt-success) 14%, transparent);
+    border-color: color-mix(in srgb, var(--nt-success) 34%, transparent);
+  }
+
+  .ds-pill.assist {
+    color: var(--nt-info-text);
+    background: color-mix(in srgb, var(--nt-info) 14%, transparent);
+    border-color: color-mix(in srgb, var(--nt-info) 34%, transparent);
+  }
+
+  .ds-pill.defer {
+    color: var(--nt-warning-text);
+    background: color-mix(in srgb, var(--nt-warning) 14%, transparent);
+    border-color: color-mix(in srgb, var(--nt-warning) 34%, transparent);
+  }
+
+  .ds-pill.none {
+    color: var(--nt-muted-fg);
+    background: var(--nt-muted);
+    border-color: var(--nt-border);
+  }
+
+  .ds-pill.conflict {
+    color: var(--nt-destructive-text);
+    background: color-mix(in srgb, var(--nt-destructive) 14%, transparent);
+    border-color: color-mix(in srgb, var(--nt-destructive) 34%, transparent);
+  }
+
+  .ds-score-big {
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+
+  .ds-score-unit {
+    font-size: 11.5px;
+    color: var(--nt-muted-fg);
+    font-weight: 500;
+  }
+
+  /* Geometrically exact stacked bar & threshold markers */
+  .ds-bar-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .ds-bar-track {
+    height: 12px;
+    width: 100%;
+    background: var(--nt-code);
+    border: 1px solid var(--nt-border);
+    border-radius: 999px;
+    display: flex;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .ds-bar-seg {
+    height: 100%;
+    transition: width 180ms ease;
+  }
+
+  .ds-bar-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--nt-fg);
+    opacity: 0.72;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .ds-bar-axis {
+    position: relative;
+    height: 16px;
+    font-size: 10px;
+    color: var(--nt-muted-fg);
+    font-family: var(--nt-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-axis-lbl {
+    position: absolute;
+    top: 0;
+    white-space: nowrap;
+  }
+
+  .ds-axis-lbl.start { left: 0; }
+  .ds-axis-lbl.end { right: 0; }
+  .ds-axis-lbl.mid { transform: translateX(-50%); color: var(--nt-fg); font-weight: 600; }
+
+  .ds-signals {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ds-sig-row {
+    display: grid;
+    grid-template-columns: 165px 1fr 48px;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+  }
+
+  .ds-sig-name {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--nt-secondary-fg);
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .ds-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    flex-shrink: 0;
+    margin-top: 3.5px;
+  }
+
+  .ds-sig-bar-bg {
+    height: 7px;
+    background: var(--nt-code);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .ds-sig-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 180ms ease;
+  }
+
+  .ds-sig-val {
+    text-align: right;
+    font-family: var(--nt-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-runner-up {
+    font-size: 11.5px;
+    color: var(--nt-muted-fg);
+    padding-top: 8px;
+    border-top: 1px solid var(--nt-border);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  /* Rules table + inline Add Rule form */
+  .ds-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+  }
+
+  table.ds-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    min-width: 520px;
+  }
+
+  .ds-table th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--nt-muted-fg);
+    background: var(--nt-secondary);
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--nt-border);
+    white-space: nowrap;
+  }
+
+  .ds-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--nt-border) 65%, transparent);
+    vertical-align: middle;
+  }
+
+  .ds-table tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .ds-add-rule {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 8px;
+    align-items: end;
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+    padding: 10px;
+  }
+
+  .ds-code {
+    font-family: var(--nt-mono);
+    font-size: 11px;
+    color: var(--nt-fg);
+    background: var(--nt-code);
+    border: 1px solid var(--nt-border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    white-space: nowrap;
+  }
+
+  .ds-priority-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--nt-muted-fg);
+    font-family: var(--nt-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-switch {
+    appearance: none;
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--nt-muted);
+    border: 1px solid var(--nt-border);
+    position: relative;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease, border-color 140ms ease;
+    padding: 0;
+  }
+
+  .ds-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    background: var(--nt-fg);
+    transition: transform 140ms ease;
+  }
+
+  .ds-switch[aria-checked="true"] {
+    background: var(--nt-primary);
+    border-color: var(--nt-primary);
+  }
+
+  .ds-switch[aria-checked="true"]::after {
+    transform: translateX(13px);
+    background: #fff;
+  }
+
+  .ds-mode-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px;
+  }
+
+  .ds-mode-btn {
+    appearance: none;
+    text-align: left;
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+    padding: 9px 11px;
+    cursor: pointer;
+    color: var(--nt-fg);
+    font-family: inherit;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .ds-mode-btn:hover {
+    background: var(--nt-muted);
+  }
+
+  .ds-mode-btn[aria-pressed="true"] {
+    background: var(--nt-accent-surface);
+    border-color: var(--nt-primary);
+  }
+
+  .ds-mode-btn strong {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .ds-mode-btn span {
+    font-size: 11px;
+    color: var(--nt-muted-fg);
+  }
+
+  .ds-sliders {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px 14px;
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+    padding: 11px 12px;
+  }
+
+  .ds-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .ds-slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-slider-head span:last-child {
+    font-family: var(--nt-mono);
+    font-weight: 600;
+    color: var(--nt-fg);
+  }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--nt-primary);
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .ds-policy-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .ds-policy-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 8px;
+  }
+
+  .ds-policy-item strong {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .ds-policy-item small {
+    display: block;
+    font-size: 11px;
+    color: var(--nt-muted-fg);
+  }
+
+  .ds-journal-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .ds-journal-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 8px;
+  }
+
+  .ds-journal-row.is-undone {
+    opacity: 0.55;
+  }
+
+  .ds-journal-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 260px;
+  }
+
+  .ds-journal-meta strong {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .ds-journal-meta span {
+    font-size: 11px;
+    color: var(--nt-muted-fg);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-btn {
+    appearance: none;
+    border: 1px solid var(--nt-border);
+    background: var(--nt-card);
+    color: var(--nt-fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: 7px;
+    padding: 5px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .ds-btn:hover {
+    background: var(--nt-muted);
+  }
+
+  .ds-btn.primary {
+    background: var(--nt-primary);
+    border-color: var(--nt-primary);
+    color: var(--nt-primary-fg);
+  }
+
+  .ds-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .ds-export-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+    background: var(--nt-code);
+  }
+
+  .ds-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--nt-secondary-fg);
+    cursor: pointer;
+  }
+
+  .ds-exclusions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ds-subcard {
+    background: var(--nt-secondary);
+    border: 1px solid var(--nt-border);
+    border-radius: 9px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .ds-subcard-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ds-preview-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #0e7490;
+    color: #fff;
+    border-radius: 6px;
+    padding: 2.5px 8px;
+    white-space: pre;
+  }
+
+  .ds-seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    background: var(--nt-card);
+    border: 1px solid var(--nt-border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .ds-seg button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--nt-muted-fg);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .ds-seg button[aria-pressed="true"] {
+    background: var(--nt-accent-surface);
+    color: var(--nt-fg);
+  }
+
+  .ds-seg button:focus-visible {
+    outline: 2px solid var(--nt-ring);
+    outline-offset: 1px;
+  }
+
+  @media (max-width: 520px) {
+    .ds-sig-row {
+      grid-template-columns: 120px 1fr 40px;
+      gap: 6px;
+    }
+    .ds-add-rule {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="ds-shell">
+  <div class="ds-frame">
+    <header class="ds-header">
+      <div class="ds-brand">
+        <span class="ds-brand-mark" aria-hidden="true">NT</span>
+        <span>Nested Tabs — Decision Studio</span>
+      </div>
+      <span class="ds-mode-badge" id="header-mode-badge">Mode: Assisted (Zero-AI)</span>
+    </header>
+
+    <nav class="ds-tablist" role="tablist" aria-label="Decision Studio sections">
+      <button type="button" class="ds-tab" role="tab" id="tab-sim" aria-controls="panel-sim" aria-selected="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+        Simulator &amp; Scoring
+      </button>
+      <button type="button" class="ds-tab" role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        Grouping Rules
+      </button>
+      <button type="button" class="ds-tab" role="tab" id="tab-control" aria-controls="panel-control" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
+        Control &amp; Behavior
+      </button>
+      <button type="button" class="ds-tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+        History &amp; Undo
+      </button>
+    </nav>
+
+    <!-- Panel 1: Simulator -->
+    <section class="ds-panel" id="panel-sim" role="tabpanel" aria-labelledby="tab-sim">
+      <div>
+        <h2 class="ds-section-title">Live URL Decision Simulator</h2>
+        <p class="ds-subtext">Test how the deterministic 0–100 scorer evaluates any URL before enabling Auto mode. Target budget: &lt;2 ms p95 warm scoring on 500 tabs.</p>
+      </div>
+
+      <div class="ds-presets" role="group" aria-label="Sample URL scenarios">
+        <button type="button" class="ds-preset" data-preset="github" aria-pressed="true">GitHub PR child link</button>
+        <button type="button" class="ds-preset" data-preset="oauth" aria-pressed="false">OAuth / SSO redirect</button>
+        <button type="button" class="ds-preset" data-preset="docs" aria-pressed="false">Ambiguous Google Docs</button>
+        <button type="button" class="ds-preset" data-preset="local" aria-pressed="false">Localhost dev server</button>
+      </div>
+
+      <div class="ds-input-grid">
+        <div class="ds-field">
+          <label for="sim-url">Candidate URL</label>
+          <input id="sim-url" type="text" class="ds-input mono" value="https://github.com/acme/nested-tabs/issues/51">
+        </div>
+        <div class="ds-field">
+          <label for="sim-opener">Opener Tab Context</label>
+          <select id="sim-opener" class="ds-select">
+            <option value="dev-pr42">Development › ↳ PR #42 (same repo)</option>
+            <option value="res-lit">Research › ↳ Lit Review</option>
+            <option value="none">None (omnibox / external link)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ds-verdict">
+        <div class="ds-verdict-top">
+          <div class="ds-verdict-left">
+            <span class="ds-pill auto" id="sim-verdict-pill">Would Auto-Assign</span>
+            <span id="sim-dest-text" style="font-size:12.5px; font-weight:600;">Development › ↳ PR #42</span>
+          </div>
+          <div>
+            <span class="ds-score-big" id="sim-total">86</span>
+            <span class="ds-score-unit">/ 100</span>
+          </div>
+        </div>
+
+        <div class="ds-bar-wrap">
+          <div class="ds-bar-track" id="sim-stacked-bar" aria-label="Score composition bar"></div>
+          <div class="ds-bar-axis" id="sim-bar-axis">
+            <span class="ds-axis-lbl start">0</span>
+            <span class="ds-axis-lbl mid" id="axis-suggest" style="left:45%;">Suggest 45</span>
+            <span class="ds-axis-lbl mid" id="axis-auto" style="left:75%;">Auto 75</span>
+            <span class="ds-axis-lbl end">100</span>
+          </div>
+        </div>
+
+        <div class="ds-signals" id="sim-signals"></div>
+
+        <div class="ds-runner-up">
+          <span id="sim-runner-text"></span>
+          <span id="sim-reason-note"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 2: Rules -->
+    <section class="ds-panel" id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+      <div>
+        <h2 class="ds-section-title">Priority-Compiled Explicit Rules</h2>
+        <p class="ds-subtext">Resolved deterministically by priority, specificity, and stable rule ID. Uses <code>tldts</code> (private suffixes enabled) and bounded globs — zero backtracking regex on the hot path.</p>
+      </div>
+
+      <div class="ds-table-wrap">
+        <table class="ds-table" aria-label="Explicit grouping rules">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Pattern</th>
+              <th>Target Group / Folder</th>
+              <th>Status</th>
+              <th>On</th>
+            </tr>
+          </thead>
+          <tbody id="rules-tbody"></tbody>
+        </table>
+      </div>
+
+      <form class="ds-add-rule" id="add-rule-form">
+        <div class="ds-field">
+          <label for="new-rule-pattern">Add Pattern</label>
+          <input id="new-rule-pattern" type="text" class="ds-input mono" placeholder="figma.com/file/*">
+        </div>
+        <div class="ds-field">
+          <label for="new-rule-target">Target Group / Folder</label>
+          <input id="new-rule-target" type="text" class="ds-input" placeholder="Design › Specs">
+        </div>
+        <button type="submit" class="ds-btn primary">Add Rule</button>
+      </form>
+
+      <div>
+        <h3 class="ds-section-title" style="font-size:12px; margin-bottom:6px;">Transit &amp; Protected Exclusion Patterns</h3>
+        <div class="ds-exclusions">
+          <span class="ds-code">accounts.google.com/*</span>
+          <span class="ds-code">login.microsoftonline.com/*</span>
+          <span class="ds-code">auth0.com/*</span>
+          <span class="ds-code">chrome://*</span>
+          <span class="ds-code">chrome-extension://*</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 3: Decision Control & Behavior -->
+    <section class="ds-panel" id="panel-control" role="tabpanel" aria-labelledby="tab-control" hidden>
+      <div>
+        <h2 class="ds-section-title">Virtual Tree Behavior &amp; Close Policy</h2>
+        <p class="ds-subtext">Virtual folders and nested tabs live inside each native Chrome tab group without mirroring extra Chrome groups.</p>
+      </div>
+
+      <div class="ds-subcard">
+        <div class="ds-mode-row" role="group" aria-label="Parent close policy">
+          <button type="button" class="ds-mode-btn" data-collapse="preserve" aria-pressed="true">
+            <strong>Promote Children (Default)</strong>
+            <span>Closing a parent tab lifts its children up to the grandparent so nothing closes unexpectedly.</span>
+          </button>
+          <button type="button" class="ds-mode-btn" data-collapse="fold" aria-pressed="false">
+            <strong>Close Entire Subtree</strong>
+            <span>Explicitly closes the parent and all nested descendant tabs (undoable via journal).</span>
+          </button>
+        </div>
+
+        <div class="ds-subcard-head">
+          <span style="font-size:11.5px; color:var(--nt-secondary-fg); font-weight:500;">Opener link nesting</span>
+          <div class="ds-seg" role="group" aria-label="Opener link nesting">
+            <button type="button" data-thresh="off" aria-pressed="false">Flat</button>
+            <button type="button" data-thresh="3" aria-pressed="true">Nest under opener</button>
+            <button type="button" data-thresh="4" aria-pressed="false">Ask above depth 4</button>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h2 class="ds-section-title">Decision Control Mode</h2>
+        <p class="ds-subtext">Thresholds are transparent engineering defaults — zero LLMs, zero opaque cloud inference. Default counters only count explicit user actions.</p>
+      </div>
+
+      <div class="ds-mode-row" role="group" aria-label="Grouping automation mode">
+        <button type="button" class="ds-mode-btn" data-mode="manual" aria-pressed="false">
+          <strong>Manual Only</strong>
+          <span>Pure tree &amp; Focus Mode. Rules run on explicit command.</span>
+        </button>
+        <button type="button" class="ds-mode-btn" data-mode="assisted" aria-pressed="true">
+          <strong>Assisted (Recommended)</strong>
+          <span>Shows explainable suggestion cards; never moves tabs silently.</span>
+        </button>
+        <button type="button" class="ds-mode-btn" data-mode="auto" aria-pressed="false">
+          <strong>Smart Auto (New Only)</strong>
+          <span>Auto-assigns new ungrouped tabs above score &amp; margin gates.</span>
+        </button>
+      </div>
+
+      <div class="ds-sliders">
+        <div class="ds-slider-row">
+          <div class="ds-slider-head"><span>Auto-assign score gate</span><span id="lbl-auto">75</span></div>
+          <input id="rng-auto" type="range" min="55" max="95" value="75">
+        </div>
+        <div class="ds-slider-row">
+          <div class="ds-slider-head"><span>Minimum margin vs runner-up</span><span id="lbl-margin">20</span></div>
+          <input id="rng-margin" type="range" min="5" max="40" value="20">
+        </div>
+        <div class="ds-slider-row">
+          <div class="ds-slider-head"><span>Assisted suggestion gate</span><span id="lbl-suggest">45</span></div>
+          <input id="rng-suggest" type="range" min="20" max="70" value="45">
+        </div>
+        <div class="ds-slider-row">
+          <div class="ds-slider-head"><span>Navigation settle debounce</span><span id="lbl-settle">750 ms</span></div>
+          <input id="rng-settle" type="range" min="250" max="2000" step="50" value="750">
+        </div>
+      </div>
+
+      <div class="ds-policy-list">
+        <div class="ds-policy-item">
+          <div>
+            <strong>Closing a parent tab promotes children</strong>
+            <small>Keeps descendants attached to grandparent; closing a subtree requires explicit menu command.</small>
+          </div>
+          <button type="button" class="ds-switch" role="switch" aria-checked="true" aria-label="Promote children on parent close"></button>
+        </div>
+        <div class="ds-policy-item">
+          <div>
+            <strong>Protect active, audible, shared &amp; split-view tabs</strong>
+            <small>Never moves or discards pinned, active, audible, autoDiscardable:false, or TabGroup.shared tabs.</small>
+          </div>
+          <button type="button" class="ds-switch" role="switch" aria-checked="true" aria-label="Protect active and shared tabs"></button>
+        </div>
+        <div class="ds-policy-item">
+          <div>
+            <strong>Rule promotion prompts</strong>
+            <small>Offer to convert to a permanent rule after ≥5 matching user placements across ≥2 sessions.</small>
+          </div>
+          <button type="button" class="ds-switch" role="switch" aria-checked="true" aria-label="Prompt rule promotion"></button>
+        </div>
+        <div class="ds-policy-item">
+          <div>
+            <strong>Opt-in idle discard (v1.2)</strong>
+            <small>Calls <code>tabs.discard()</code> on collapsed branches idle &gt;30 min; skips protected tabs.</small>
+          </div>
+          <button type="button" class="ds-switch" role="switch" aria-checked="false" aria-label="Enable idle tab discard"></button>
+        </div>
+        <div class="ds-policy-item">
+          <div>
+            <strong>Canonical duplicate URL badge (v1.2)</strong>
+            <small>Flags exact and tracking-stripped duplicates without auto-closing anything.</small>
+          </div>
+          <button type="button" class="ds-switch" role="switch" aria-checked="true" aria-label="Show duplicate URL badges"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 4: History & Undo Journal -->
+    <section class="ds-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div>
+        <h2 class="ds-section-title">Decision History &amp; Compensating Undo Journal</h2>
+        <p class="ds-subtext">Durable IndexedDB command journal (last 100 actions / 7 days). Reconciles interrupted operations after service worker restarts before allowing retry.</p>
+      </div>
+
+      <div class="ds-journal-list" id="journal-list"></div>
+
+      <div class="ds-export-bar">
+        <label class="ds-check-label">
+          <input type="checkbox" id="chk-strip-params" checked>
+          <span>Strip sensitive query parameters on export (<code>?token=</code>, <code>?code=</code>, <code>utm_*</code>)</span>
+        </label>
+        <button type="button" class="ds-btn primary" id="btn-export-snap">Export JSON Snapshot</button>
+      </div>
+      <p class="ds-subtext" id="export-status" style="margin-top:-6px;"></p>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const escapeHtml = (str) => String(str)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+  const tabs = Array.from(document.querySelectorAll('.ds-tab'));
+  const panels = Array.from(document.querySelectorAll('.ds-panel'));
+
+  function activateTab(tab) {
+    tabs.forEach(t => {
+      const active = t === tab;
+      t.setAttribute('aria-selected', String(active));
+      t.tabIndex = active ? 0 : -1;
+    });
+    panels.forEach(p => {
+      p.hidden = p.id !== tab.getAttribute('aria-controls');
+    });
+  }
+
+  tabs.forEach((tab, idx) => {
+    tab.tabIndex = idx === 0 ? 0 : -1;
+    tab.addEventListener('click', () => activateTab(tab));
+    tab.addEventListener('keydown', (e) => {
+      let target = null;
+      if (e.key === 'ArrowRight') target = tabs[(idx + 1) % tabs.length];
+      else if (e.key === 'ArrowLeft') target = tabs[(idx - 1 + tabs.length) % tabs.length];
+      else if (e.key === 'Home') target = tabs[0];
+      else if (e.key === 'End') target = tabs[tabs.length - 1];
+      if (target) {
+        e.preventDefault();
+        activateTab(target);
+        target.focus();
+      }
+    });
+  });
+
+  let activeSubTemplate = '↳ {name}';
+  const formatSub = (parent, name) => activeSubTemplate
+    .replaceAll('{parent}', parent)
+    .replaceAll('{indent}', '  ')
+    .replaceAll('{name}', name);
+
+  const rules = [
+    { id: 1, pattern: 'github.com/acme/nested-tabs/*', prefix: 'github.com/acme/nested-tabs/', targetParent: 'Development', targetSub: 'PR #42', note: 'Specificity 3', on: true },
+    { id: 2, pattern: 'github.com/acme/*', prefix: 'github.com/acme/', targetParent: 'Development', targetSub: '', note: 'Specificity 2', on: true },
+    { id: 3, pattern: 'localhost:5173/*', prefix: 'localhost:5173/', targetParent: 'Development', targetSub: 'Harness', note: 'Local dev', on: true },
+    { id: 4, pattern: '*.pubmed.ncbi.nlm.nih.gov/*', prefix: 'pubmed.ncbi.nlm.nih.gov', suffixDomain: true, targetParent: 'Research', targetSub: 'Literature', note: 'Domain suffix', on: true }
+  ];
+
+  const ruleTargetText = (r) => r.targetSub
+    ? (activeSubTemplate.includes('{parent}') ? formatSub(r.targetParent, r.targetSub) : `${r.targetParent} › ${formatSub(r.targetParent, r.targetSub)}`)
+    : r.targetParent;
+
+  const rulesTbody = document.getElementById('rules-tbody');
+
+  function hasOverlap(idx) {
+    const cur = rules[idx];
+    if (!cur.on) return null;
+    for (let j = 0; j < idx; j++) {
+      const other = rules[j];
+      if (other.on && cur.prefix && other.prefix && other.prefix.startsWith(cur.prefix)) {
+        return j + 1;
+      }
+    }
+    return null;
+  }
+
+  function renderRules(restoreIdx = null) {
+    rulesTbody.innerHTML = rules.map((r, i) => {
+      const overlapNum = hasOverlap(i);
+      const badge = overlapNum !== null
+        ? `<span class="ds-pill conflict">Overlaps #${overlapNum}</span>`
+        : `<span class="ds-pill none">${escapeHtml(r.note)}</span>`;
+      return `
+        <tr>
+          <td><span class="ds-priority-cell">${i + 1}</span></td>
+          <td><span class="ds-code">${escapeHtml(r.pattern)}</span></td>
+          <td>${escapeHtml(ruleTargetText(r))}</td>
+          <td>${badge}</td>
+          <td><button type="button" class="ds-switch" role="switch" aria-checked="${r.on}" data-rule-idx="${i}" aria-label="Toggle rule ${i + 1}"></button></td>
+        </tr>
+      `;
+    }).join('');
+    if (restoreIdx !== null) {
+      rulesTbody.querySelector(`[data-rule-idx="${restoreIdx}"]`)?.focus();
+    }
+  }
+  renderRules();
+
+  rulesTbody.addEventListener('click', (e) => {
+    const sw = e.target.closest('.ds-switch[data-rule-idx]');
+    if (!sw) return;
+    const idx = Number(sw.dataset.ruleIdx);
+    rules[idx].on = !rules[idx].on;
+    renderRules(idx);
+    evaluateSim();
+  });
+
+  document.getElementById('add-rule-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const patEl = document.getElementById('new-rule-pattern');
+    const tgtEl = document.getElementById('new-rule-target');
+    const pattern = patEl.value.trim();
+    const target = tgtEl.value.trim();
+    if (!pattern || !target) return;
+    const suffixDomain = pattern.startsWith('*.');
+    const cleanPrefix = pattern.replace(/^\*\./, '').replace(/\/?\*+$/, '');
+    rules.push({
+      id: Date.now(),
+      pattern,
+      prefix: cleanPrefix.toLowerCase(),
+      suffixDomain,
+      targetParent: target,
+      targetSub: '',
+      note: 'Custom',
+      on: true
+    });
+    patEl.value = '';
+    tgtEl.value = '';
+    renderRules();
+    evaluateSim();
+  });
+
+  document.querySelectorAll('#panel-control .ds-switch').forEach(sw => {
+    sw.addEventListener('click', () => {
+      sw.setAttribute('aria-checked', String(sw.getAttribute('aria-checked') !== 'true'));
+    });
+  });
+
+  const SCENARIOS = {
+    github: { url: 'https://github.com/acme/nested-tabs/issues/51', opener: 'dev-pr42' },
+    oauth:  { url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc', opener: 'dev-pr42' },
+    docs:   { url: 'https://docs.google.com/document/d/1x9k_quarterly-notes', opener: 'none' },
+    local:  { url: 'http://localhost:5173/popup.html?preview=tree', opener: 'res-lit' }
+  };
+
+  const TRANSIT_HOSTS = ['accounts.google.com', 'login.microsoftonline.com', 'auth0.com'];
+
+  const simUrl = document.getElementById('sim-url');
+  const simOpener = document.getElementById('sim-opener');
+  const rngAuto = document.getElementById('rng-auto');
+  const rngMargin = document.getElementById('rng-margin');
+  const rngSuggest = document.getElementById('rng-suggest');
+  const rngSettle = document.getElementById('rng-settle');
+  const headerModeBadge = document.getElementById('header-mode-badge');
+
+  let controlMode = 'assisted';
+
+  function parseHostAndPath(raw) {
+    try {
+      const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+      const u = new URL(normalized);
+      return { protocol: u.protocol, host: u.host.toLowerCase(), hostname: u.hostname.toLowerCase(), pathKey: `${u.host.toLowerCase()}${u.pathname.toLowerCase()}` };
+    } catch {
+      return { protocol: '', host: '', hostname: '', pathKey: raw.toLowerCase() };
+    }
+  }
+
+  function evaluateSim() {
+    const raw = (simUrl.value || '').trim();
+    const parsed = parseHostAndPath(raw);
+    const opener = simOpener.value;
+    const autoGate = Number(rngAuto.value);
+    const minMargin = Number(rngMargin.value);
+    const sugGate = Number(rngSuggest.value);
+
+    const isTransit = parsed.protocol === 'chrome:' || parsed.protocol === 'chrome-extension:' ||
+      TRANSIT_HOSTS.some(h => parsed.hostname === h || parsed.hostname.endsWith('.' + h));
+
+    const matchedRule = !isTransit
+      ? rules.find(r => {
+          if (!r.on || !r.prefix) return false;
+          if (r.suffixDomain) {
+            const hostOnly = r.prefix.split('/')[0];
+            return parsed.hostname === hostOnly || parsed.hostname.endsWith('.' + hostOnly);
+          }
+          return parsed.pathKey.startsWith(r.prefix);
+        })
+      : null;
+
+    let dest = 'Leave in Ungrouped';
+    let runner = 'Research';
+    let runnerScore = 18;
+    let signals = [];
+    let forceNote = '';
+
+    if (isTransit) {
+      dest = 'Deferred — waiting for final redirect';
+      runner = 'None';
+      runnerScore = 0;
+      signals = [
+        { name: 'Structured Workspace', val: 0, max: 35, color: 'var(--c1)' },
+        { name: 'Opener Lineage', val: 0, max: 25, color: 'var(--c2)' },
+        { name: 'eTLD+1 Domain', val: 0, max: 15, color: 'var(--c3)' },
+        { name: 'Path / Title Lexical', val: 0, max: 10, color: 'var(--c4)' },
+        { name: 'Feedback Affinity', val: 0, max: 10, color: 'var(--c5)' },
+        { name: 'Conflicting Workspace', val: 0, max: 40, color: 'var(--c6)', neg: true }
+      ];
+      forceNote = 'Provisional SSO/OAuth host — navigation held until onCommitted settles';
+    } else if (/^github\.com\/acme\/nested-tabs/.test(parsed.pathKey)) {
+      dest = activeSubTemplate.includes('{parent}') ? formatSub('Development', 'PR #42') : `Development › ${formatSub('Development', 'PR #42')}`;
+      const opPts = opener === 'dev-pr42' ? 25 : 0;
+      const conflict = opener === 'res-lit' ? -15 : 0;
+      runner = opener === 'res-lit' ? 'Research' : 'Team Sprint';
+      runnerScore = opener === 'res-lit' ? 25 : 18;
+      signals = [
+        { name: 'Structured Workspace', val: 35, max: 35, color: 'var(--c1)' },
+        { name: 'Opener Lineage', val: opPts, max: 25, color: 'var(--c2)' },
+        { name: 'eTLD+1 Domain', val: 15, max: 15, color: 'var(--c3)' },
+        { name: 'Path / Title Lexical', val: 6, max: 10, color: 'var(--c4)' },
+        { name: 'Feedback Affinity', val: 5, max: 10, color: 'var(--c5)' },
+        { name: 'Conflicting Workspace', val: conflict, max: 40, color: 'var(--c6)', neg: true }
+      ];
+    } else if (/^localhost:5173/.test(parsed.pathKey)) {
+      dest = activeSubTemplate.includes('{parent}') ? formatSub('Development', 'Harness') : `Development › ${formatSub('Development', 'Harness')}`;
+      const opPts = opener === 'dev-pr42' ? 25 : 0;
+      const conflict = opener === 'res-lit' ? -20 : 0;
+      runner = opener === 'res-lit' ? 'Research' : 'Ungrouped';
+      runnerScore = opener === 'res-lit' ? 25 : 0;
+      signals = [
+        { name: 'Structured Workspace', val: 35, max: 35, color: 'var(--c1)' },
+        { name: 'Opener Lineage', val: opPts, max: 25, color: 'var(--c2)' },
+        { name: 'eTLD+1 Domain', val: 15, max: 15, color: 'var(--c3)' },
+        { name: 'Path / Title Lexical', val: 8, max: 10, color: 'var(--c4)' },
+        { name: 'Feedback Affinity', val: 8, max: 10, color: 'var(--c5)' },
+        { name: 'Conflicting Workspace', val: conflict, max: 40, color: 'var(--c6)', neg: true }
+      ];
+    } else if (parsed.hostname === 'docs.google.com') {
+      dest = activeSubTemplate.includes('{parent}') ? formatSub('Research', 'Lit Review') : `Research › ${formatSub('Research', 'Lit Review')}`;
+      runner = 'Team Sprint';
+      runnerScore = 34;
+      signals = [
+        { name: 'Structured Workspace', val: 12, max: 35, color: 'var(--c1)' },
+        { name: 'Opener Lineage', val: opener !== 'none' ? 20 : 0, max: 25, color: 'var(--c2)' },
+        { name: 'eTLD+1 Domain', val: 15, max: 15, color: 'var(--c3)' },
+        { name: 'Path / Title Lexical', val: 8, max: 10, color: 'var(--c4)' },
+        { name: 'Feedback Affinity', val: 4, max: 10, color: 'var(--c5)' },
+        { name: 'Conflicting Workspace', val: 0, max: 40, color: 'var(--c6)', neg: true }
+      ];
+      forceNote = 'Shared multi-purpose domain — bare eTLD+1 cannot auto-assign';
+    } else {
+      dest = 'Research (weak lexical match)';
+      runner = 'Development';
+      runnerScore = 20;
+      signals = [
+        { name: 'Structured Workspace', val: 0, max: 35, color: 'var(--c1)' },
+        { name: 'Opener Lineage', val: opener !== 'none' ? 25 : 0, max: 25, color: 'var(--c2)' },
+        { name: 'eTLD+1 Domain', val: 10, max: 15, color: 'var(--c3)' },
+        { name: 'Path / Title Lexical', val: 5, max: 10, color: 'var(--c4)' },
+        { name: 'Feedback Affinity', val: 0, max: 10, color: 'var(--c5)' },
+        { name: 'Conflicting Workspace', val: 0, max: 40, color: 'var(--c6)', neg: true }
+      ];
+    }
+
+    const rawTotal = signals.reduce((sum, s) => sum + s.val, 0);
+    const total = Math.max(0, Math.min(100, rawTotal));
+    const margin = total - runnerScore;
+
+    const pill = document.getElementById('sim-verdict-pill');
+    if (isTransit) {
+      pill.className = 'ds-pill defer';
+      pill.textContent = 'Deferred (Redirect)';
+    } else if (controlMode !== 'manual' && matchedRule) {
+      dest = ruleTargetText(matchedRule);
+      pill.className = 'ds-pill auto';
+      pill.textContent = controlMode === 'auto' ? 'Explicit Rule Match' : 'Rule Match (Assisted)';
+      forceNote = `Matched active rule: ${matchedRule.pattern}`;
+    } else if (controlMode !== 'manual' && total >= autoGate && margin >= minMargin) {
+      pill.className = 'ds-pill auto';
+      pill.textContent = controlMode === 'auto' ? 'Auto-Assign' : 'Would Auto-Assign';
+    } else if (total >= sugGate) {
+      pill.className = 'ds-pill assist';
+      pill.textContent = 'Assisted Suggestion';
+    } else {
+      pill.className = 'ds-pill none';
+      pill.textContent = 'No Action';
+    }
+
+    document.getElementById('sim-total').textContent = String(total);
+    document.getElementById('sim-dest-text').textContent = dest;
+    document.getElementById('sim-runner-text').innerHTML =
+      `Runner-up: <strong>${escapeHtml(runner)}</strong> (${runnerScore} pts) · Margin: <strong>${margin >= 0 ? '+' : ''}${margin}</strong>`;
+    document.getElementById('sim-reason-note').textContent =
+      forceNote || `Gate: score ≥ ${autoGate} and margin ≥ ${minMargin}`;
+
+    // Scale positive stacked segments to net total so negative penalties visually reduce bar length
+    const posSegs = signals.filter(s => s.val > 0);
+    const posSum = posSegs.reduce((sum, s) => sum + s.val, 0);
+    const scale = posSum > 0 ? total / posSum : 0;
+    document.getElementById('sim-stacked-bar').innerHTML =
+      posSegs.map(s => `<div class="ds-bar-seg" style="width:${(s.val * scale).toFixed(2)}%; background:${s.color};" title="${escapeHtml(s.name)}: +${s.val} (net ${total}/100)"></div>`).join('') +
+      `<div class="ds-bar-tick" style="left:${sugGate}%;" title="Suggest threshold ${sugGate}"></div>` +
+      `<div class="ds-bar-tick" style="left:${autoGate}%;" title="Auto threshold ${autoGate}"></div>`;
+
+    const axisSug = document.getElementById('axis-suggest');
+    const axisAuto = document.getElementById('axis-auto');
+    axisSug.style.left = `${sugGate}%`;
+    axisSug.textContent = `Suggest ${sugGate}`;
+    axisAuto.style.left = `${autoGate}%`;
+    axisAuto.textContent = `Auto ${autoGate}`;
+
+    document.getElementById('sim-signals').innerHTML = signals.map(s => {
+      const pct = Math.round((Math.abs(s.val) / s.max) * 100);
+      const sign = s.val > 0 ? `+${s.val}` : String(s.val);
+      return `
+        <div class="ds-sig-row">
+          <span class="ds-sig-name">
+            <span class="ds-swatch" style="background:${s.color};"></span>
+            <span>${escapeHtml(s.name)}</span>
+          </span>
+          <span class="ds-sig-bar-bg">
+            <span class="ds-sig-bar-fill" style="display:block; width:${pct}%; background:${s.color};"></span>
+          </span>
+          <span class="ds-sig-val" style="color:${s.val < 0 ? 'var(--nt-destructive-text)' : 'var(--nt-fg)'};">${sign}</span>
+        </div>
+      `;
+    }).join('');
+  }
+
+  document.querySelectorAll('.ds-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sc = SCENARIOS[btn.dataset.preset];
+      if (!sc) return;
+      simUrl.value = sc.url;
+      simOpener.value = sc.opener;
+      document.querySelectorAll('.ds-preset').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      evaluateSim();
+    });
+  });
+
+  simUrl.addEventListener('input', evaluateSim);
+  simOpener.addEventListener('change', evaluateSim);
+
+  document.querySelectorAll('[data-tpl]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeSubTemplate = btn.dataset.tpl;
+      document.querySelectorAll('[data-tpl]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      const previewEl = document.getElementById('tpl-pill-preview');
+      if (previewEl) previewEl.textContent = formatSub('Research', 'Lit Review');
+      const optDev = simOpener.querySelector('option[value="dev-pr42"]');
+      const optRes = simOpener.querySelector('option[value="res-lit"]');
+      if (optDev) optDev.textContent = `${activeSubTemplate.includes('{parent}') ? formatSub('Development', 'PR #42') : `Development › ${formatSub('Development', 'PR #42')}`} (same repo)`;
+      if (optRes) optRes.textContent = activeSubTemplate.includes('{parent}') ? formatSub('Research', 'Lit Review') : `Research › ${formatSub('Research', 'Lit Review')}`;
+      renderRules();
+      evaluateSim();
+    });
+  });
+
+  document.querySelectorAll('[data-collapse]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-collapse]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+
+  document.querySelectorAll('[data-thresh]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-thresh]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+
+  document.querySelectorAll('.ds-mode-btn[data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      controlMode = btn.dataset.mode;
+      document.querySelectorAll('.ds-mode-btn[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      const labels = { manual: 'Mode: Manual Only', assisted: 'Mode: Assisted (Zero-AI)', auto: 'Mode: Smart Auto (New Only)' };
+      headerModeBadge.textContent = labels[controlMode];
+      evaluateSim();
+    });
+  });
+
+  // Clamp suggest <= auto - 5 so thresholds can never invert
+  rngAuto.addEventListener('input', () => {
+    if (Number(rngSuggest.value) > Number(rngAuto.value) - 5) {
+      rngSuggest.value = String(Number(rngAuto.value) - 5);
+      document.getElementById('lbl-suggest').textContent = rngSuggest.value;
+    }
+    document.getElementById('lbl-auto').textContent = rngAuto.value;
+    evaluateSim();
+  });
+
+  rngSuggest.addEventListener('input', () => {
+    if (Number(rngSuggest.value) > Number(rngAuto.value) - 5) {
+      rngAuto.value = String(Math.min(95, Number(rngSuggest.value) + 5));
+      document.getElementById('lbl-auto').textContent = rngAuto.value;
+    }
+    document.getElementById('lbl-suggest').textContent = rngSuggest.value;
+    evaluateSim();
+  });
+
+  rngMargin.addEventListener('input', () => {
+    document.getElementById('lbl-margin').textContent = rngMargin.value;
+    evaluateSim();
+  });
+
+  rngSettle.addEventListener('input', () => {
+    document.getElementById('lbl-settle').textContent = `${rngSettle.value} ms`;
+    evaluateSim();
+  });
+
+  const journal = [
+    { id: 1, title: 'Nested 2 tabs under Development › ↳ PR #42', meta: '2m ago · Rule #1 (github.com/acme/nested-tabs/*) · 2 Chrome moves', pill: 'Committed', pillCls: 'auto', reversible: true, undone: false },
+    { id: 2, title: 'Collapsed 3 unfocused groups (Focus Mode)', meta: '6m ago · Preserved Keep Open pin on Research', pill: 'Committed', pillCls: 'assist', reversible: true, undone: false },
+    { id: 3, title: 'Suppressed move for localhost:5173', meta: '11m ago · Manual override lock active (user dragged tab)', pill: 'Suppressed', pillCls: 'defer', reversible: false, undone: false }
+  ];
+
+  const journalList = document.getElementById('journal-list');
+  function renderJournal(restoreIdx = null) {
+    journalList.innerHTML = journal.map((j, i) => `
+      <div class="ds-journal-row ${j.undone ? 'is-undone' : ''}">
+        <div class="ds-journal-meta">
+          <strong>${escapeHtml(j.title)}</strong>
+          <span>${escapeHtml(j.meta)}</span>
+        </div>
+        <span class="ds-pill ${j.undone ? 'none' : j.pillCls}">${j.undone ? 'Undone' : escapeHtml(j.pill)}</span>
+        <button type="button" class="ds-btn" data-undo-idx="${i}" ${(!j.reversible || j.undone) ? 'disabled' : ''}>
+          ${j.undone ? 'Reverted' : 'Undo'}
+        </button>
+      </div>
+    `).join('');
+    if (restoreIdx !== null) {
+      journalList.querySelector(`[data-undo-idx="${restoreIdx}"]`)?.focus();
+    }
+  }
+  renderJournal();
+
+  journalList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-undo-idx]');
+    if (!btn || btn.disabled) return;
+    const idx = Number(btn.dataset.undoIdx);
+    journal[idx].undone = true;
+    renderJournal(idx);
+  });
+
+  document.getElementById('btn-export-snap').addEventListener('click', () => {
+    const stripped = document.getElementById('chk-strip-params').checked;
+    document.getElementById('export-status').textContent = stripped
+      ? 'Prepared sanitized snapshot JSON (18 sample tabs, 3 groups, 3 native subgroups, query tokens removed).'
+      : 'Prepared full snapshot JSON (18 sample tabs, 3 groups, 3 native subgroups, query params preserved).';
+  });
+
+  evaluateSim();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,445 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromium, expect, test, type BrowserContext, type Worker } from '@playwright/test';
+
+const DIST_DIR = resolve(process.cwd(), 'dist');
+
+function resolveChromiumExecutable(): string | undefined {
+  const defaultExe = chromium.executablePath();
+  if (defaultExe && existsSync(defaultExe)) {
+    return defaultExe;
+  }
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return undefined;
+  const cacheDir = join(localAppData, 'ms-playwright');
+  if (!existsSync(cacheDir)) return undefined;
+
+  const candidates = readdirSync(cacheDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith('chromium-'))
+    .map((d) => d.name)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+
+  for (const dir of candidates) {
+    const winExe = join(cacheDir, dir, 'chrome-win64', 'chrome.exe');
+    if (existsSync(winExe)) return winExe;
+  }
+  return undefined;
+}
+
+async function launchExtension(): Promise<{
+  context: BrowserContext;
+  sw: Worker;
+  extensionId: string;
+  userDataDir: string;
+}> {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'nested-tabs-e2e-'));
+  const executablePath = resolveChromiumExecutable();
+
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    headless: false,
+    executablePath,
+    args: [
+      '--headless=new',
+      `--disable-extensions-except=${DIST_DIR}`,
+      `--load-extension=${DIST_DIR}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+    ],
+  });
+
+  let sw = context.serviceWorkers()[0];
+  if (!sw) {
+    sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
+  }
+  const extensionId = new URL(sw.url()).host;
+  return { context, sw, extensionId, userDataDir };
+}
+
+test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
+  test('hydrates live Chrome tabs/groups, survives immediate popup close, supports search/keyboard, and syncs Options preferences', async () => {
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      // Seed real tabs and native Chrome tab groups inside the extension service worker.
+      const seeded = await sw.evaluate(async () => {
+        const makeUrl = (slug: string, title: string) =>
+          `data:text/html,<title>${encodeURIComponent(title)}</title><h1>${encodeURIComponent(slug)}</h1>`;
+
+        const pinnedTab = await chrome.tabs.create({
+          url: makeUrl('mail', 'Pinned Mail'),
+          pinned: true,
+          active: false,
+        });
+        const resTab1 = await chrome.tabs.create({
+          url: makeUrl('res1', 'Research Paper One'),
+          active: false,
+        });
+        const resTab2 = await chrome.tabs.create({
+          url: makeUrl('res2', 'Research Notes Two'),
+          active: false,
+        });
+        const devTab = await chrome.tabs.create({
+          url: makeUrl('dev1', 'Dev Pull Request'),
+          active: false,
+        });
+        const ungroupedTab = await chrome.tabs.create({
+          url: makeUrl('scratch', 'Scratchpad Tab'),
+          active: true,
+        });
+
+        const researchGroupId = await chrome.tabs.group({
+          tabIds: [resTab1.id!, resTab2.id!],
+        });
+        await chrome.tabGroups.update(researchGroupId, {
+          title: 'Research',
+          color: 'cyan',
+          collapsed: false,
+        });
+
+        const devGroupId = await chrome.tabs.group({
+          tabIds: [devTab.id!],
+        });
+        await chrome.tabGroups.update(devGroupId, {
+          title: 'Development',
+          color: 'blue',
+          collapsed: false,
+        });
+
+        return {
+          pinnedTabId: pinnedTab.id!,
+          resTab1Id: resTab1.id!,
+          resTab2Id: resTab2.id!,
+          devTabId: devTab.id!,
+          ungroupedTabId: ungroupedTab.id!,
+          researchGroupId,
+          devGroupId,
+        };
+      });
+
+      // 1. Open popup.html and assert live hydration of pinned strip, groups, and tabs.
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+
+      await expect(popupPage.getByRole('button', { name: /Pinned Mail/i })).toBeVisible();
+      await expect(popupPage.getByText('Research', { exact: true })).toBeVisible();
+      await expect(popupPage.getByText('Development', { exact: true })).toBeVisible();
+      await expect(popupPage.getByText('Research Paper One')).toBeVisible();
+      await expect(popupPage.getByText('Dev Pull Request')).toBeVisible();
+      await expect(popupPage.getByText('Scratchpad Tab')).toBeVisible();
+
+      // 2. Live update check: create a new tab while popup is open, verify DOM updates automatically.
+      const dynamicTabId = await sw.evaluate(async () => {
+        const created = await chrome.tabs.create({
+          url: 'data:text/html,<title>Live%20Added%20Tab</title><h1>live</h1>',
+          active: false,
+        });
+        return created.id!;
+      });
+      await expect(popupPage.getByText('Live Added Tab')).toBeVisible({ timeout: 10_000 });
+
+      // 3. Search shortcut (/) and filtering preserving parent group header, plus keyboard nav.
+      await popupPage.keyboard.press('/');
+      const searchBox = popupPage.getByRole('searchbox', { name: /search/i });
+      await expect(searchBox).toBeFocused();
+      await searchBox.fill('Pull Request');
+      await expect(popupPage.getByRole('treeitem').first()).toContainText('Development');
+      await expect(popupPage.getByText('Dev Pull Request')).toBeVisible();
+      await expect(popupPage.getByText('Research Paper One')).not.toBeVisible();
+
+      await searchBox.fill('');
+      await expect(popupPage.getByText('Research Paper One')).toBeVisible();
+
+      const items = popupPage.getByRole('treeitem');
+      await items.first().focus();
+      await expect(items.first()).toHaveAttribute('tabindex', '0');
+      await popupPage.keyboard.press('ArrowDown');
+      await expect(items.nth(1)).toHaveAttribute('tabindex', '0');
+
+      // 3b. Collapse & expand synthetic Ungrouped section
+      await popupPage.getByRole('button', { name: /Collapse Ungrouped/i }).click();
+      await expect(popupPage.getByText('Scratchpad Tab')).not.toBeVisible();
+      await popupPage.getByRole('button', { name: /Expand Ungrouped/i }).click();
+      await expect(popupPage.getByText('Scratchpad Tab')).toBeVisible();
+
+      // 4. Collapse native Chrome group from popup and assert Chrome's actual state updated.
+      await popupPage.getByRole('button', { name: /Collapse Research/i }).click();
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async (gid) => {
+            const g = await chrome.tabGroups.get(gid);
+            return g.collapsed;
+          }, seeded.researchGroupId);
+        })
+        .toBe(true);
+
+      // 5. Immediate popup dismissal survival: trigger close right before closing popupPage.
+      await popupPage.getByRole('button', { name: /Close Live Added Tab/i }).click();
+      await popupPage.close();
+
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async (tid) => {
+            try {
+              await chrome.tabs.get(tid);
+              return true;
+            } catch {
+              return false;
+            }
+          }, dynamicTabId);
+        })
+        .toBe(false);
+
+      // 6. Options / Decision Studio preferences update & sync back to popup.html.
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole('button', { name: '32px', exact: true }).click();
+      await optionsPage.getByRole('button', { name: 'Light', exact: true }).click();
+
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async () => {
+            const out = await chrome.storage.local.get('nt_preferences_v1');
+            return out.nt_preferences_v1 as { appearance?: { density?: string; theme?: string } } | undefined;
+          });
+        })
+        .toMatchObject({
+          appearance: {
+            density: 'comfortable',
+            theme: 'light',
+          },
+        });
+
+      const popupPage2 = await context.newPage();
+      popupPage2.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup2: ${msg.text()}`);
+      });
+      popupPage2.on('pageerror', (err) => pageErrors.push(`popup2: ${err.message}`));
+      await popupPage2.goto(`chrome-extension://${extensionId}/popup.html`);
+      const rootEl = popupPage2.locator('[data-theme="light"][data-density="comfortable"]');
+      await expect(rootEl).toBeVisible();
+      const rowH = await rootEl.evaluate((el) => getComputedStyle(el).getPropertyValue('--nt-row-h').trim());
+      expect(rowH).toBe('32px');
+
+      // 7. Live storage.local change propagates to already-open popupPage2 (recovery/sync test).
+      await sw.evaluate(async () => {
+        const out = await chrome.storage.local.get('nt_preferences_v1');
+        const cur = (out.nt_preferences_v1 ?? {}) as { appearance?: Record<string, unknown> };
+        await chrome.storage.local.set({
+          nt_preferences_v1: {
+            ...cur,
+            appearance: { ...(cur.appearance ?? {}), density: 'ultra', theme: 'dark' },
+          },
+        });
+      });
+      await expect(popupPage2.locator('[data-theme="dark"][data-density="ultra"]')).toBeVisible({
+        timeout: 10_000,
+      });
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('supports v0.2 virtual folders, inline rename, opener auto-nesting, and real IndexedDB cold recovery', async () => {
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const seeded = await sw.evaluate(async () => {
+        const makeUrl = (slug: string, title: string) =>
+          `data:text/html,<title>${encodeURIComponent(title)}</title><h1>${encodeURIComponent(slug)}</h1>`;
+
+        const parentTab = await chrome.tabs.create({
+          url: makeUrl('parent-paper', 'Parent Paper'),
+          active: true,
+        });
+        const secondTab = await chrome.tabs.create({
+          url: makeUrl('second-ref', 'Second Reference'),
+          active: false,
+        });
+        const resGroupId = await chrome.tabs.group({ tabIds: [parentTab.id!, secondTab.id!] });
+        await chrome.tabGroups.update(resGroupId, {
+          title: 'Research',
+          color: 'cyan',
+          collapsed: false,
+        });
+        return { parentTabId: parentTab.id!, secondTabId: secondTab.id!, resGroupId };
+      });
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+
+      await expect(popupPage.getByText('Research', { exact: true })).toBeVisible();
+      await expect(popupPage.getByText('Parent Paper')).toBeVisible();
+
+      // 1. Focus Research group, click New folder, and inline-rename it to Literature
+      await popupPage.getByRole('treeitem', { name: /Research/i }).focus();
+      await popupPage.getByRole('button', { name: 'New folder' }).click();
+      await expect(popupPage.getByText('New folder')).toBeVisible();
+
+      await popupPage.getByRole('button', { name: 'Rename New folder' }).click();
+      const renameInput = popupPage.getByRole('textbox', { name: 'Rename folder' });
+      await renameInput.fill('Literature');
+      await renameInput.press('Enter');
+      await expect(popupPage.getByText('Literature', { exact: true })).toBeVisible();
+
+      // 2. Open a child tab via openerTabId and verify automatic nesting under Parent Paper
+      const openerChildId = await sw.evaluate(async (openerId) => {
+        const created = await chrome.tabs.create({
+          url: 'data:text/html,<title>Opener%20Child</title><h1>child</h1>',
+          openerTabId: openerId,
+          active: false,
+        });
+        return created.id!;
+      }, seeded.parentTabId);
+
+      await expect(popupPage.getByText('Opener Child')).toBeVisible({ timeout: 10_000 });
+      const childRow = popupPage.getByRole('treeitem', { name: /Opener Child/i });
+      await expect(childRow).toHaveAttribute('aria-level', '3');
+
+      await expect
+        .poll(async () => {
+          return sw.evaluate(
+            async ({ parentId, childId, secondId, expectedGroupId }) => {
+              const [p, c, s] = await Promise.all([
+                chrome.tabs.get(parentId),
+                chrome.tabs.get(childId),
+                chrome.tabs.get(secondId),
+              ]);
+              return {
+                allGrouped:
+                  p.groupId === expectedGroupId &&
+                  c.groupId === expectedGroupId &&
+                  s.groupId === expectedGroupId,
+                ordered: p.index < c.index && c.index < s.index,
+              };
+            },
+            {
+              parentId: seeded.parentTabId,
+              childId: openerChildId,
+              secondId: seeded.secondTabId,
+              expectedGroupId: seeded.resGroupId,
+            },
+          );
+        })
+        .toEqual({ allGrouped: true, ordered: true });
+
+      // 3. Verify real IndexedDB contains Literature folder & nested child, then test cold session wipe + SW reload
+      await expect
+        .poll(async () => {
+          return sw.evaluate(async () => {
+            return new Promise<boolean>((resolve) => {
+              const req = indexedDB.open('nested-tabs-db');
+              req.onerror = () => resolve(false);
+              req.onsuccess = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains('workspace_state')) {
+                  db.close();
+                  resolve(false);
+                  return;
+                }
+                const tx = db.transaction('workspace_state', 'readonly');
+                const getReq = tx.objectStore('workspace_state').get('latest');
+                getReq.onsuccess = () => {
+                  const snap = getReq.result as { windows?: Array<{ groups?: Array<{ children?: Array<{ kind?: string; title?: string }> }> }> } | undefined;
+                  const found = Boolean(
+                    snap?.windows?.some((w) =>
+                      w.groups?.some((g) =>
+                        g.children?.some((c) => c.kind === 'folder' && c.title === 'Literature'),
+                      ),
+                    ),
+                  );
+                  db.close();
+                  resolve(found);
+                };
+                getReq.onerror = () => {
+                  db.close();
+                  resolve(false);
+                };
+              };
+            });
+          });
+        })
+        .toBe(true);
+
+      await popupPage.close();
+      await sw.evaluate(async () => {
+        (globalThis as Record<string, unknown>).__ntMarker = 'pre-restart';
+        await chrome.storage.session.clear();
+      });
+
+      // Stop the MV3 service worker via CDP (chrome.runtime.reload() disables --load-extension
+      // unpacked extensions in Chromium 161 headless) to verify cold SW + cleared session recovery
+      // from real IndexedDB while live tabs/groups stay open.
+      const cdpPage = await context.newPage();
+      const cdp = await context.newCDPSession(cdpPage);
+      let swVersionId: string | undefined;
+      let resolveStopped: (() => void) | undefined;
+      const stoppedPromise = new Promise<void>((resolve) => {
+        resolveStopped = resolve;
+      });
+      cdp.on('ServiceWorker.workerVersionUpdated', (event) => {
+        for (const version of event.versions) {
+          if (version.scriptURL.includes(extensionId)) {
+            if (version.runningStatus === 'running') swVersionId = version.versionId;
+            if (version.runningStatus === 'stopped' && swVersionId === version.versionId) {
+              resolveStopped?.();
+            }
+          }
+        }
+      });
+      await cdp.send('ServiceWorker.enable');
+      await expect.poll(() => swVersionId, { timeout: 5_000 }).toBeDefined();
+      await cdp.send('ServiceWorker.stopWorker', { versionId: swVersionId! });
+      await stoppedPromise;
+      await cdp.detach();
+      await cdpPage.close();
+
+      const popupAfterRestart = await context.newPage();
+      popupAfterRestart.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup-restart: ${msg.text()}`);
+      });
+      popupAfterRestart.on('pageerror', (err) => pageErrors.push(`popup-restart: ${err.message}`));
+      await popupAfterRestart.goto(`chrome-extension://${extensionId}/popup.html`);
+
+      await expect(popupAfterRestart.getByText('Literature', { exact: true })).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(popupAfterRestart.getByRole('treeitem', { name: /Opener Child/i })).toHaveAttribute(
+        'aria-level',
+        '3',
+      );
+      const restartedMarker = await context
+        .serviceWorkers()[0]!
+        .evaluate(() => (globalThis as Record<string, unknown>).__ntMarker ?? null);
+      expect(restartedMarker).toBeNull();
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+});

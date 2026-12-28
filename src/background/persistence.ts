@@ -1,0 +1,196 @@
+import { openDB, type IDBPDatabase } from 'idb';
+import * as v from 'valibot';
+import {
+  PersistedWorkspaceSnapshotSchema,
+  StoredRecoverySnapshotSchema,
+  type PersistedWorkspaceSnapshot,
+  type StoredRecoverySnapshot,
+} from '../core/recovery';
+import type { RecoverySnapshotMeta } from '../core/types';
+
+export const MAX_RECOVERY_SNAPSHOTS = 10;
+const DB_NAME = 'nested-tabs-db';
+const DB_VERSION = 1;
+const STORE_STATE = 'workspace_state';
+const STORE_RECOVERY = 'recovery_snapshots';
+const LATEST_KEY = 'latest';
+
+export interface WorkspacePersistenceDriver {
+  getLatest(): Promise<unknown>;
+  putLatest(snapshot: PersistedWorkspaceSnapshot): Promise<void>;
+  listRecovery(): Promise<unknown[]>;
+  getRecoveryById?(id: string): Promise<unknown>;
+  putRecovery(entry: StoredRecoverySnapshot): Promise<void>;
+  deleteRecovery(id: string): Promise<void>;
+}
+
+export interface WorkspacePersistence {
+  loadLatest(): Promise<PersistedWorkspaceSnapshot | null>;
+  saveLatest(snapshot: PersistedWorkspaceSnapshot): Promise<void>;
+  listRecoveryMetas(): Promise<RecoverySnapshotMeta[]>;
+  getRecoverySnapshot(id: string): Promise<StoredRecoverySnapshot | null>;
+  saveRecoverySnapshot(entry: StoredRecoverySnapshot): Promise<RecoverySnapshotMeta[]>;
+  deleteRecoverySnapshot(id: string): Promise<RecoverySnapshotMeta[]>;
+}
+
+function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
+  const res = v.safeParse(PersistedWorkspaceSnapshotSchema, raw);
+  return res.success ? (res.output as PersistedWorkspaceSnapshot) : null;
+}
+
+function parseRecovery(raw: unknown): StoredRecoverySnapshot | null {
+  const res = v.safeParse(StoredRecoverySnapshotSchema, raw);
+  return res.success ? (res.output as StoredRecoverySnapshot) : null;
+}
+
+export function createWorkspacePersistence(
+  driver: WorkspacePersistenceDriver,
+): WorkspacePersistence {
+  async function loadAllValidRecovery(): Promise<StoredRecoverySnapshot[]> {
+    try {
+      const raws = await driver.listRecovery();
+      const valid: StoredRecoverySnapshot[] = [];
+      for (const raw of raws) {
+        const parsed = parseRecovery(raw);
+        if (parsed) valid.push(parsed);
+      }
+      valid.sort((a, b) => b.meta.createdAt - a.meta.createdAt);
+      return valid;
+    } catch {
+      return [];
+    }
+  }
+
+  return {
+    async loadLatest() {
+      try {
+        return parseLatest(await driver.getLatest());
+      } catch {
+        return null;
+      }
+    },
+
+    async saveLatest(snapshot) {
+      try {
+        await driver.putLatest(snapshot);
+      } catch (err) {
+        console.warn('[nested-tabs] Failed to save durable snapshot:', err);
+      }
+    },
+
+    async listRecoveryMetas() {
+      const all = await loadAllValidRecovery();
+      return all.map((entry) => entry.meta);
+    },
+
+    async getRecoverySnapshot(id) {
+      if (driver.getRecoveryById) {
+        try {
+          return parseRecovery(await driver.getRecoveryById(id));
+        } catch {
+          return null;
+        }
+      }
+      const all = await loadAllValidRecovery();
+      return all.find((entry) => entry.meta.id === id) ?? null;
+    },
+
+    async saveRecoverySnapshot(entry) {
+      try {
+        await driver.putRecovery(entry);
+        const all = await loadAllValidRecovery();
+        if (all.length > MAX_RECOVERY_SNAPSHOTS) {
+          const surplus = all.slice(MAX_RECOVERY_SNAPSHOTS);
+          for (const old of surplus) {
+            await driver.deleteRecovery(old.meta.id);
+          }
+          return all.slice(0, MAX_RECOVERY_SNAPSHOTS).map((x) => x.meta);
+        }
+        return all.map((x) => x.meta);
+      } catch (err) {
+        console.warn('[nested-tabs] Failed to save recovery snapshot:', err);
+        return this.listRecoveryMetas();
+      }
+    },
+
+    async deleteRecoverySnapshot(id) {
+      try {
+        await driver.deleteRecovery(id);
+      } catch (err) {
+        console.warn('[nested-tabs] Failed to delete recovery snapshot:', err);
+      }
+      return this.listRecoveryMetas();
+    },
+  };
+}
+
+export function createIdbWorkspacePersistence(
+  openDbImpl: typeof openDB = openDB,
+): WorkspacePersistence {
+  let dbPromise: Promise<IDBPDatabase> | null = null;
+
+  function getDb(): Promise<IDBPDatabase> {
+    if (!dbPromise) {
+      const pending = openDbImpl(DB_NAME, DB_VERSION, {
+        upgrade(db) {
+          if (!db.objectStoreNames.contains(STORE_STATE)) {
+            db.createObjectStore(STORE_STATE);
+          }
+          if (!db.objectStoreNames.contains(STORE_RECOVERY)) {
+            db.createObjectStore(STORE_RECOVERY, { keyPath: 'meta.id' });
+          }
+        },
+        terminated() {
+          if (dbPromise === pending) {
+            dbPromise = null;
+          }
+        },
+      }).catch((err) => {
+        if (dbPromise === pending) {
+          dbPromise = null;
+        }
+        throw err;
+      });
+      dbPromise = pending;
+    }
+    return dbPromise;
+  }
+
+  if (typeof indexedDB === 'undefined') {
+    return createWorkspacePersistence({
+      getLatest: async () => null,
+      putLatest: async () => {},
+      listRecovery: async () => [],
+      getRecoveryById: async () => undefined,
+      putRecovery: async () => {},
+      deleteRecovery: async () => {},
+    });
+  }
+
+  return createWorkspacePersistence({
+    async getLatest() {
+      const db = await getDb();
+      return db.get(STORE_STATE, LATEST_KEY);
+    },
+    async putLatest(snapshot) {
+      const db = await getDb();
+      await db.put(STORE_STATE, snapshot, LATEST_KEY);
+    },
+    async listRecovery() {
+      const db = await getDb();
+      return db.getAll(STORE_RECOVERY);
+    },
+    async getRecoveryById(id) {
+      const db = await getDb();
+      return db.get(STORE_RECOVERY, id);
+    },
+    async putRecovery(entry) {
+      const db = await getDb();
+      await db.put(STORE_RECOVERY, entry);
+    },
+    async deleteRecovery(id) {
+      const db = await getDb();
+      await db.delete(STORE_RECOVERY, id);
+    },
+  });
+}

@@ -1,0 +1,481 @@
+.root {
+  width: 420px;
+  height: 560px;
+  display: flex;
+  flex-direction: column;
+  background: var(--nt-card);
+  color: var(--nt-fg);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--nt-secondary);
+  border-bottom: 1px solid var(--nt-border);
+  flex-shrink: 0;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brandTitle {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-card);
+  color: var(--nt-muted-fg);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pillWarn {
+  color: var(--nt-warning);
+  border-color: color-mix(in srgb, var(--nt-warning) 45%, transparent);
+}
+
+.pillShared {
+  color: var(--nt-grp-purple);
+  border-color: color-mix(in srgb, var(--nt-grp-purple) 45%, transparent);
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.recoveryBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--nt-info) 12%, var(--nt-card));
+  color: var(--nt-fg);
+  border-bottom: 1px solid color-mix(in srgb, var(--nt-info) 35%, var(--nt-border));
+  flex-shrink: 0;
+}
+
+.bannerBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bannerBtn {
+  appearance: none;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-card);
+  color: var(--nt-fg);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.bannerBtnPrimary {
+  background: var(--nt-primary);
+  border-color: var(--nt-primary);
+  color: var(--nt-primary-fg);
+}
+
+.bannerBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.renameInput {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--nt-ring);
+  border-radius: 4px;
+  background: var(--nt-card);
+  color: var(--nt-fg);
+  font-family: inherit;
+  font-size: var(--nt-font-size);
+  outline: none;
+}
+
+.ancestorHint {
+  font-size: 10px;
+  color: var(--nt-muted-fg);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.iconBtn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nt-muted-fg);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.iconBtn:hover {
+  color: var(--nt-fg);
+  background: var(--nt-hover-surface);
+}
+
+.iconBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.errorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  background: color-mix(in srgb, var(--nt-danger) 14%, var(--nt-card));
+  color: var(--nt-danger);
+  border-bottom: 1px solid color-mix(in srgb, var(--nt-danger) 35%, var(--nt-border));
+  flex-shrink: 0;
+}
+
+.searchBar {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--nt-border);
+  flex-shrink: 0;
+}
+
+.searchBox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--nt-secondary);
+  border: 1px solid var(--nt-border);
+  color: var(--nt-muted-fg);
+}
+
+.searchBox:focus-within {
+  border-color: var(--nt-ring);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nt-fg);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.kbd {
+  font-family: var(--nt-mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid var(--nt-border);
+  border-radius: 4px;
+  color: var(--nt-muted-fg);
+}
+
+.pinnedStrip {
+  display: flex;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--nt-border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.pinBtn {
+  appearance: none;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-secondary);
+  color: var(--nt-secondary-fg);
+  border-radius: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-family: inherit;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 110px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pinBtn:hover {
+  background: var(--nt-hover-surface);
+  color: var(--nt-fg);
+}
+
+.pinBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.pinBtnActive {
+  background: var(--nt-accent-surface);
+  border-color: color-mix(in srgb, var(--nt-primary) 50%, var(--nt-border));
+  color: var(--nt-fg);
+}
+
+.pinLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 6px;
+}
+
+.treeInner {
+  position: relative;
+  width: 100%;
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: var(--nt-row-h);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: var(--nt-font-size);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.row:hover {
+  background: var(--nt-hover-surface);
+}
+
+.row:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--nt-ring);
+}
+
+.rowGroup {
+  font-weight: 600;
+}
+
+.rowActive {
+  background: var(--nt-accent-surface);
+}
+
+.rowActiveBar {
+  box-shadow: inset 2px 0 0 var(--nt-primary);
+  border-radius: 0 6px 6px 0;
+}
+
+.rowDiscarded {
+  opacity: 0.65;
+}
+
+.guides {
+  display: inline-flex;
+  align-self: stretch;
+  flex-shrink: 0;
+}
+
+.guideCol {
+  width: var(--nt-indent);
+  position: relative;
+  flex-shrink: 0;
+}
+
+.guidesVisible .guideCol::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--nt-indent) / 2);
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--nt-border);
+}
+
+.guidesVisible .guideColEmpty::before {
+  display: none;
+}
+
+.chevBtn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--nt-muted-fg);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chevBtn:hover {
+  color: var(--nt-fg);
+  background: var(--nt-hover-surface);
+}
+
+.chevBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.chevSpacer {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.groupDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.favicon {
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.rowTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.hoverOnly {
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.row:hover .hoverOnly,
+.row:focus-within .hoverOnly {
+  opacity: 1;
+}
+
+.alwaysShow {
+  opacity: 1;
+}
+
+.actionBtn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--nt-muted-fg);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.actionBtn:hover {
+  color: var(--nt-fg);
+  background: var(--nt-hover-surface);
+}
+
+.actionBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}
+
+.actionBtnAudible {
+  color: var(--nt-info);
+  opacity: 1;
+}
+
+.emptyState {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--nt-muted-fg);
+  font-size: 12px;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-top: 1px solid var(--nt-border);
+  background: var(--nt-secondary);
+  font-size: 10.5px;
+  color: var(--nt-muted-fg);
+  flex-shrink: 0;
+}

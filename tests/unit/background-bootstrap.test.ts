@@ -1,0 +1,411 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  registerServiceWorkerRuntime,
+  type ChromeRuntimeLike,
+} from '../../src/background/bootstrap';
+import {
+  LOCAL_PREFERENCES_KEY,
+  PORT_NAME,
+  SESSION_BINDINGS_KEY,
+  type ServerMessage,
+} from '../../src/core/protocol';
+import { createWorkspaceController } from '../../src/background/store';
+import type { ChromePlatformAdapter, ChromePortLike } from '../../src/background/chrome-adapter';
+import type { ChromeTabSnapshot } from '../../src/core/types';
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createFakeRuntime(extId = 'ext-self') {
+  const onConnectListeners: Array<(port: ChromePortLike) => void> = [];
+  const onMessageListeners: Array<
+    (raw: unknown, sender: { id?: string }, sendResponse: (resp: unknown) => void) => boolean | void
+  > = [];
+  const tabListeners = {
+    onCreated: [] as Array<() => void>,
+    onRemoved: [] as Array<() => void>,
+    onMoved: [] as Array<() => void>,
+    onAttached: [] as Array<() => void>,
+    onDetached: [] as Array<() => void>,
+    onActivated: [] as Array<() => void>,
+    onUpdated: [] as Array<(tabId: number, changeInfo: Record<string, unknown>) => void>,
+    onReplaced: [] as Array<(addedTabId: number, removedTabId: number) => void>,
+  };
+  const groupListeners = {
+    onCreated: [] as Array<() => void>,
+    onRemoved: [] as Array<() => void>,
+    onMoved: [] as Array<() => void>,
+    onUpdated: [] as Array<() => void>,
+  };
+  const windowListeners = {
+    onCreated: [] as Array<() => void>,
+    onRemoved: [] as Array<() => void>,
+    onFocusChanged: [] as Array<() => void>,
+  };
+  const storageListeners: Array<
+    (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
+  > = [];
+
+  const runtime: ChromeRuntimeLike = {
+    id: extId,
+    onConnect: { addListener: (fn) => onConnectListeners.push(fn) },
+    onMessage: { addListener: (fn) => onMessageListeners.push(fn) },
+    tabs: {
+      onCreated: { addListener: (fn) => tabListeners.onCreated.push(fn) },
+      onRemoved: { addListener: (fn) => tabListeners.onRemoved.push(fn) },
+      onMoved: { addListener: (fn) => tabListeners.onMoved.push(fn) },
+      onAttached: { addListener: (fn) => tabListeners.onAttached.push(fn) },
+      onDetached: { addListener: (fn) => tabListeners.onDetached.push(fn) },
+      onActivated: { addListener: (fn) => tabListeners.onActivated.push(fn) },
+      onUpdated: { addListener: (fn) => tabListeners.onUpdated.push(fn) },
+      onReplaced: { addListener: (fn) => tabListeners.onReplaced.push(fn) },
+    },
+    tabGroups: {
+      onCreated: { addListener: (fn) => groupListeners.onCreated.push(fn) },
+      onRemoved: { addListener: (fn) => groupListeners.onRemoved.push(fn) },
+      onMoved: { addListener: (fn) => groupListeners.onMoved.push(fn) },
+      onUpdated: { addListener: (fn) => groupListeners.onUpdated.push(fn) },
+    },
+    windows: {
+      onCreated: { addListener: (fn) => windowListeners.onCreated.push(fn) },
+      onRemoved: { addListener: (fn) => windowListeners.onRemoved.push(fn) },
+      onFocusChanged: { addListener: (fn) => windowListeners.onFocusChanged.push(fn) },
+    },
+    storage: {
+      onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+  };
+
+  function connectPort(name = PORT_NAME) {
+    const sent: ServerMessage[] = [];
+    const msgListeners: Array<(msg: unknown) => void> = [];
+    const discListeners: Array<() => void> = [];
+    let msgListenerCountAtConnect = 0;
+    let discListenerCountAtConnect = 0;
+    let disconnected = false;
+
+    const port: ChromePortLike = {
+      name,
+      postMessage(msg) {
+        if (disconnected) throw new Error('Port disconnected');
+        sent.push(msg);
+      },
+      onMessage: { addListener: (fn) => msgListeners.push(fn) },
+      onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+    };
+
+    onConnectListeners.forEach((fn) => fn(port));
+    msgListenerCountAtConnect = msgListeners.length;
+    discListenerCountAtConnect = discListeners.length;
+
+    return {
+      port,
+      sent,
+      msgListenerCountAtConnect,
+      discListenerCountAtConnect,
+      send(raw: unknown) {
+        msgListeners.forEach((fn) => fn(raw));
+      },
+      disconnect() {
+        disconnected = true;
+        discListeners.forEach((fn) => fn());
+      },
+    };
+  }
+
+  function sendRuntimeMessage(raw: unknown, senderId = extId) {
+    return new Promise<{ handled: boolean; response: unknown }>((resolve) => {
+      let handled = false;
+      for (const fn of onMessageListeners) {
+        const ret = fn(raw, { id: senderId }, (resp) => resolve({ handled: true, response: resp }));
+        if (ret) handled = true;
+      }
+      if (!handled) resolve({ handled: false, response: undefined });
+    });
+  }
+
+  return { runtime, connectPort, sendRuntimeMessage, tabListeners };
+}
+
+function createControllableAdapter() {
+  const local = new Map<string, unknown>();
+  const session = new Map<string, unknown>();
+  const tabs: ChromeTabSnapshot[] = [
+    { id: 1, windowId: 1, index: 0, title: 'Tab 1', url: 'https://one.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+  ];
+  let getTabsGate: Promise<ChromeTabSnapshot[]> | null = null;
+  let now = 1000;
+
+  const adapter: ChromePlatformAdapter = {
+    getWindows: async () => [{ id: 1, focused: true }],
+    getTabs: async () => (getTabsGate ? getTabsGate : tabs.map((t) => ({ ...t }))),
+    getTabGroups: async () => [],
+    getLocalStorage: async (k) => local.get(k),
+    setLocalStorage: async (k, val) => {
+      local.set(k, val);
+    },
+    getSessionStorage: async (k) => session.get(k),
+    setSessionStorage: async (k, val) => {
+      session.set(k, val);
+    },
+    activateTab: vi.fn(async () => {}),
+    toggleMuteTab: vi.fn(async () => {}),
+    closeTab: vi.fn(async () => {}),
+    updateTabGroup: vi.fn(async () => {}),
+    now: () => ++now,
+  };
+
+  return {
+    adapter,
+    local,
+    session,
+    tabs,
+    setGetTabsGate(p: Promise<ChromeTabSnapshot[]> | null) {
+      getTabsGate = p;
+    },
+  };
+}
+
+describe('registerServiceWorkerRuntime', () => {
+  it('attaches port listeners synchronously on cold-start and delivers buffered subscribe + commands', async () => {
+    const fake = createControllableAdapter();
+    const gate = deferred<ChromeTabSnapshot[]>();
+    fake.setGetTabsGate(gate.promise);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+
+    registerServiceWorkerRuntime(rt.runtime, controller);
+
+    const earlyPort = rt.connectPort();
+    expect(earlyPort.msgListenerCountAtConnect).toBe(1);
+    expect(earlyPort.discListenerCountAtConnect).toBe(1);
+
+    earlyPort.send({ type: 'subscribe' });
+    earlyPort.send({
+      type: 'command',
+      commandId: 'c-early',
+      payload: { type: 'activateTab', tabId: 1, windowId: 1 },
+    });
+
+    // Disconnect a second early port before hydration completes — must never receive snapshot
+    const deadPort = rt.connectPort();
+    deadPort.send({ type: 'subscribe' });
+    deadPort.disconnect();
+
+    gate.resolve(fake.tabs);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(earlyPort.sent.some((m) => m.type === 'snapshot')).toBe(true);
+    expect(earlyPort.sent.some((m) => m.type === 'ack' && m.commandId === 'c-early' && m.ok)).toBe(true);
+    expect(deadPort.sent).toEqual([]);
+  });
+
+  it('applies pre-hydration tabs.onReplaced before initial reconcile pruning', async () => {
+    const fake = createControllableAdapter();
+    fake.session.set(SESSION_BINDINGS_KEY, {
+      tabToNodeId: { '1': 'durable-node-1' },
+      groupToNodeId: {},
+    });
+    const gate = deferred<ChromeTabSnapshot[]>();
+    fake.setGetTabsGate(gate.promise);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+
+    registerServiceWorkerRuntime(rt.runtime, controller);
+
+    // Tab 1 replaced with tab 42 while hydration is still in flight
+    rt.tabListeners.onReplaced.forEach((fn) => fn(42, 1));
+    gate.resolve([
+      { id: 42, windowId: 1, index: 0, title: 'Replaced', url: 'https://one.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+    ]);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(controller.getState().windows[0]?.ungrouped[0]?.nodeId).toBe('durable-node-1');
+  });
+
+  it('returns HYDRATION_FAILED instead of overwriting preferences on hydrate failure, then retries cleanly', async () => {
+    const fake = createControllableAdapter();
+    fake.local.set(LOCAL_PREFERENCES_KEY, { appearance: { density: 'comfortable', theme: 'light' } });
+    fake.setGetTabsGate(Promise.reject(new Error('tabs unavailable')));
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+
+    registerServiceWorkerRuntime(rt.runtime, controller);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const failed = await rt.sendRuntimeMessage({
+      type: 'command',
+      commandId: 'c-fail',
+      payload: { type: 'updatePreferences', patch: { appearance: { density: 'ultra' } } },
+    });
+    expect(failed.handled).toBe(true);
+    expect(failed.response).toMatchObject({
+      type: 'ack',
+      commandId: 'c-fail',
+      ok: false,
+      error: { code: 'HYDRATION_FAILED' },
+    });
+    // Original stored prefs MUST remain untouched
+    expect(fake.local.get(LOCAL_PREFERENCES_KEY)).toEqual({
+      appearance: { density: 'comfortable', theme: 'light' },
+    });
+
+    // Now storage/tabs recover; next command retries hydration and preserves theme: 'light'
+    fake.setGetTabsGate(null);
+    const recovered = await rt.sendRuntimeMessage({
+      type: 'command',
+      commandId: 'c-ok',
+      payload: { type: 'updatePreferences', patch: { appearance: { density: 'ultra' } } },
+    });
+    expect(recovered.response).toMatchObject({
+      type: 'ack',
+      commandId: 'c-ok',
+      ok: true,
+    });
+    expect(controller.getState().preferences.appearance.density).toBe('ultra');
+    expect(controller.getState().preferences.appearance.theme).toBe('light');
+  });
+
+  it('ignores runtime messages from foreign sender IDs', async () => {
+    const fake = createControllableAdapter();
+    const controller = createWorkspaceController(fake.adapter);
+    const rt = createFakeRuntime('ext-self');
+    registerServiceWorkerRuntime(rt.runtime, controller);
+
+    const foreign = await rt.sendRuntimeMessage(
+      { type: 'command', commandId: 'c-foreign', payload: { type: 'resync' } },
+      'ext-other',
+    );
+    expect(foreign.handled).toBe(false);
+  });
+
+  it('drains tabs.onReplaced arriving during initial reconcile and flushes eventBuffer on port-triggered recovery', async () => {
+    const fake = createControllableAdapter();
+    fake.session.set(SESSION_BINDINGS_KEY, {
+      tabToNodeId: { '1': 'durable-during-reconcile' },
+      groupToNodeId: {},
+    });
+    const gate = deferred<ChromeTabSnapshot[]>();
+    let firstCall = true;
+    fake.adapter.getTabs = async () => {
+      if (firstCall) {
+        firstCall = false;
+        return gate.promise;
+      }
+      return [
+        { id: 77, windowId: 1, index: 0, title: 'Replaced Late', url: 'https://one.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ];
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+    registerServiceWorkerRuntime(rt.runtime, controller);
+
+    // Trigger tabs.onReplaced right as initial reconcile resolves its getTabs await
+    const origSetSession = fake.adapter.setSessionStorage;
+    const sessionGate = deferred<void>();
+    let blockedOnce = false;
+    fake.adapter.setSessionStorage = async (k, val) => {
+      if (!blockedOnce && k === 'nt_bindings_v1') {
+        blockedOnce = true;
+        await sessionGate.promise;
+      }
+      return origSetSession(k, val);
+    };
+
+    gate.resolve([
+      { id: 1, windowId: 1, index: 0, title: 'Old', url: 'https://one.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+    ]);
+    await new Promise((r) => setTimeout(r, 10));
+    // Now reconcileFromChromeLocked is suspended at setSessionStorage while hydrationState !== 'ready'
+    rt.tabListeners.onReplaced.forEach((fn) => fn(77, 1));
+    sessionGate.resolve();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(controller.getState().windows[0]?.ungrouped[0]?.nodeId).toBe('durable-during-reconcile');
+
+    // Also confirm port-triggered recovery after initial failure flushes buffered Chrome events
+    const fake2 = createControllableAdapter();
+    let failHydrate = true;
+    const origGetTabs2 = fake2.adapter.getTabs;
+    fake2.adapter.getTabs = async () => {
+      if (failHydrate) throw new Error('boot fail');
+      return origGetTabs2();
+    };
+    const controller2 = createWorkspaceController(fake2.adapter, { coalesceMs: 10 });
+    const rt2 = createFakeRuntime();
+    registerServiceWorkerRuntime(rt2.runtime, controller2);
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Buffer a created event while hydration is failed
+    rt2.tabListeners.onCreated.forEach((fn) => fn());
+    fake2.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Buffered Tab',
+      url: 'https://two.example',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    failHydrate = false;
+    const p = rt2.connectPort();
+    p.send({ type: 'subscribe' });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(controller2.getState().windows[0]?.ungrouped).toHaveLength(2);
+  });
+
+  it('wires webNavigation.onCreatedNavigationTarget synchronously during cold-start hydration', async () => {
+    const navListeners: Array<(details: { sourceTabId: number; tabId: number }) => void> = [];
+    const fake = createControllableAdapter();
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? 99;
+    };
+    const gate = deferred<ChromeTabSnapshot[]>();
+    fake.setGetTabsGate(gate.promise);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+    rt.runtime.webNavigation = {
+      onCreatedNavigationTarget: { addListener: (fn) => navListeners.push(fn) },
+    };
+
+    registerServiceWorkerRuntime(rt.runtime, controller);
+    expect(navListeners).toHaveLength(1);
+
+    // Fire opener event before hydration finishes
+    navListeners[0]!({ sourceTabId: 1, tabId: 2 });
+    fake.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Child',
+      url: 'https://child.example',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    gate.resolve(fake.tabs);
+    fake.setGetTabsGate(null);
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(controller.getState().windows[0]?.ungrouped[0]?.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([2]);
+  });
+});

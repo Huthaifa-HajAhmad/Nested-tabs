@@ -1,0 +1,179 @@
+import type { ServerMessage } from '../core/protocol';
+import type { ChromeGroupSnapshot, ChromeTabSnapshot, TabGroupColor } from '../core/types';
+
+export interface ChromePortLike {
+  name: string;
+  postMessage(msg: ServerMessage): void;
+  onMessage: { addListener(fn: (msg: unknown) => void): void };
+  onDisconnect: { addListener(fn: () => void): void };
+}
+
+export interface ChromePlatformAdapter {
+  getWindows(): Promise<Array<{ id: number; focused: boolean }>>;
+  getTabs(): Promise<ChromeTabSnapshot[]>;
+  getTabGroups(): Promise<ChromeGroupSnapshot[]>;
+  getTabGroup?(groupId: number): Promise<ChromeGroupSnapshot | null>;
+  getLocalStorage(key: string): Promise<unknown>;
+  setLocalStorage(key: string, value: unknown): Promise<void>;
+  getSessionStorage(key: string): Promise<unknown>;
+  setSessionStorage(key: string, value: unknown): Promise<void>;
+  activateTab(tabId: number, windowId: number): Promise<void>;
+  toggleMuteTab(tabId: number): Promise<void>;
+  closeTab(tabId: number): Promise<void>;
+  closeTabs?(tabIds: number[]): Promise<void>;
+  moveTab?(tabId: number, index: number): Promise<void>;
+  groupTabs?(tabIds: number[], groupId?: number): Promise<number>;
+  ungroupTabs?(tabIds: number[]): Promise<void>;
+  createTab?(props: { windowId?: number; url: string; active?: boolean }): Promise<ChromeTabSnapshot>;
+  updateTabGroup(groupId: number, props: { collapsed: boolean }): Promise<void>;
+  updateTabGroupMeta?(
+    groupId: number,
+    props: { title?: string; color?: TabGroupColor; collapsed?: boolean },
+  ): Promise<void>;
+  now(): number;
+}
+
+const MAX_DATA_FAVICON_LENGTH = 16_384;
+
+export function sanitizeFavIconUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  if (raw.startsWith('data:image/')) {
+    return raw.length <= MAX_DATA_FAVICON_LENGTH ? raw : undefined;
+  }
+  if (raw.startsWith('https://')) {
+    return raw;
+  }
+  return undefined;
+}
+
+function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
+  const splitViewId = (tab as chrome.tabs.Tab & { splitViewId?: number }).splitViewId;
+  const favIconUrl = sanitizeFavIconUrl(tab.favIconUrl);
+  const snapshot: ChromeTabSnapshot = {
+    id: tab.id ?? -1,
+    windowId: tab.windowId,
+    index: tab.index,
+    title: tab.title ?? '',
+    url: tab.url ?? tab.pendingUrl ?? '',
+    pinned: Boolean(tab.pinned),
+    active: Boolean(tab.active),
+    groupId: typeof tab.groupId === 'number' ? tab.groupId : -1,
+    audible: Boolean(tab.audible),
+    muted: Boolean(tab.mutedInfo?.muted),
+    discarded: Boolean(tab.discarded),
+  };
+  if (favIconUrl) {
+    snapshot.favIconUrl = favIconUrl;
+  }
+  if (typeof splitViewId === 'number' && splitViewId !== -1) {
+    snapshot.splitViewId = splitViewId;
+  }
+  if (typeof tab.openerTabId === 'number') {
+    snapshot.openerTabId = tab.openerTabId;
+  }
+  return snapshot;
+}
+
+function mapChromeGroup(group: chrome.tabGroups.TabGroup): ChromeGroupSnapshot {
+  const shared = (group as chrome.tabGroups.TabGroup & { shared?: boolean }).shared;
+  return {
+    id: group.id,
+    windowId: group.windowId,
+    title: group.title ?? '',
+    color: group.color,
+    collapsed: Boolean(group.collapsed),
+    shared: Boolean(shared),
+  };
+}
+
+export function createChromePlatformAdapter(): ChromePlatformAdapter {
+  return {
+    async getWindows() {
+      const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+      return windows
+        .filter((w): w is chrome.windows.Window & { id: number } => typeof w.id === 'number')
+        .map((w) => ({ id: w.id, focused: Boolean(w.focused) }));
+    },
+    async getTabs() {
+      const tabs = await chrome.tabs.query({});
+      return tabs.filter((t) => typeof t.id === 'number').map(mapChromeTab);
+    },
+    async getTabGroups() {
+      if (!chrome.tabGroups?.query) return [];
+      const groups = await chrome.tabGroups.query({});
+      return groups.map(mapChromeGroup);
+    },
+    async getTabGroup(groupId) {
+      if (!chrome.tabGroups?.get) return null;
+      try {
+        const group = await chrome.tabGroups.get(groupId);
+        return mapChromeGroup(group);
+      } catch {
+        return null;
+      }
+    },
+    async getLocalStorage(key) {
+      const out = await chrome.storage.local.get(key);
+      return out[key];
+    },
+    async setLocalStorage(key, value) {
+      await chrome.storage.local.set({ [key]: value });
+    },
+    async getSessionStorage(key) {
+      const sessionArea = chrome.storage.session;
+      if (!sessionArea) return undefined;
+      const out = await sessionArea.get(key);
+      return out[key];
+    },
+    async setSessionStorage(key, value) {
+      const sessionArea = chrome.storage.session;
+      if (!sessionArea) return;
+      await sessionArea.set({ [key]: value });
+    },
+    async activateTab(tabId, windowId) {
+      await chrome.windows.update(windowId, { focused: true });
+      await chrome.tabs.update(tabId, { active: true });
+    },
+    async toggleMuteTab(tabId) {
+      const tab = await chrome.tabs.get(tabId);
+      await chrome.tabs.update(tabId, { muted: !tab.mutedInfo?.muted });
+    },
+    async closeTab(tabId) {
+      await chrome.tabs.remove(tabId);
+    },
+    async closeTabs(tabIds) {
+      if (tabIds.length === 0) return;
+      await chrome.tabs.remove(tabIds);
+    },
+    async moveTab(tabId, index) {
+      await chrome.tabs.move(tabId, { index });
+    },
+    async groupTabs(tabIds, groupId) {
+      if (tabIds.length === 0) return -1;
+      const ids = tabIds as [number, ...number[]];
+      if (groupId !== undefined) {
+        return chrome.tabs.group({ tabIds: ids, groupId });
+      }
+      return chrome.tabs.group({ tabIds: ids });
+    },
+    async ungroupTabs(tabIds) {
+      if (tabIds.length === 0) return;
+      await chrome.tabs.ungroup(tabIds as [number, ...number[]]);
+    },
+    async createTab(props) {
+      const tab = await chrome.tabs.create({
+        ...(props.windowId !== undefined ? { windowId: props.windowId } : {}),
+        url: props.url,
+        active: Boolean(props.active),
+      });
+      return mapChromeTab(tab);
+    },
+    async updateTabGroup(groupId, props) {
+      await chrome.tabGroups.update(groupId, props);
+    },
+    async updateTabGroupMeta(groupId, props) {
+      await chrome.tabGroups.update(groupId, props);
+    },
+    now: () => Date.now(),
+  };
+}

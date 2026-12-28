@@ -1,0 +1,507 @@
+import { act, render, screen, fireEvent } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PREFERENCES } from '../../src/core/schemas';
+import type { WorkspaceState } from '../../src/core/types';
+import { OptionsApp } from '../../src/options/OptionsApp';
+import { PopupApp } from '../../src/popup/PopupApp';
+import type { WorkspaceClientStore } from '../../src/ui/client-store';
+
+function createMockStore(state: WorkspaceState) {
+  const sendCommand = vi.fn(async () => ({ ok: true, revision: state.revision + 1 }));
+  const openOptionsPage = vi.fn();
+  const clearError = vi.fn();
+  let current = {
+    state,
+    connectionState: 'connected' as const,
+    lastError: null as string | null,
+  };
+  const listeners = new Set<() => void>();
+
+  const store: WorkspaceClientStore = {
+    start: vi.fn(),
+    dispose: vi.fn(),
+    getSnapshot: () => current,
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    sendCommand,
+    clearError,
+    openOptionsPage,
+  };
+
+  return {
+    store,
+    sendCommand,
+    clearError,
+    openOptionsPage,
+    setState(next: WorkspaceState) {
+      current = { ...current, state: next };
+      listeners.forEach((fn) => fn());
+    },
+    setError(msg: string | null) {
+      current = { ...current, lastError: msg };
+      listeners.forEach((fn) => fn());
+    },
+  };
+}
+
+function makeSampleState(): WorkspaceState {
+  return {
+    revision: 1,
+    lastUpdatedAt: 1700000000000,
+    preferences: DEFAULT_PREFERENCES,
+    windows: [
+      {
+        windowId: 1,
+        focused: true,
+        pinnedTabs: [
+          { nodeId: 'p-1', tabId: 1, title: 'Mail', url: 'https://mail.example', active: false, audible: false, muted: false, discarded: false },
+        ],
+        groups: [
+          {
+            nodeId: 'g-res',
+            kind: 'group',
+            chromeGroupId: 10,
+            title: 'Research',
+            color: 'cyan',
+            collapsed: false,
+            shared: false,
+            children: [
+              {
+                nodeId: 'f-lit',
+                kind: 'folder',
+                title: 'Lit Review',
+                collapsed: false,
+                children: [
+                  {
+                    nodeId: 't-101',
+                    kind: 'tab',
+                    tabId: 101,
+                    title: 'PubMed Tree Study',
+                    url: 'https://pubmed.example/1',
+                    active: true,
+                    audible: true,
+                    muted: false,
+                    discarded: false,
+                    collapsed: false,
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            nodeId: 'g-sh',
+            kind: 'group',
+            chromeGroupId: 20,
+            title: 'Team Sprint',
+            color: 'purple',
+            collapsed: true,
+            shared: true,
+            children: [
+              {
+                nodeId: 't-201',
+                kind: 'tab',
+                tabId: 201,
+                title: 'Roadmap Doc',
+                url: 'https://docs.example/rm',
+                active: false,
+                audible: false,
+                muted: false,
+                discarded: false,
+                collapsed: false,
+                children: [],
+              },
+            ],
+          },
+        ],
+        ungrouped: [
+          {
+            nodeId: 't-301',
+            kind: 'tab',
+            tabId: 301,
+            title: 'Valibot Schema',
+            url: 'https://valibot.dev',
+            active: false,
+            audible: false,
+            muted: false,
+            discarded: false,
+            collapsed: false,
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+describe('PopupApp', () => {
+  it('renders pinned strip, groups, Shared badge, nested virtual rows, and Ungrouped section', () => {
+    const mock = createMockStore(makeSampleState());
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    expect(screen.getByRole('button', { name: /Mail/i })).toBeInTheDocument();
+    expect(screen.getByText('Research')).toBeInTheDocument();
+    expect(screen.getByText('Lit Review')).toBeInTheDocument();
+    expect(screen.getByText('PubMed Tree Study')).toBeInTheDocument();
+    expect(screen.getByText('Team Sprint')).toBeInTheDocument();
+    expect(screen.getByText('Shared')).toBeInTheDocument();
+    expect(screen.getByText('Ungrouped')).toBeInTheDocument();
+    expect(screen.getByText('Valibot Schema')).toBeInTheDocument();
+  });
+
+  it('focuses search with /, filters keeping ancestor groups, and displays empty state', () => {
+    const mock = createMockStore(makeSampleState());
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const search = screen.getByRole('searchbox', { name: /search/i });
+    fireEvent.keyDown(window, { key: '/' });
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: 'roadmap' } });
+    const searchItems = screen.getAllByRole('treeitem');
+    expect(searchItems[0]).toHaveAttribute('aria-level', '1');
+    expect(searchItems[0]).toHaveTextContent('Team Sprint');
+    expect(screen.getByText('Roadmap Doc')).toBeInTheDocument();
+    expect(screen.queryByText('Valibot Schema')).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: 'zzzz-no-match' } });
+    expect(screen.getByText(/no matching tabs or groups/i)).toBeInTheDocument();
+  });
+
+  it('supports WAI-ARIA treeview keyboard navigation and actions', () => {
+    const mock = createMockStore(makeSampleState());
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const items = screen.getAllByRole('treeitem');
+    items[0]!.focus();
+    expect(items[0]).toHaveFocus();
+
+    fireEvent.keyDown(items[0]!, { key: 'ArrowDown' });
+    const afterDown = screen.getAllByRole('treeitem');
+    expect(afterDown[1]).toHaveAttribute('tabindex', '0');
+    expect(afterDown[1]).toHaveFocus();
+
+    fireEvent.keyDown(afterDown[1]!, { key: 'ArrowLeft' });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleNodeCollapse',
+      nodeId: 'f-lit',
+      collapsed: true,
+    });
+
+    // Inner tree action buttons must not steal tabIndex stops or trigger ArrowLeft row collapse
+    const collapseResBtn = screen.getByRole('button', { name: /collapse research/i });
+    expect(collapseResBtn).toHaveAttribute('tabindex', '-1');
+    mock.sendCommand.mockClear();
+    fireEvent.keyDown(collapseResBtn, { key: 'ArrowLeft' });
+    expect(mock.sendCommand).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /collapse ungrouped/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleNodeCollapse',
+      nodeId: 'sec-ungrouped-1',
+      collapsed: true,
+    });
+
+    fireEvent.keyDown(afterDown[1]!, { key: 'End' });
+    const atEnd = screen.getAllByRole('treeitem');
+    expect(atEnd[atEnd.length - 1]).toHaveAttribute('tabindex', '0');
+    expect(atEnd[atEnd.length - 1]).toHaveFocus();
+
+    fireEvent.keyDown(atEnd[atEnd.length - 1]!, { key: 'Enter' });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'activateTab',
+      tabId: 301,
+      windowId: 1,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /collapse research/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 10,
+      collapsed: true,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /mute pubmed/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleMuteTab',
+      tabId: 101,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /close valibot/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'closeTab',
+      tabId: 301,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /open decision studio/i }));
+    expect(mock.openOptionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('virtualizes 500 tabs to fewer than 60 mounted treeitem DOM nodes', async () => {
+    const manyTabs = Array.from({ length: 500 }, (_, i) => ({
+      nodeId: `t-${i}`,
+      kind: 'tab' as const,
+      tabId: i + 1,
+      title: `Tab ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      active: i === 0,
+      audible: false,
+      muted: false,
+      discarded: false,
+      collapsed: false,
+      children: [],
+    }));
+    const state: WorkspaceState = {
+      revision: 1,
+      lastUpdatedAt: 1700000000000,
+      preferences: DEFAULT_PREFERENCES,
+      windows: [{ windowId: 1, focused: true, pinnedTabs: [], groups: [], ungrouped: manyTabs }],
+    };
+
+    const mock = createMockStore(state);
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const renderedItems = screen.getAllByRole('treeitem');
+    expect(renderedItems.length).toBeGreaterThan(0);
+    expect(renderedItems.length).toBeLessThan(60);
+
+    // Pressing End must scroll, mount, and focus Tab 500 while staying virtualized
+    renderedItems[0]!.focus();
+    fireEvent.keyDown(renderedItems[0]!, { key: 'End' });
+    const target = await screen.findByRole('treeitem', { name: /Tab 500/i });
+    expect(target).toHaveFocus();
+    expect(screen.getAllByRole('treeitem').length).toBeLessThan(60);
+
+    // Clearing a pending offscreen focus target via search must not steal focus back later
+    fireEvent.keyDown(target, { key: 'Home' });
+    const search = screen.getByRole('searchbox', { name: /search/i });
+    search.focus();
+    fireEvent.change(search, { target: { value: 'Tab 500' } });
+    fireEvent.change(search, { target: { value: '' } });
+    expect(search).toHaveFocus();
+  });
+
+  it('falls back cleanly when a favicon fails to load', () => {
+    const state = makeSampleState();
+    const firstUngrouped = state.windows[0]!.ungrouped[0]!;
+    if (firstUngrouped.kind === 'tab') {
+      firstUngrouped.favIconUrl = 'https://broken.example/favicon.ico';
+    }
+    const mock = createMockStore(state);
+    const { container } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const img = container.querySelector('img[src="https://broken.example/favicon.ico"]');
+    expect(img).not.toBeNull();
+    fireEvent.error(img!);
+    expect(container.querySelector('img[src="https://broken.example/favicon.ico"]')).toBeNull();
+  });
+});
+
+describe('OptionsApp', () => {
+  it('renders Studio nav sections, vertical tablist navigation, error banner, and dispatches updatePreferences', () => {
+    const mock = createMockStore(makeSampleState());
+    render(<OptionsApp store={mock.store} />);
+
+    const tablist = screen.getByRole('tablist');
+    expect(tablist).toHaveAttribute('aria-orientation', 'vertical');
+
+    const appearanceTab = screen.getByRole('tab', { name: /appearance/i });
+    const treeTab = screen.getByRole('tab', { name: /tree & worker/i });
+    expect(appearanceTab).toBeInTheDocument();
+    expect(treeTab).toBeInTheDocument();
+
+    appearanceTab.focus();
+    fireEvent.keyDown(appearanceTab, { key: 'ArrowDown' });
+    expect(treeTab).toHaveFocus();
+
+    fireEvent.keyDown(treeTab, { key: 'Home' });
+    expect(appearanceTab).toHaveFocus();
+
+    act(() => {
+      mock.setError('Cannot modify shared group');
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Cannot modify shared group');
+    fireEvent.click(screen.getByRole('button', { name: /dismiss error/i }));
+    expect(mock.clearError).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/focus mode/i)).toBeInTheDocument();
+    expect(screen.getByText(/grouping rules/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /32px/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { appearance: { density: 'comfortable' } },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^light$/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { appearance: { theme: 'light' } },
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /tree & worker/i }));
+    fireEvent.click(screen.getByRole('button', { name: /close entire subtree/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { behavior: { closeParentPolicy: 'close-subtree' } },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /flat/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { behavior: { nestUnderOpener: false } },
+    });
+  });
+
+  it('supports v0.2 folder CRUD, indent/outdent, closeSubtree, omni-search Escape/ArrowDown/breadcrumbs, and recovery banner', async () => {
+    const state = makeSampleState();
+    state.preferences = {
+      ...state.preferences,
+      behavior: { closeParentPolicy: 'close-subtree', nestUnderOpener: true },
+    };
+    state.windows[0]!.groups[0]!.children[0]!.children[0]!.children = [
+      {
+        nodeId: 't-grandchild',
+        kind: 'tab',
+        tabId: 102,
+        title: 'Nested Notes',
+        url: 'https://notes.example/deep',
+        active: false,
+        audible: false,
+        muted: false,
+        discarded: false,
+        collapsed: false,
+        children: [],
+      },
+    ];
+    state.recoverySnapshots = [
+      {
+        id: 'snap-1',
+        createdAt: 1700000000000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 6,
+        folderCount: 2,
+      },
+    ];
+
+    const mock = createMockStore(state);
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    // Recovery banner Restore / Dismiss (await each in-flight command so buttons re-enable)
+    expect(screen.getByText(/snapshot available/i)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /restore snapshot/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'restoreRecoverySnapshot',
+      snapshotId: 'snap-1',
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /dismiss snapshot/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'dismissRecoverySnapshot',
+      snapshotId: 'snap-1',
+    });
+
+    // + Folder creates folder under focused node (Research group by default)
+    fireEvent.click(screen.getByRole('button', { name: /new folder/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'createFolder',
+      windowId: 1,
+      parentId: 'g-res',
+      title: 'New folder',
+    });
+
+    // Inline rename folder: Escape cancels without sending renameFolder
+    fireEvent.click(screen.getByRole('button', { name: /rename lit review/i }));
+    const renameInput = screen.getByRole('textbox', { name: /rename folder/i });
+    fireEvent.change(renameInput, { target: { value: 'Temp' } });
+    fireEvent.keyDown(renameInput, { key: 'Escape' });
+    expect(mock.sendCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'renameFolder' }));
+
+    // Inline rename folder: Enter commits renameFolder
+    fireEvent.click(screen.getByRole('button', { name: /rename lit review/i }));
+    const renameInput2 = screen.getByRole('textbox', { name: /rename folder/i });
+    fireEvent.change(renameInput2, { target: { value: 'Papers' } });
+    fireEvent.keyDown(renameInput2, { key: 'Enter' });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'renameFolder',
+      nodeId: 'f-lit',
+      title: 'Papers',
+    });
+
+    // Dissolve folder
+    fireEvent.click(screen.getByRole('button', { name: /remove folder lit review/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'deleteFolder',
+      nodeId: 'f-lit',
+    });
+
+    // Alt+ArrowRight / Alt+ArrowLeft indent & outdent
+    const litRow = screen.getByRole('treeitem', { name: /lit review/i });
+    litRow.focus();
+    fireEvent.keyDown(litRow, { key: 'ArrowRight', altKey: true });
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'indentNode', nodeId: 'f-lit' });
+    fireEvent.keyDown(litRow, { key: 'ArrowLeft', altKey: true });
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'outdentNode', nodeId: 'f-lit' });
+
+    // closeParentPolicy === 'close-subtree' on parent tab dispatches closeSubtree with descriptive aria-label
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Close PubMed Tree Study and nested tabs' }),
+    );
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'closeSubtree', nodeId: 't-101' });
+
+    // Omni-search shows ancestorPath breadcrumb, ArrowDown focuses first row, Escape clears search
+    const search = screen.getByRole('searchbox', { name: /search/i });
+    search.focus();
+    fireEvent.change(search, { target: { value: 'notes.example' } });
+    expect(screen.getByText(/Research › Lit Review › PubMed Tree Study/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('treeitem')[0]).toHaveFocus();
+
+    search.focus();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search).toHaveValue('');
+  });
+
+  it('disables recovery Restore button while in-flight, displays (1 of 2), and uses distinct Options labels', async () => {
+    const state = makeSampleState();
+    state.recoverySnapshots = [
+      { id: 's-1', createdAt: 1700000002000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 4, folderCount: 1 },
+      { id: 's-2', createdAt: 1700000001000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 2, folderCount: 0 },
+    ];
+    let resolveCmd!: () => void;
+    const mock = createMockStore(state);
+    mock.sendCommand.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCmd = () => resolve({ ok: true, revision: 2 });
+        }),
+    );
+
+    const { unmount } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+    expect(screen.getByText(/\(1 of 2\)/)).toBeInTheDocument();
+    const restoreBtn = screen.getByRole('button', { name: /restore snapshot/i });
+    fireEvent.click(restoreBtn);
+    expect(restoreBtn).toBeDisabled();
+    fireEvent.click(restoreBtn);
+    expect(mock.sendCommand).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveCmd();
+    });
+    expect(restoreBtn).not.toBeDisabled();
+    unmount();
+
+    const optMock = createMockStore(state);
+    render(<OptionsApp store={optMock.store} />);
+    fireEvent.click(screen.getByRole('tab', { name: /tree & worker/i }));
+    expect(screen.getByRole('button', { name: /Restore snapshot 1/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Restore snapshot 2/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Dismiss snapshot 1/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Dismiss snapshot 2/i })).toBeInTheDocument();
+  });
+});
