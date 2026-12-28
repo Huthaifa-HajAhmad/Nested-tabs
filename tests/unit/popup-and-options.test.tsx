@@ -562,12 +562,12 @@ describe('OptionsApp', () => {
     const win2Pill = screen.getByRole('button', { name: /Window 2/i });
     fireEvent.click(win2Pill);
     expect(screen.getByText('Second Window Tab')).toBeInTheDocument();
-    expect(screen.getByText(/v0\.3/)).toBeInTheDocument();
+    expect(screen.getByText(/v0\.4/)).toBeInTheDocument();
     unmount();
 
     const optMock = createMockStore(state);
     render(<OptionsApp store={optMock.store} />);
-    expect(screen.getByText(/v0\.3/)).toBeInTheDocument();
+    expect(screen.getByText(/v0\.4/)).toBeInTheDocument();
   });
 
   it('ignores Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y when disabled and ignores Ctrl+Alt+Z (AltGr)', () => {
@@ -587,5 +587,284 @@ describe('OptionsApp', () => {
     render(<PopupApp store={enabledMock.store} currentWindowId={1} />);
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true, altKey: true });
     expect(enabledMock.sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('supports v0.4 Focus Mode toggle, Focus Bar, Keep Open group pins, and dimming', () => {
+    const state = makeSampleState();
+    state.windows[0]!.groups.push({
+      nodeId: 'g-dev',
+      kind: 'group',
+      chromeGroupId: 20,
+      title: 'Development',
+      color: 'blue',
+      collapsed: false,
+      shared: false,
+      children: [
+        {
+          nodeId: 't-201',
+          kind: 'tab',
+          tabId: 201,
+          title: 'PR #42',
+          url: 'https://github.com/acme/repo/pull/42',
+          active: false,
+          audible: false,
+          muted: false,
+          discarded: false,
+          collapsed: false,
+          children: [],
+        },
+      ],
+    });
+    const mock = createMockStore(state);
+    const { rerender } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const focusToggle = screen.getByRole('button', { name: /toggle focus mode/i });
+    expect(focusToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(focusToggle);
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { focus: { enabled: true } },
+    });
+
+    const focusedState = {
+      ...state,
+      preferences: {
+        ...state.preferences,
+        focus: { enabled: true, keepOpenGroupIds: [] },
+      },
+    };
+    const mock2 = createMockStore(focusedState);
+    rerender(<PopupApp store={mock2.store} currentWindowId={1} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent(/Focus:\s*Research/i);
+    fireEvent.click(screen.getByRole('button', { name: /^apply$/i }));
+    expect(mock2.sendCommand).toHaveBeenCalledWith({
+      type: 'applyFocusMode',
+      windowId: 1,
+    });
+
+    const pinBtn = screen.getByRole('button', { name: /Keep Research open in Focus Mode/i });
+    fireEvent.click(pinBtn);
+    expect(mock2.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleGroupKeepOpen',
+      groupNodeId: 'g-res',
+      keepOpen: true,
+    });
+
+    const devRow = screen.getByRole('treeitem', { name: /Development/i });
+    expect(devRow.className).toMatch(/rowFocusDimmed/);
+  });
+
+  it('opens Command Palette via >, Ctrl+K, or button and creates tab in new group with inline title', () => {
+    const state = makeSampleState();
+    const mock = createMockStore(state);
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    // Open via Ctrl+K
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const listbox = screen.getByRole('listbox', { name: /command palette/i });
+    expect(listbox).toBeInTheDocument();
+
+    const search = screen.getByRole('combobox', { name: /search tabs or groups/i });
+    expect(search).toHaveAttribute('aria-activedescendant');
+    expect(search).toHaveAttribute('aria-autocomplete', 'list');
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('tabindex', '-1');
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    const secondDescendant = search.getAttribute('aria-activedescendant');
+    expect(secondDescendant).toBeTruthy();
+
+    // Type inline new group title and press Enter
+    fireEvent.change(search, { target: { value: '> new group: Sprint 14' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'createTabInNewGroup',
+      windowId: 1,
+      title: 'Sprint 14',
+    });
+    expect(search).toHaveValue('');
+    expect(screen.queryByRole('listbox', { name: /command palette/i })).not.toBeInTheDocument();
+
+    // Ctrl+K works even when search input is already focused
+    search.focus();
+    fireEvent.keyDown(search, { key: 'k', ctrlKey: true });
+    expect(screen.getByRole('listbox', { name: /command palette/i })).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: /command palette/i })).not.toBeInTheDocument();
+
+    // Button opens palette and Escape closes it
+    fireEvent.click(screen.getByRole('button', { name: /open command palette/i }));
+    expect(screen.getByRole('listbox', { name: /command palette/i })).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: /command palette/i })).not.toBeInTheDocument();
+  });
+
+  it('renders live Decision Studio Focus Mode panel with Keep Open group pins, shared protection, and stale pin cleanup', () => {
+    const state = makeSampleState();
+    state.preferences = {
+      ...state.preferences,
+      focus: { enabled: false, keepOpenGroupIds: ['g-closed'] },
+    };
+    state.windows[0]!.groups.push({
+      nodeId: 'g-shared',
+      kind: 'group',
+      chromeGroupId: 99,
+      title: 'Team Sync',
+      color: 'purple',
+      collapsed: false,
+      shared: true,
+      children: [],
+    });
+    const mock = createMockStore(state);
+    render(<OptionsApp store={mock.store} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /focus mode/i }));
+    expect(screen.queryByText(/planned for v0\.4/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Protected \(Shared\)/i)).toHaveLength(2);
+    expect(
+      screen.queryByRole('button', { name: /Keep Team Sync open in Focus Mode/i }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /clear stale pins \(1\)/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { focus: { keepOpenGroupIds: [] } },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^on$/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { focus: { enabled: true } },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /apply focus now/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({ type: 'applyFocusMode' });
+
+    fireEvent.click(screen.getByRole('button', { name: /Keep Research open in Focus Mode/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'toggleGroupKeepOpen',
+      groupNodeId: 'g-res',
+      keepOpen: true,
+    });
+  });
+
+  it('renders live Decision Studio Grouping Rules builder with diagnostics, reorder, switch, delete, apply, and URL test preview', async () => {
+    const state = makeSampleState();
+    state.groupingRules = [
+      {
+        id: 'r-1',
+        pattern: 'github.com/acme/*',
+        groupTitle: 'Org',
+        color: 'blue',
+        priority: 1,
+        enabled: true,
+      },
+      {
+        id: 'r-2',
+        pattern: 'github.com/acme/nested-tabs/*',
+        groupTitle: 'Repo',
+        folderTitle: 'PRs',
+        color: 'cyan',
+        priority: 2,
+        enabled: true,
+      },
+      {
+        id: 'r-3',
+        pattern: 'github.com/acme/*',
+        groupTitle: 'Dup',
+        color: 'green',
+        priority: 3,
+        enabled: true,
+      },
+    ];
+    const mock = createMockStore(state);
+    render(<OptionsApp store={mock.store} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /grouping rules/i }));
+    expect(screen.queryByText(/planned for v0\.4/i)).not.toBeInTheDocument();
+
+    expect(screen.getByText('Shadowed by #1')).toBeInTheDocument();
+    expect(screen.getByText('Duplicate of #1')).toBeInTheDocument();
+
+    // Add Rule form parses Development › PR #42
+    fireEvent.change(screen.getByLabelText(/rule url pattern/i), {
+      target: { value: 'figma.com/file/*' },
+    });
+    fireEvent.change(screen.getByLabelText(/target group or folder/i), {
+      target: { value: 'Development › PR #42' },
+    });
+    fireEvent.change(screen.getByLabelText(/target group color/i), {
+      target: { value: 'purple' },
+    });
+    fireEvent.change(screen.getByLabelText(/rule priority/i), {
+      target: { value: '4' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /add rule/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Development',
+      folderTitle: 'PR #42',
+      color: 'purple',
+      priority: 4,
+      enabled: true,
+    });
+
+    // Switch toggle
+    fireEvent.click(screen.getByRole('switch', { name: /toggle rule 1/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'updateGroupingRule',
+      ruleId: 'r-1',
+      patch: { enabled: false },
+    });
+
+    // Move up / down
+    fireEvent.click(screen.getByRole('button', { name: /move rule 2 up/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'reorderGroupingRules',
+      orderedRuleIds: ['r-2', 'r-1', 'r-3'],
+    });
+
+    // Delete
+    fireEvent.click(screen.getByRole('button', { name: /delete rule 3/i }));
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'deleteGroupingRule',
+      ruleId: 'r-3',
+    });
+
+    // Run rules
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /run rules on ungrouped tabs/i }));
+    });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'applyGroupingRules',
+      scope: 'ungrouped',
+    });
+
+    // Priority input enforces max=9999, step=1, and rejects decimals / out-of-range
+    const priorityInput = screen.getByLabelText(/rule priority/i);
+    expect(priorityInput).toHaveAttribute('max', '9999');
+    expect(priorityInput).toHaveAttribute('step', '1');
+    const callsBeforeInvalid = mock.sendCommand.mock.calls.length;
+    fireEvent.change(screen.getByLabelText(/rule url pattern/i), {
+      target: { value: 'linear.app/*' },
+    });
+    fireEvent.change(screen.getByLabelText(/target group or folder/i), {
+      target: { value: 'Work' },
+    });
+    fireEvent.change(priorityInput, { target: { value: '2.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /add rule/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/integer between 1 and 9999/i);
+    expect(mock.sendCommand).toHaveBeenCalledTimes(callsBeforeInvalid);
+
+    // Live URL preview shows match and OAuth transit exclusion
+    const testUrl = screen.getByLabelText(/test url against rules/i);
+    fireEvent.change(testUrl, { target: { value: 'https://github.com/acme/repo/issues/1' } });
+    expect(screen.getByText(/Matches #1/i)).toBeInTheDocument();
+
+    fireEvent.change(testUrl, { target: { value: 'https://accounts.google.com/o/oauth2/auth' } });
+    expect(screen.getByText(/Excluded.*transit/i)).toBeInTheDocument();
   });
 });

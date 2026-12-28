@@ -594,6 +594,7 @@ export function flattenVisibleTree(
     ancestorPath: string[],
     parentId: string,
     forceShowSubtree: boolean,
+    rootGroupNodeId: string | undefined,
   ) => {
     const visible =
       isSearching && !forceShowSubtree ? nodes.filter((n) => nodeMatchesQuery(n, query)) : nodes;
@@ -633,6 +634,10 @@ export function flattenVisibleTree(
         isMatchedBySearch: selfMatch,
       };
 
+      if (rootGroupNodeId !== undefined) {
+        row.rootGroupNodeId = rootGroupNodeId;
+      }
+
       if (isSearching) {
         row.matchSource = titleHit
           ? 'title'
@@ -664,6 +669,7 @@ export function flattenVisibleTree(
           [...ancestorPath, node.title],
           node.nodeId,
           showKidsAll,
+          rootGroupNodeId,
         );
       }
     });
@@ -706,8 +712,10 @@ export function flattenVisibleTree(
       row.matchSource = titleHit ? 'title' : 'ancestor';
     }
 
+    const rootGroupNodeId = root.kind === 'group' ? root.nodeId : undefined;
     if (root.kind === 'group') {
       row.chromeGroupId = root.chromeGroupId;
+      row.rootGroupNodeId = root.nodeId;
       row.color = root.color;
       row.shared = root.shared;
     }
@@ -715,7 +723,15 @@ export function flattenVisibleTree(
     rows.push(row);
 
     if (isExpanded && hasChildren) {
-      walkChildren(root.children, 1, [], [root.title], root.nodeId, showKidsAll);
+      walkChildren(
+        root.children,
+        1,
+        [],
+        [root.title],
+        root.nodeId,
+        showKidsAll,
+        rootGroupNodeId,
+      );
     }
   });
 

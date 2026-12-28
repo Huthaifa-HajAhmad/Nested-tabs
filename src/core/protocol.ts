@@ -1,18 +1,23 @@
 import * as v from 'valibot';
 import {
+  GroupingRulePatchSchema,
+  GroupingRuleSchema,
   MoveModeSchema,
   PartialPreferencesSchema,
   PreferencesSchema,
   RecoverySnapshotMetaSchema,
+  TabGroupColorSchema,
   UndoSummarySchema,
   WindowTreeSnapshotSchema,
   WorkspaceStateSchema,
 } from './schemas';
 import type {
+  GroupingRule,
   MoveMode,
   PartialPreferences,
   Preferences,
   RecoverySnapshotMeta,
+  TabGroupColor,
   UndoSummary,
   WindowTreeSnapshot,
   WorkspaceState,
@@ -20,9 +25,11 @@ import type {
 
 export const PORT_NAME = 'nested-tabs-ui';
 export const LOCAL_PREFERENCES_KEY = 'nt_preferences_v1';
+export const LOCAL_RULES_KEY = 'nt_grouping_rules_v1';
 export const SESSION_SUMMARY_KEY = 'nt_session_summary_v1';
 export const SESSION_BINDINGS_KEY = 'nt_bindings_v1';
 export const SESSION_COLLAPSED_KEY = 'nt_collapsed_v1';
+export const SESSION_FOCUS_ROOTS_KEY = 'nt_focus_roots_v1';
 
 export type WorkspaceCommand =
   | { type: 'activateTab'; tabId: number; windowId: number }
@@ -56,7 +63,42 @@ export type WorkspaceCommand =
   | { type: 'redo' }
   | { type: 'closeSubtree'; nodeId: string }
   | { type: 'restoreRecoverySnapshot'; snapshotId: string }
-  | { type: 'dismissRecoverySnapshot'; snapshotId: string };
+  | { type: 'dismissRecoverySnapshot'; snapshotId: string }
+  | { type: 'toggleGroupKeepOpen'; groupNodeId: string; keepOpen?: boolean }
+  | { type: 'applyFocusMode'; windowId?: number }
+  | { type: 'setWindowGroupsCollapsed'; windowId: number; collapsed: boolean }
+  | {
+      type: 'createTabInNewGroup';
+      windowId: number;
+      title?: string;
+      color?: TabGroupColor;
+      url?: string;
+      active?: boolean;
+    }
+  | {
+      type: 'addGroupingRule';
+      pattern: string;
+      groupTitle: string;
+      folderTitle?: string;
+      color?: TabGroupColor;
+      priority?: number;
+      enabled?: boolean;
+    }
+  | {
+      type: 'updateGroupingRule';
+      ruleId: string;
+      patch: {
+        pattern?: string;
+        groupTitle?: string;
+        folderTitle?: string | null;
+        color?: TabGroupColor;
+        priority?: number;
+        enabled?: boolean;
+      };
+    }
+  | { type: 'deleteGroupingRule'; ruleId: string }
+  | { type: 'reorderGroupingRules'; orderedRuleIds: string[] }
+  | { type: 'applyGroupingRules'; windowId?: number; scope?: 'ungrouped' | 'all' };
 
 export type ClientMessage =
   | { type: 'subscribe'; lastKnownRevision?: number }
@@ -78,12 +120,14 @@ export type ServerMessage =
       lastUpdatedAt: number;
       recoverySnapshots?: RecoverySnapshotMeta[];
       undoSummary?: UndoSummary;
+      groupingRules?: GroupingRule[];
     }
   | {
       type: 'ack';
       commandId: string;
       ok: boolean;
       revision: number;
+      affectedCount?: number;
       error?: CommandError;
     };
 
@@ -133,6 +177,46 @@ export const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('closeSubtree'), nodeId: v.string() }),
   v.object({ type: v.literal('restoreRecoverySnapshot'), snapshotId: v.string() }),
   v.object({ type: v.literal('dismissRecoverySnapshot'), snapshotId: v.string() }),
+  v.object({
+    type: v.literal('toggleGroupKeepOpen'),
+    groupNodeId: v.string(),
+    keepOpen: v.optional(v.boolean()),
+  }),
+  v.object({ type: v.literal('applyFocusMode'), windowId: v.optional(v.number()) }),
+  v.object({
+    type: v.literal('setWindowGroupsCollapsed'),
+    windowId: v.number(),
+    collapsed: v.boolean(),
+  }),
+  v.object({
+    type: v.literal('createTabInNewGroup'),
+    windowId: v.number(),
+    title: v.optional(v.string()),
+    color: v.optional(TabGroupColorSchema),
+    url: v.optional(v.string()),
+    active: v.optional(v.boolean()),
+  }),
+  v.object({
+    type: v.literal('addGroupingRule'),
+    pattern: v.string(),
+    groupTitle: v.string(),
+    folderTitle: v.optional(v.string()),
+    color: v.optional(TabGroupColorSchema),
+    priority: v.optional(v.number()),
+    enabled: v.optional(v.boolean()),
+  }),
+  v.object({
+    type: v.literal('updateGroupingRule'),
+    ruleId: v.string(),
+    patch: GroupingRulePatchSchema,
+  }),
+  v.object({ type: v.literal('deleteGroupingRule'), ruleId: v.string() }),
+  v.object({ type: v.literal('reorderGroupingRules'), orderedRuleIds: v.array(v.string()) }),
+  v.object({
+    type: v.literal('applyGroupingRules'),
+    windowId: v.optional(v.number()),
+    scope: v.optional(v.picklist(['ungrouped', 'all'])),
+  }),
 ]);
 
 export const ClientMessageSchema = v.variant('type', [
@@ -161,12 +245,14 @@ export const ServerMessageSchema = v.variant('type', [
     lastUpdatedAt: v.number(),
     recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
     undoSummary: v.optional(UndoSummarySchema),
+    groupingRules: v.optional(v.array(GroupingRuleSchema)),
   }),
   v.object({
     type: v.literal('ack'),
     commandId: v.string(),
     ok: v.boolean(),
     revision: v.number(),
+    affectedCount: v.optional(v.number()),
     error: v.optional(
       v.object({
         code: v.string(),

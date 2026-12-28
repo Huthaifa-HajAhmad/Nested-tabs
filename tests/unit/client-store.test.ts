@@ -301,4 +301,60 @@ describe('createWorkspaceClientStore', () => {
     expect(store.getSnapshot().lastError).toBeNull();
     store.dispose();
   });
+
+  it('merges/preserves groupingRules on patch and forwards affectedCount on ack', async () => {
+    const rule = {
+      id: 'r-1',
+      pattern: 'github.com/acme/*',
+      groupTitle: 'Dev',
+      color: 'blue' as const,
+      priority: 1,
+      enabled: true,
+    };
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge);
+    store.start();
+    fake.ports[0]?.emitMessage({
+      type: 'snapshot',
+      state: { ...makeState(1, 'v1'), groupingRules: [rule] },
+    });
+    expect(store.getSnapshot().state?.groupingRules).toEqual([rule]);
+
+    // Patch without groupingRules preserves existing rules
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 1,
+      revision: 2,
+      windows: makeState(2, 'v2').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 2,
+    });
+    expect(store.getSnapshot().state?.groupingRules).toEqual([rule]);
+
+    // Patch with empty groupingRules replaces existing rules
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 2,
+      revision: 3,
+      windows: makeState(3, 'v3').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 3,
+      groupingRules: [],
+    });
+    expect(store.getSnapshot().state?.groupingRules).toEqual([]);
+
+    const pApply = store.sendCommand({ type: 'applyGroupingRules', scope: 'ungrouped' });
+    const sentCmd = fake.ports[0]!.sent[fake.ports[0]!.sent.length - 1];
+    if (sentCmd?.type === 'command') {
+      fake.ports[0]?.emitMessage({
+        type: 'ack',
+        commandId: sentCmd.commandId,
+        ok: true,
+        revision: 4,
+        affectedCount: 3,
+      });
+    }
+    expect(await pApply).toEqual({ ok: true, revision: 4, affectedCount: 3 });
+    store.dispose();
+  });
 });

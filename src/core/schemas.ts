@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type { PartialPreferences, Preferences } from './types';
+import type { GroupingRule, PartialPreferences, Preferences } from './types';
 
 export const TabGroupColorSchema = v.picklist([
   'grey',
@@ -141,6 +141,25 @@ export const RecoverySnapshotMetaSchema = v.object({
   folderCount: v.number(),
 });
 
+export const GroupingRuleSchema = v.object({
+  id: v.string(),
+  pattern: v.string(),
+  groupTitle: v.string(),
+  folderTitle: v.optional(v.string()),
+  color: TabGroupColorSchema,
+  priority: v.number(),
+  enabled: v.boolean(),
+});
+
+export const GroupingRulePatchSchema = v.object({
+  pattern: v.optional(v.string()),
+  groupTitle: v.optional(v.string()),
+  folderTitle: v.optional(v.nullable(v.string())),
+  color: v.optional(TabGroupColorSchema),
+  priority: v.optional(v.number()),
+  enabled: v.optional(v.boolean()),
+});
+
 export const WorkspaceStateSchema = v.object({
   revision: v.number(),
   windows: v.array(WindowTreeSnapshotSchema),
@@ -148,7 +167,20 @@ export const WorkspaceStateSchema = v.object({
   lastUpdatedAt: v.number(),
   recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
   undoSummary: v.optional(UndoSummarySchema),
+  groupingRules: v.optional(v.array(GroupingRuleSchema)),
 });
+
+export function parseGroupingRules(input: unknown): GroupingRule[] {
+  if (!Array.isArray(input)) return [];
+  const valid: GroupingRule[] = [];
+  for (const item of input) {
+    const res = v.safeParse(GroupingRuleSchema, item);
+    if (res.success) {
+      valid.push(res.output as GroupingRule);
+    }
+  }
+  return valid;
+}
 
 export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   appearance: Object.freeze({

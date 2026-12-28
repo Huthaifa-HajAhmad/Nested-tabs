@@ -106,26 +106,26 @@ if (Array.isArray(manifest.host_permissions) && manifest.host_permissions.length
   fail('host_permissions must be empty/absent');
 }
 if (Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.length > 0) {
-  fail('optional_permissions must be empty/absent in v0.3');
+  fail('optional_permissions must be empty/absent in v0.4');
 }
 if (
   Array.isArray(manifest.optional_host_permissions) &&
   manifest.optional_host_permissions.length > 0
 ) {
-  fail('optional_host_permissions must be empty/absent in v0.3');
+  fail('optional_host_permissions must be empty/absent in v0.4');
 }
 if (manifest.externally_connectable !== undefined) {
-  fail('externally_connectable must be absent in v0.3');
+  fail('externally_connectable must be absent in v0.4');
 }
 
 const allowedPerms = new Set(['tabs', 'tabGroups', 'storage', 'webNavigation']);
 const perms = manifest.permissions ?? [];
 if (!Array.isArray(perms) || perms.length !== allowedPerms.size || new Set(perms).size !== allowedPerms.size) {
-  fail(`permissions must match v0.3 allowlist exactly, got ${JSON.stringify(perms)}`);
+  fail(`permissions must match v0.4 allowlist exactly, got ${JSON.stringify(perms)}`);
 }
 for (const perm of perms) {
   if (!allowedPerms.has(perm)) {
-    fail(`Unexpected permission in v0.3 manifest.json: ${perm}`);
+    fail(`Unexpected permission in v0.4 manifest.json: ${perm}`);
   }
 }
 
@@ -152,6 +152,7 @@ if (existsSync(assetsDir)) {
     'indexedDB',
     'nested-tabs-db',
     'getPublicSuffix',
+    'allowPrivateDomains',
   ];
   for (const file of readdirSync(assetsDir)) {
     if (!file.endsWith('.js')) continue;

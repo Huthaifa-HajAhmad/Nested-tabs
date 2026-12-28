@@ -1,4 +1,20 @@
-import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  analyzeRuleDiagnostics,
+  compileGroupingRules,
+  evaluateUrlAgainstRules,
+  parseRuleTargetInput,
+  sortGroupingRules,
+  TRANSIT_HOSTS,
+} from '../core/rules';
 import { DEFAULT_PREFERENCES } from '../core/schemas';
 import { countTabsInWindow } from '../core/tree';
 import type {
@@ -6,6 +22,7 @@ import type {
   CloseParentPolicy,
   PartialPreferences,
   RowActionMode,
+  TabGroupColor,
   ThemePreference,
 } from '../core/types';
 import { useWorkspaceStore, type WorkspaceClientStore } from '../ui/client-store';
@@ -25,23 +42,35 @@ type StudioTabId =
   | 'simulator'
   | 'snapshots';
 
+const GROUP_COLORS: TabGroupColor[] = [
+  'grey',
+  'blue',
+  'red',
+  'yellow',
+  'green',
+  'pink',
+  'purple',
+  'cyan',
+  'orange',
+];
+
+const GROUP_COLOR_VARS: Record<TabGroupColor, string> = {
+  grey: 'var(--nt-grp-grey)',
+  blue: 'var(--nt-grp-blue)',
+  red: 'var(--nt-grp-red)',
+  yellow: 'var(--nt-grp-yellow)',
+  green: 'var(--nt-grp-green)',
+  pink: 'var(--nt-grp-pink)',
+  purple: 'var(--nt-grp-purple)',
+  cyan: 'var(--nt-grp-cyan)',
+  orange: 'var(--nt-grp-orange)',
+};
+
 const STUDIO_TABS: Array<{ id: StudioTabId; label: string; phase?: string; description?: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'tree', label: 'Tree & Worker' },
-  {
-    id: 'focus',
-    label: 'Focus Mode',
-    phase: 'v0.4',
-    description:
-      'Auto-collapse unfocused native tab groups while preserving Keep Open pins and protecting shared/split-view groups.',
-  },
-  {
-    id: 'rules',
-    label: 'Grouping Rules',
-    phase: 'v0.4',
-    description:
-      'Ordered deterministic rules compiled with tldts private suffixes, exact/suffix hosts, path prefixes, and conflict detection.',
-  },
+  { id: 'focus', label: 'Focus Mode' },
+  { id: 'rules', label: 'Grouping Rules' },
   {
     id: 'control',
     label: 'Decision Control',
@@ -69,11 +98,47 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
   const [activeTab, setActiveTab] = useState<StudioTabId>('appearance');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleTarget, setRuleTarget] = useState('');
+  const [ruleColor, setRuleColor] = useState<TabGroupColor>('blue');
+  const [rulePriority, setRulePriority] = useState('');
+  const [ruleFormError, setRuleFormError] = useState<string | null>(null);
+  const [testUrl, setTestUrl] = useState('');
+  const [applyStatus, setApplyStatus] = useState<string | null>(null);
   const tabRefs = useRef(new Map<StudioTabId, HTMLButtonElement>());
 
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
-  const { appearance, behavior } = preferences;
+  const { appearance, behavior, focus } = preferences;
   const densityMeta = DENSITY_CONFIG[appearance.density];
+  const groupingRules = state?.groupingRules ?? [];
+
+  const sortedRules = useMemo(() => sortGroupingRules(groupingRules), [groupingRules]);
+
+  const ruleDiagnostics = useMemo(() => analyzeRuleDiagnostics(sortedRules), [sortedRules]);
+  const compiledEnabledRules = useMemo(() => compileGroupingRules(sortedRules), [sortedRules]);
+  const testUrlEvaluation = useMemo(() => {
+    if (!testUrl.trim()) return null;
+    const res = evaluateUrlAgainstRules(testUrl, compiledEnabledRules);
+    if (res.kind === 'match') {
+      const idx = sortedRules.findIndex((r) => r.id === res.rule.id) + 1;
+      const target = res.rule.folderTitle
+        ? `${res.rule.groupTitle} › ${res.rule.folderTitle}`
+        : res.rule.groupTitle;
+      return { kind: 'match' as const, text: `Matches #${idx}: ${target}` };
+    }
+    if (res.kind === 'excluded') {
+      return {
+        kind: 'excluded' as const,
+        text:
+          res.reason === 'transit_host'
+            ? 'Excluded (OAuth/SSO transit host)'
+            : res.reason === 'protected_scheme'
+              ? 'Excluded (protected browser scheme)'
+              : 'Excluded (invalid URL)',
+      };
+    }
+    return { kind: 'no_match' as const, text: 'No rule match (remains ungrouped)' };
+  }, [testUrl, compiledEnabledRules, sortedRules]);
 
   useEffect(() => {
     const rootEl = document.documentElement;
@@ -133,6 +198,65 @@ export function OptionsApp({ store }: OptionsAppProps) {
     '--nt-font-size': densityMeta.fontSize,
   } as CSSProperties;
 
+  async function handleAddRule(event: FormEvent) {
+    event.preventDefault();
+    const pattern = rulePattern.trim();
+    if (!pattern) {
+      setRuleFormError('Rule URL pattern is required.');
+      return;
+    }
+    const parsedTarget = parseRuleTargetInput(ruleTarget);
+    if (!parsedTarget.ok) {
+      setRuleFormError(parsedTarget.message);
+      return;
+    }
+    const parsedPriority = rulePriority.trim() ? Number(rulePriority.trim()) : undefined;
+    if (
+      parsedPriority !== undefined &&
+      (!Number.isInteger(parsedPriority) || parsedPriority < 1 || parsedPriority > 9999)
+    ) {
+      setRuleFormError('Priority must be an integer between 1 and 9999.');
+      return;
+    }
+    setRuleFormError(null);
+    const res = await store.sendCommand({
+      type: 'addGroupingRule',
+      pattern,
+      groupTitle: parsedTarget.groupTitle,
+      ...(parsedTarget.folderTitle ? { folderTitle: parsedTarget.folderTitle } : {}),
+      color: ruleColor,
+      ...(parsedPriority !== undefined ? { priority: parsedPriority } : {}),
+      enabled: true,
+    });
+    if (res.ok) {
+      setRulePattern('');
+      setRuleTarget('');
+      setRulePriority('');
+    }
+  }
+
+  function moveRule(idx: number, delta: -1 | 1) {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= sortedRules.length) return;
+    const ids = sortedRules.map((r) => r.id);
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(nextIdx, 0, moved!);
+    void store.sendCommand({ type: 'reorderGroupingRules', orderedRuleIds: ids });
+  }
+
+  async function handleRunRules() {
+    setApplyStatus(null);
+    const res = await store.sendCommand({ type: 'applyGroupingRules', scope: 'ungrouped' });
+    if (res.ok) {
+      const count = res.affectedCount ?? 0;
+      setApplyStatus(
+        count === 0
+          ? 'No ungrouped tabs matched active rules.'
+          : `Grouped ${count} tab${count === 1 ? '' : 's'} (undoable from Popup).`,
+      );
+    }
+  }
+
   const roadmapTab = STUDIO_TABS.find((t) => t.id === activeTab && t.phase);
 
   return (
@@ -148,7 +272,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v0.3 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v0.4 · {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -468,6 +592,388 @@ export function OptionsApp({ store }: OptionsAppProps) {
                 <div className={styles.metricCard}>
                   <span className={styles.metricValue}>0</span>
                   <span className={styles.metricLabel}>Content Scripts</span>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'focus' && (
+            <section
+              id="studio-panel-focus"
+              className={styles.card}
+              role="tabpanel"
+              aria-labelledby="studio-tab-focus"
+            >
+              <div>
+                <h1 className={styles.title}>Focus Mode</h1>
+                <p className={styles.subtitle}>
+                  Automatically collapse unfocused native Chrome tab groups on tab-group switches
+                  while staying non-fighting when you manually peek a group open.
+                </p>
+              </div>
+
+              <div className={styles.fieldRow}>
+                <div className={styles.fieldLabel}>
+                  <strong>Focus Mode</strong>
+                  <span>Collapse unfocused unpinned mutable groups when switching active groups</span>
+                </div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <div className={styles.seg} role="group" aria-label="Focus Mode">
+                    <button
+                      type="button"
+                      className={`${styles.segBtn} ${focus.enabled ? styles.segBtnActive : ''}`}
+                      aria-pressed={focus.enabled}
+                      onClick={() => updatePrefs({ focus: { enabled: true } })}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.segBtn} ${!focus.enabled ? styles.segBtnActive : ''}`}
+                      aria-pressed={!focus.enabled}
+                      onClick={() => updatePrefs({ focus: { enabled: false } })}
+                    >
+                      Off
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.actionBtn}
+                    onClick={() => void store.sendCommand({ type: 'applyFocusMode' })}
+                  >
+                    Apply Focus Now
+                  </button>
+                </div>
+              </div>
+
+              <div className={styles.safetyBox}>
+                <strong>Safety Protections</strong>
+                <span>
+                  Always skips <code>TabGroup.shared</code> collaborative groups, groups containing
+                  any Chrome Split View tab, and pinned tab activations.
+                </span>
+              </div>
+
+              <div className={styles.subSection}>
+                {(() => {
+                  const liveGroupNodeIds = new Set(
+                    (state?.windows ?? []).flatMap((w) => w.groups.map((g) => g.nodeId)),
+                  );
+                  const livePins = focus.keepOpenGroupIds.filter((id) => liveGroupNodeIds.has(id));
+                  const staleCount = focus.keepOpenGroupIds.length - livePins.length;
+                  return (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <h2 className={styles.subTitle}>Keep Open Group Pins</h2>
+                      {staleCount > 0 && (
+                        <button
+                          type="button"
+                          className={styles.smallBtn}
+                          onClick={() =>
+                            updatePrefs({ focus: { keepOpenGroupIds: livePins } })
+                          }
+                        >
+                          Clear stale pins ({staleCount})
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+                {!state || state.windows.every((w) => w.groups.length === 0) ? (
+                  <p className={styles.subtitle}>No open Chrome tab groups found.</p>
+                ) : (
+                  <div className={styles.keepOpenList}>
+                    {state.windows.flatMap((win, wIdx) =>
+                      win.groups.map((grp) => {
+                        const isPinned = focus.keepOpenGroupIds.includes(grp.nodeId);
+                        const labelName = grp.title || 'Untitled group';
+                        return (
+                          <div key={grp.nodeId} className={styles.keepOpenRow}>
+                            <div className={styles.keepOpenMeta}>
+                              <span
+                                className={styles.groupDot}
+                                style={{ background: GROUP_COLOR_VARS[grp.color] }}
+                                aria-hidden="true"
+                              />
+                              <strong>{labelName}</strong>
+                              {state.windows.length > 1 && (
+                                <span className={styles.phaseTag}>W{wIdx + 1}</span>
+                              )}
+                            </div>
+                            {grp.shared ? (
+                              <span className={styles.phaseTag}>Protected (Shared)</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className={`${styles.segBtn} ${isPinned ? styles.segBtnActive : styles.actionBtn}`}
+                                aria-pressed={isPinned}
+                                aria-label={
+                                  isPinned
+                                    ? `Unpin Keep Open for ${labelName}`
+                                    : `Keep ${labelName} open in Focus Mode`
+                                }
+                                onClick={() =>
+                                  void store.sendCommand({
+                                    type: 'toggleGroupKeepOpen',
+                                    groupNodeId: grp.nodeId,
+                                    keepOpen: !isPinned,
+                                  })
+                                }
+                              >
+                                {isPinned ? 'Pinned Open' : 'Keep Open'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }),
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'rules' && (
+            <section
+              id="studio-panel-rules"
+              className={styles.card}
+              role="tabpanel"
+              aria-labelledby="studio-tab-rules"
+            >
+              <div className={styles.rulesHeader}>
+                <div>
+                  <h1 className={styles.title}>Grouping Rules</h1>
+                  <p className={styles.subtitle}>
+                    Deterministic zero-AI rules sorted by priority, specificity, and ID. Validated
+                    in the Service Worker with <code>tldts</code> (private suffixes enabled).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  onClick={() => void handleRunRules()}
+                >
+                  Run Rules on Ungrouped Tabs
+                </button>
+              </div>
+
+              {applyStatus && (
+                <div className={styles.statusNote} role="status">
+                  {applyStatus}
+                </div>
+              )}
+
+              <div className={styles.tableWrap}>
+                <table className={styles.rulesTable} aria-label="Explicit grouping rules">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Pattern</th>
+                      <th>Target</th>
+                      <th>Status</th>
+                      <th>On</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedRules.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className={styles.emptyCell}>
+                          No rules yet. Add a pattern like <code>github.com/acme/nested-tabs/*</code>{' '}
+                          below.
+                        </td>
+                      </tr>
+                    ) : (
+                      sortedRules.map((rule, idx) => {
+                        const diag = ruleDiagnostics.get(rule.id);
+                        const badgeClass =
+                          diag?.kind === 'shadowed' || diag?.kind === 'duplicate' || diag?.kind === 'invalid'
+                            ? styles.badgeWarn
+                            : styles.phaseTag;
+                        return (
+                          <tr key={rule.id}>
+                            <td className={styles.monoCell}>{idx + 1}</td>
+                            <td>
+                              <code className={styles.codeChip}>{rule.pattern}</code>
+                            </td>
+                            <td>
+                              <span className={styles.targetCell}>
+                                <span
+                                  className={styles.groupDot}
+                                  style={{ background: GROUP_COLOR_VARS[rule.color] }}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {rule.folderTitle
+                                    ? `${rule.groupTitle} › ${rule.folderTitle}`
+                                    : rule.groupTitle}
+                                </span>
+                              </span>
+                            </td>
+                            <td>
+                              <span className={badgeClass}>{diag?.message ?? 'OK'}</span>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={rule.enabled}
+                                aria-label={`Toggle rule ${idx + 1}`}
+                                className={`${styles.switchBtn} ${rule.enabled ? styles.switchOn : ''}`}
+                                onClick={() =>
+                                  void store.sendCommand({
+                                    type: 'updateGroupingRule',
+                                    ruleId: rule.id,
+                                    patch: { enabled: !rule.enabled },
+                                  })
+                                }
+                              >
+                                <span className={styles.switchThumb} />
+                              </button>
+                            </td>
+                            <td>
+                              <div className={styles.rowBtnGroup}>
+                                <button
+                                  type="button"
+                                  className={styles.smallBtn}
+                                  aria-label={`Move rule ${idx + 1} up`}
+                                  disabled={idx === 0}
+                                  onClick={() => moveRule(idx, -1)}
+                                >
+                                  Up
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.smallBtn}
+                                  aria-label={`Move rule ${idx + 1} down`}
+                                  disabled={idx === sortedRules.length - 1}
+                                  onClick={() => moveRule(idx, 1)}
+                                >
+                                  Down
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.smallBtn}
+                                  aria-label={`Delete rule ${idx + 1}`}
+                                  onClick={() =>
+                                    void store.sendCommand({
+                                      type: 'deleteGroupingRule',
+                                      ruleId: rule.id,
+                                    })
+                                  }
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <form className={styles.ruleForm} noValidate onSubmit={(e) => void handleAddRule(e)}>
+                <div className={styles.formField}>
+                  <label htmlFor="nt-rule-pattern">Rule URL pattern</label>
+                  <input
+                    id="nt-rule-pattern"
+                    type="text"
+                    className={styles.textInput}
+                    placeholder="figma.com/file/*"
+                    value={rulePattern}
+                    onChange={(e) => setRulePattern(e.target.value)}
+                  />
+                </div>
+                <div className={styles.formField}>
+                  <label htmlFor="nt-rule-target">Target group or folder</label>
+                  <input
+                    id="nt-rule-target"
+                    type="text"
+                    className={styles.textInput}
+                    placeholder="Development › PR #42"
+                    value={ruleTarget}
+                    onChange={(e) => setRuleTarget(e.target.value)}
+                  />
+                </div>
+                <div className={styles.formField}>
+                  <label htmlFor="nt-rule-color">Target group color</label>
+                  <select
+                    id="nt-rule-color"
+                    className={styles.selectInput}
+                    value={ruleColor}
+                    onChange={(e) => setRuleColor(e.target.value as TabGroupColor)}
+                  >
+                    {GROUP_COLORS.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className={styles.formField}>
+                  <label htmlFor="nt-rule-priority">Rule priority</label>
+                  <input
+                    id="nt-rule-priority"
+                    type="number"
+                    min={1}
+                    max={9999}
+                    step={1}
+                    className={styles.textInput}
+                    placeholder="Auto"
+                    value={rulePriority}
+                    onChange={(e) => setRulePriority(e.target.value)}
+                  />
+                </div>
+                <button type="submit" className={styles.primaryBtn}>
+                  Add Rule
+                </button>
+              </form>
+              {ruleFormError && (
+                <div className={styles.errorBanner} role="alert">
+                  <span>{ruleFormError}</span>
+                </div>
+              )}
+
+              <div className={styles.subSection}>
+                <label htmlFor="nt-test-url" className={styles.subTitle}>
+                  Test URL against rules
+                </label>
+                <div className={styles.testUrlRow}>
+                  <input
+                    id="nt-test-url"
+                    type="url"
+                    className={styles.textInput}
+                    placeholder="https://github.com/acme/nested-tabs/issues/51"
+                    value={testUrl}
+                    onChange={(e) => setTestUrl(e.target.value)}
+                  />
+                  {testUrlEvaluation && (
+                    <span
+                      className={
+                        testUrlEvaluation.kind === 'match'
+                          ? styles.badgeOk
+                          : testUrlEvaluation.kind === 'excluded'
+                            ? styles.badgeWarn
+                            : styles.phaseTag
+                      }
+                    >
+                      {testUrlEvaluation.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className={styles.exclusionsBox}>
+                <span className={styles.subTitle}>Transit &amp; Protected Exclusions</span>
+                <div className={styles.exclusionsList}>
+                  {TRANSIT_HOSTS.map((h) => (
+                    <code key={h} className={styles.codeChip}>
+                      {h}/*
+                    </code>
+                  ))}
+                  <code className={styles.codeChip}>chrome://*</code>
+                  <code className={styles.codeChip}>chrome-extension://*</code>
                 </div>
               </div>
             </section>

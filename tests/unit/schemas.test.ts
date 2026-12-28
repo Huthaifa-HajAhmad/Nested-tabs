@@ -4,7 +4,7 @@ import {
   parseServerMessage,
   PORT_NAME,
 } from '../../src/core/protocol';
-import { DEFAULT_PREFERENCES, mergePreferences } from '../../src/core/schemas';
+import { DEFAULT_PREFERENCES, mergePreferences, parseGroupingRules } from '../../src/core/schemas';
 
 describe('mergePreferences', () => {
   it('returns default preferences for null or non-object input', () => {
@@ -113,6 +113,27 @@ describe('protocol parsing', () => {
       { type: 'closeSubtree', nodeId: 'f-1' },
       { type: 'restoreRecoverySnapshot', snapshotId: 'snap-1' },
       { type: 'dismissRecoverySnapshot', snapshotId: 'snap-1' },
+      { type: 'toggleGroupKeepOpen', groupNodeId: 'g-1', keepOpen: true },
+      { type: 'applyFocusMode', windowId: 1 },
+      { type: 'setWindowGroupsCollapsed', windowId: 1, collapsed: true },
+      { type: 'createTabInNewGroup', windowId: 1, title: 'Sprint 14', color: 'purple', active: true },
+      {
+        type: 'addGroupingRule',
+        pattern: 'github.com/acme/*',
+        groupTitle: 'Dev',
+        folderTitle: 'PRs',
+        color: 'blue',
+        priority: 1,
+        enabled: true,
+      },
+      {
+        type: 'updateGroupingRule',
+        ruleId: 'r-1',
+        patch: { enabled: false, folderTitle: null },
+      },
+      { type: 'deleteGroupingRule', ruleId: 'r-1' },
+      { type: 'reorderGroupingRules', orderedRuleIds: ['r-2', 'r-1'] },
+      { type: 'applyGroupingRules', windowId: 1, scope: 'ungrouped' },
     ];
 
     commands.forEach((payload, i) => {
@@ -230,5 +251,52 @@ describe('protocol parsing', () => {
     expect(parseServerMessage({ type: 'snapshot' })).toBeNull();
     expect(parseServerMessage({ type: 'patch', baseRevision: 1 })).toBeNull();
     expect(parseServerMessage({ type: 'ack', commandId: 123, ok: true, revision: 1 })).toBeNull();
+  });
+
+  it('parses groupingRules on snapshot/patch, affectedCount on ack, and filters invalid stored rules', () => {
+    const validRule = {
+      id: 'rule-1',
+      pattern: 'github.com/acme/*',
+      groupTitle: 'Dev',
+      folderTitle: 'Repos',
+      color: 'blue' as const,
+      priority: 1,
+      enabled: true,
+    };
+    const parsedRules = parseGroupingRules([
+      validRule,
+      { id: 123, pattern: 'bad' },
+      { id: 'r2', pattern: 'ok.com/*', groupTitle: 'OK', color: 'neon', priority: 2, enabled: true },
+    ]);
+    expect(parsedRules).toEqual([validRule]);
+
+    const sampleWindow = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [],
+    };
+    expect(
+      parseServerMessage({
+        type: 'patch',
+        baseRevision: 1,
+        revision: 2,
+        windows: [sampleWindow],
+        preferences: DEFAULT_PREFERENCES,
+        lastUpdatedAt: 1700000000000,
+        groupingRules: [validRule],
+      }),
+    ).toMatchObject({ type: 'patch', groupingRules: [validRule] });
+
+    expect(
+      parseServerMessage({
+        type: 'ack',
+        commandId: 'cmd-apply',
+        ok: true,
+        revision: 3,
+        affectedCount: 4,
+      }),
+    ).toMatchObject({ type: 'ack', affectedCount: 4 });
   });
 });

@@ -626,4 +626,192 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v0.4 Focus Mode with Keep Open safety, Command Palette New tab in new group, compiled tldts Grouping Rules with Undo, and warm first-paint benchmark', async () => {
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      await context.route(/^https:\/\/(example\.com|accounts\.google\.com)\//, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><title>Stub Page</title><h1>stub</h1>',
+        }),
+      );
+
+      const seeded = await sw.evaluate(async () => {
+        const makeUrl = (slug: string, title: string) =>
+          `data:text/html,<title>${encodeURIComponent(title)}</title><h1>${encodeURIComponent(slug)}</h1>`;
+
+        const resTab = await chrome.tabs.create({
+          url: makeUrl('res', 'Research Paper'),
+          active: true,
+        });
+        const devTab = await chrome.tabs.create({
+          url: makeUrl('dev', 'Dev Work'),
+          active: false,
+        });
+        const specTab = await chrome.tabs.create({
+          url: 'https://example.com/specs/v1',
+          active: false,
+        });
+        const oauthTab = await chrome.tabs.create({
+          url: 'https://accounts.google.com/o/oauth2/auth',
+          active: false,
+        });
+
+        const researchGroupId = await chrome.tabs.group({ tabIds: [resTab.id!] });
+        await chrome.tabGroups.update(researchGroupId, {
+          title: 'Research',
+          color: 'cyan',
+          collapsed: false,
+        });
+        const devGroupId = await chrome.tabs.group({ tabIds: [devTab.id!] });
+        await chrome.tabGroups.update(devGroupId, {
+          title: 'Development',
+          color: 'blue',
+          collapsed: false,
+        });
+
+        return {
+          resTabId: resTab.id!,
+          devTabId: devTab.id!,
+          specTabId: specTab.id!,
+          oauthTabId: oauthTab.id!,
+          researchGroupId,
+          devGroupId,
+        };
+      });
+
+      // Warm up SW & storage.session summary via first popup open
+      const warmupPopup = await context.newPage();
+      warmupPopup.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`warmup: ${msg.text()}`);
+      });
+      warmupPopup.on('pageerror', (err) => pageErrors.push(`warmup: ${err.message}`));
+      await warmupPopup.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(warmupPopup.getByRole('treeitem', { name: /Research/i }).first()).toBeVisible();
+      await warmupPopup.close();
+
+      // Second warm popup open: measure nt:popup-warm-first-paint
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(popupPage.getByRole('treeitem', { name: /Research/i }).first()).toBeVisible();
+
+      const warmPaintMs = await popupPage.evaluate(() => {
+        const entries = performance.getEntriesByName('nt:popup-warm-first-paint');
+        return entries.length > 0 ? entries[0]!.duration : -1;
+      });
+      console.log(`[benchmark] nt:popup-warm-first-paint = ${warmPaintMs.toFixed(2)} ms`);
+      expect(warmPaintMs).toBeGreaterThan(0);
+      expect(warmPaintMs).toBeLessThan(150);
+
+      // 1. Command Palette: "> new group: Sprint 14" creates tab in native group "Sprint 14"
+      await popupPage.getByRole('button', { name: /open command palette/i }).click();
+      const paletteInput = popupPage.getByRole('combobox', { name: /search tabs or groups/i });
+      await paletteInput.fill('> new group: Sprint 14');
+      await paletteInput.press('Enter');
+      await expect
+        .poll(async () =>
+          sw.evaluate(async () => {
+            const groups = await chrome.tabGroups.query({ title: 'Sprint 14' });
+            return groups.length;
+          }),
+        )
+        .toBe(1);
+      const sprintTabId = await sw.evaluate(async () => {
+        const groups = await chrome.tabGroups.query({ title: 'Sprint 14' });
+        const tabs = await chrome.tabs.query({ groupId: groups[0]!.id });
+        return tabs[0]!.id!;
+      });
+
+      // 2. Options / Decision Studio: reject bare private suffix *.github.io/*, add example.com/specs/* -> Design › Specs, run rules
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole('tab', { name: /grouping rules/i }).click();
+
+      await optionsPage.getByLabel(/rule url pattern/i).fill('*.github.io/*');
+      await optionsPage.getByLabel(/target group or folder/i).fill('Bad');
+      await optionsPage.getByRole('button', { name: /add rule/i }).click();
+      await expect(optionsPage.getByRole('alert')).toContainText(/bare public or private suffix/i);
+
+      await optionsPage.getByLabel(/rule url pattern/i).fill('example.com/specs/*');
+      await optionsPage.getByLabel(/target group or folder/i).fill('Design › Specs');
+      await optionsPage.getByLabel(/target group color/i).selectOption('purple');
+      await optionsPage.getByRole('button', { name: /add rule/i }).click();
+      await expect(optionsPage.getByText('example.com/specs/*')).toBeVisible();
+
+      await optionsPage.getByRole('button', { name: /run rules on ungrouped tabs/i }).click();
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (sid) => (await chrome.tabs.get(sid)).groupId, seeded.specTabId),
+        )
+        .toBeGreaterThan(-1);
+
+      const designGroup = await sw.evaluate(async (sid) => {
+        const t = await chrome.tabs.get(sid);
+        return chrome.tabGroups.get(t.groupId);
+      }, seeded.specTabId);
+      expect(designGroup.title).toBe('Design');
+      expect(designGroup.color).toBe('purple');
+
+      // OAuth transit tab stays ungrouped
+      const oauthGroupId = await sw.evaluate(
+        async (oid) => (await chrome.tabs.get(oid)).groupId,
+        seeded.oauthTabId,
+      );
+      expect(oauthGroupId).toBe(-1);
+
+      // Virtual folder "Specs" appears in popup under Design
+      await expect(popupPage.getByRole('treeitem', { name: /Specs/i }).first()).toBeVisible();
+
+      // 3. Undo rule application from Popup -> example.com/specs/v1 returns to ungrouped
+      const undoBtn = popupPage.getByRole('button', { name: /Undo: Apply grouping rules/i });
+      await expect(undoBtn).toBeEnabled();
+      await undoBtn.click();
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (sid) => (await chrome.tabs.get(sid)).groupId, seeded.specTabId),
+        )
+        .toBe(-1);
+
+      // 4. Pin Research as Keep Open, enable Focus Mode, activate Sprint 14 -> Development collapses, Research stays open
+      await popupPage
+        .getByRole('button', { name: /Keep Research open in Focus Mode/i })
+        .click();
+      await popupPage.getByRole('button', { name: /toggle focus mode/i }).click();
+      await expect(popupPage.getByRole('status')).toContainText(/Focus:/i);
+
+      await sw.evaluate(async (tid) => {
+        await chrome.tabs.update(tid, { active: true });
+      }, sprintTabId);
+
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (gid) => (await chrome.tabGroups.get(gid)).collapsed, seeded.devGroupId),
+        )
+        .toBe(true);
+      const researchCollapsed = await sw.evaluate(
+        async (gid) => (await chrome.tabGroups.get(gid)).collapsed,
+        seeded.researchGroupId,
+      );
+      expect(researchCollapsed).toBe(false);
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });

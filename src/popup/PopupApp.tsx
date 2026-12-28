@@ -7,6 +7,8 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Command,
+  Crosshair,
   ExternalLink,
   Folder,
   FolderMinus,
@@ -14,6 +16,7 @@ import {
   Globe,
   Lock,
   Pencil,
+  Pin,
   Redo2,
   Search,
   Undo2,
@@ -31,12 +34,18 @@ import {
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  buildPaletteCommands,
+  filterPaletteCommands,
+  type PaletteCommandItem,
+} from '../core/command-palette';
+import {
   canDragNode,
   canDropOnRow,
   computeDropZone,
   resolveTreeDrop,
   type DropZone,
 } from '../core/dnd';
+import { findFocusedRootContainer, isRowDimmedByFocus } from '../core/focus';
 import { countTabsInWindow, flattenVisibleTree } from '../core/tree';
 import type {
   ActiveRowStyle,
@@ -158,11 +167,14 @@ interface VirtualTreeRowProps {
   activeRowStyle: ActiveRowStyle;
   closeParentPolicy: CloseParentPolicy;
   isDragging: boolean;
+  isFocusDimmed: boolean;
+  isKeepOpen: boolean;
   dropZone: DropZone | null;
   registerRowEl: (nodeId: string, el: HTMLDivElement | null) => void;
   onRowClick: (row: FlatTreeRow) => void;
   onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>, row: FlatTreeRow, idx: number) => void;
   onToggleExpand: (row: FlatTreeRow) => void;
+  onToggleKeepOpen: (groupNodeId: string, keepOpen: boolean) => void;
   onStartRename: (row: FlatTreeRow) => void;
   onEditingTitleChange: (value: string) => void;
   onCommitRename: (nodeId: string) => void;
@@ -189,11 +201,14 @@ function VirtualTreeRow({
   activeRowStyle,
   closeParentPolicy,
   isDragging,
+  isFocusDimmed,
+  isKeepOpen,
   dropZone,
   registerRowEl,
   onRowClick,
   onRowKeyDown,
   onToggleExpand,
+  onToggleKeepOpen,
   onStartRename,
   onEditingTitleChange,
   onCommitRename,
@@ -257,6 +272,7 @@ function VirtualTreeRow({
     }
   }
   if (row.discarded) rowClasses.push(styles.rowDiscarded);
+  if (isFocusDimmed) rowClasses.push(styles.rowFocusDimmed);
   if (isDragging) rowClasses.push(styles.rowDragging);
   if (dropZone === 'inside') rowClasses.push(styles.rowDropInside);
   if (dropZone === 'before') rowClasses.push(styles.rowDropBefore);
@@ -375,6 +391,29 @@ function VirtualTreeRow({
 
       {row.kind !== 'tab' && !isEditing && <span className={styles.pill}>{row.tabCount}</span>}
 
+      {row.kind === 'group' && !row.shared && !isEditing && (
+        <span className={styles.rowActions}>
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.actionBtn} ${isKeepOpen ? styles.actionBtnPinned : actionVisClass}`}
+            aria-pressed={isKeepOpen}
+            aria-label={
+              isKeepOpen
+                ? `Unpin Keep Open for ${row.label}`
+                : `Keep ${row.label} open in Focus Mode`
+            }
+            title={isKeepOpen ? 'Pinned open in Focus Mode' : 'Keep open in Focus Mode'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleKeepOpen(row.nodeId, !isKeepOpen);
+            }}
+          >
+            <Pin size={11} />
+          </button>
+        </span>
+      )}
+
       {row.kind === 'folder' && !isEditing && (
         <span className={styles.rowActions}>
           <button
@@ -452,6 +491,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const [editingTitle, setEditingTitle] = useState('');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [activePaletteIdx, setActivePaletteIdx] = useState(0);
   const [dropState, setDropState] = useState<
     | { kind: 'row'; targetNodeId: string; zone: DropZone }
     | { kind: 'window'; targetWindowId: number }
@@ -463,6 +503,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
   const pendingFocusNodeIdRef = useRef<string | null>(null);
+  const paintMeasuredRef = useRef(false);
 
   const resolvedWindowId = selectedWindowId ?? currentWindowId ?? detectedWindowId;
 
@@ -499,8 +540,12 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     theme: 'auto' as const,
   };
   const closeParentPolicy = preferences?.behavior.closeParentPolicy ?? 'promote';
+  const focusSettings = preferences?.focus ?? { enabled: false, keepOpenGroupIds: [] };
   const densityCfg = DENSITY_CONFIG[appearance.density];
   const undoSummary = state?.undoSummary;
+  const isPaletteOpen = searchQuery.trimStart().startsWith('>');
+  const paletteQuery = isPaletteOpen ? searchQuery.trimStart().slice(1).trimStart() : '';
+  const effectiveSearchQuery = isPaletteOpen ? '' : searchQuery;
   const undoSummaryRef = useRef(undoSummary);
   undoSummaryRef.current = undoSummary;
   const windowsRef = useRef(state?.windows ?? []);
@@ -518,6 +563,21 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      const mod = event.ctrlKey || event.metaKey;
+      if (
+        mod &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k' &&
+        target !== renameInputRef.current
+      ) {
+        event.preventDefault();
+        setSearchQuery((prev) => (prev.trimStart().startsWith('>') ? '' : '>'));
+        setActivePaletteIdx(0);
+        searchInputRef.current?.focus();
+        return;
+      }
+
       const inEditable =
         target !== null &&
         (target.tagName === 'INPUT' ||
@@ -533,7 +593,14 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         return;
       }
 
-      const mod = event.ctrlKey || event.metaKey;
+      if (event.key === '>') {
+        event.preventDefault();
+        setSearchQuery('>');
+        setActivePaletteIdx(0);
+        searchInputRef.current?.focus();
+        return;
+      }
+
       if (mod && !event.altKey && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         if (event.shiftKey) {
@@ -567,8 +634,73 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
 
   const rows = useMemo(() => {
     if (!activeWindow) return [];
-    return flattenVisibleTree(activeWindow, { searchQuery });
-  }, [activeWindow, searchQuery]);
+    return flattenVisibleTree(activeWindow, { searchQuery: effectiveSearchQuery });
+  }, [activeWindow, effectiveSearchQuery]);
+
+  const focusedRoot = useMemo(
+    () => (activeWindow ? findFocusedRootContainer(activeWindow) : { kind: 'none' as const }),
+    [activeWindow],
+  );
+
+  const effectiveFocusedId = useMemo(() => {
+    if (focusedNodeId && rows.some((r) => r.nodeId === focusedNodeId)) {
+      return focusedNodeId;
+    }
+    return rows[0]?.nodeId ?? null;
+  }, [focusedNodeId, rows]);
+
+  const paletteItems = useMemo(() => {
+    if (!isPaletteOpen || !activeWindow || !preferences) return [];
+    const focusedRow = rows.find((r) => r.nodeId === effectiveFocusedId);
+    const focusedParentId =
+      !focusedRow || focusedRow.kind === 'section' ? null : focusedRow.nodeId;
+    const built = buildPaletteCommands(
+      {
+        activeWindow,
+        preferences,
+        undoSummary,
+        ruleCount: state?.groupingRules?.length ?? 0,
+        focusedParentId,
+      },
+      paletteQuery,
+    );
+    return filterPaletteCommands(built, paletteQuery);
+  }, [isPaletteOpen, activeWindow, preferences, undoSummary, state?.groupingRules?.length, rows, effectiveFocusedId, paletteQuery]);
+
+  useEffect(() => {
+    setActivePaletteIdx((prev) =>
+      paletteItems.length === 0 ? 0 : Math.min(prev, paletteItems.length - 1),
+    );
+  }, [paletteItems.length]);
+
+  useEffect(() => {
+    if (
+      !paintMeasuredRef.current &&
+      activeWindow &&
+      rows.length > 0 &&
+      typeof performance !== 'undefined' &&
+      typeof performance.mark === 'function' &&
+      typeof performance.measure === 'function'
+    ) {
+      paintMeasuredRef.current = true;
+      performance.mark('nt:popup-tree-painted');
+      try {
+        performance.measure('nt:popup-warm-first-paint', 'nt:popup-boot', 'nt:popup-tree-painted');
+      } catch {
+        // Ignore if nt:popup-boot mark is absent (e.g. unit tests)
+      }
+    }
+  }, [activeWindow, rows.length]);
+
+  function executePaletteItem(item: PaletteCommandItem) {
+    setSearchQuery('');
+    setActivePaletteIdx(0);
+    if (item.action.type === 'open-options') {
+      store.openOptionsPage();
+      return;
+    }
+    void store.sendCommand(item.action.command);
+  }
 
   const rowsRef = useRef(rows);
   const activeWindowRef = useRef(activeWindow);
@@ -663,13 +795,6 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     () => (activeWindow ? countTabsInWindow(activeWindow) : 0),
     [activeWindow],
   );
-
-  const effectiveFocusedId = useMemo(() => {
-    if (focusedNodeId && rows.some((r) => r.nodeId === focusedNodeId)) {
-      return focusedNodeId;
-    }
-    return rows[0]?.nodeId ?? null;
-  }, [focusedNodeId, rows]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -867,7 +992,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
     '--nt-font-size': densityCfg.fontSize,
   } as CSSProperties;
 
-  const isSearching = searchQuery.trim().length > 0;
+  const isSearching = effectiveSearchQuery.trim().length > 0;
   const recoverySnapshots = state?.recoverySnapshots ?? [];
   const latestRecovery = recoverySnapshots[0] ?? null;
 
@@ -933,6 +1058,34 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
             onClick={() => void store.sendCommand({ type: 'redo' })}
           >
             <Redo2 size={14} />
+          </button>
+          <button
+            type="button"
+            className={`${styles.iconBtn} ${focusSettings.enabled ? styles.iconBtnActive : ''}`}
+            aria-label="Toggle Focus Mode"
+            aria-pressed={focusSettings.enabled}
+            title="Toggle Focus Mode"
+            onClick={() =>
+              void store.sendCommand({
+                type: 'updatePreferences',
+                patch: { focus: { enabled: !focusSettings.enabled } },
+              })
+            }
+          >
+            <Crosshair size={14} />
+          </button>
+          <button
+            type="button"
+            className={`${styles.iconBtn} ${isPaletteOpen ? styles.iconBtnActive : ''}`}
+            aria-label="Open command palette"
+            title="Command palette (> or Ctrl+K)"
+            onClick={() => {
+              setSearchQuery((prev) => (prev.trimStart().startsWith('>') ? '' : '>'));
+              setActivePaletteIdx(0);
+              searchInputRef.current?.focus();
+            }}
+          >
+            <Command size={14} />
           </button>
           <button
             type="button"
@@ -1037,18 +1190,46 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
           <input
             ref={searchInputRef}
             type="search"
+            role={isPaletteOpen ? 'combobox' : undefined}
+            aria-autocomplete={isPaletteOpen ? 'list' : undefined}
+            aria-expanded={isPaletteOpen ? true : undefined}
+            aria-controls={isPaletteOpen ? 'nt-command-palette' : undefined}
+            aria-activedescendant={
+              isPaletteOpen && paletteItems[activePaletteIdx]
+                ? `nt-palette-opt-${paletteItems[activePaletteIdx]!.id}`
+                : undefined
+            }
             className={styles.searchInput}
             aria-label="Search tabs or groups"
-            placeholder="Search tabs or groups..."
+            placeholder="Search tabs or type > for commands..."
             value={searchQuery}
             onFocus={() => {
               pendingFocusNodeIdRef.current = null;
             }}
             onChange={(e) => {
               pendingFocusNodeIdRef.current = null;
+              setActivePaletteIdx(0);
               setSearchQuery(e.target.value);
             }}
             onKeyDown={(e) => {
+              if (isPaletteOpen) {
+                if (e.key === 'ArrowDown' && paletteItems.length > 0) {
+                  e.preventDefault();
+                  setActivePaletteIdx((prev) => (prev + 1) % paletteItems.length);
+                } else if (e.key === 'ArrowUp' && paletteItems.length > 0) {
+                  e.preventDefault();
+                  setActivePaletteIdx((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
+                } else if (e.key === 'Enter' && paletteItems[activePaletteIdx]) {
+                  e.preventDefault();
+                  executePaletteItem(paletteItems[activePaletteIdx]!);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery('');
+                  setActivePaletteIdx(0);
+                }
+                return;
+              }
               if (e.key === 'Escape' && searchQuery.length > 0) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1060,10 +1241,84 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
             }}
           />
           <span className={styles.kbd} aria-hidden="true">
-            /
+            {isPaletteOpen ? '>' : '/'}
           </span>
         </div>
+        {isPaletteOpen && (
+          <div
+            id="nt-command-palette"
+            role="listbox"
+            aria-label="Command palette"
+            className={styles.paletteMenu}
+          >
+            {paletteItems.length === 0 ? (
+              <div className={styles.paletteEmpty}>No matching commands</div>
+            ) : (
+              paletteItems.map((item, idx) => {
+                const isSelected = idx === activePaletteIdx;
+                return (
+                  <button
+                    key={item.id}
+                    id={`nt-palette-opt-${item.id}`}
+                    type="button"
+                    tabIndex={-1}
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`${styles.paletteOption} ${isSelected ? styles.paletteOptionActive : ''}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setActivePaletteIdx(idx)}
+                    onClick={() => executePaletteItem(item)}
+                  >
+                    <span className={styles.paletteLabel}>{item.label}</span>
+                    {item.subtitle && (
+                      <span className={styles.paletteSub}>{item.subtitle}</span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
       </div>
+
+      {focusSettings.enabled && activeWindow && (
+        <div className={styles.focusBar} role="status">
+          <span className={styles.focusLabel}>
+            <strong>Focus:</strong>{' '}
+            {focusedRoot.kind === 'group'
+              ? focusedRoot.title || 'Untitled'
+              : focusedRoot.kind === 'ungrouped'
+                ? 'Ungrouped'
+                : 'Paused (Pinned)'}
+          </span>
+          <span className={styles.bannerBtns}>
+            <button
+              type="button"
+              className={styles.bannerBtn}
+              onClick={() =>
+                void store.sendCommand({
+                  type: 'applyFocusMode',
+                  windowId: activeWindow.windowId,
+                })
+              }
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              className={styles.bannerBtn}
+              onClick={() =>
+                void store.sendCommand({
+                  type: 'updatePreferences',
+                  patch: { focus: { enabled: false } },
+                })
+              }
+            >
+              Off
+            </button>
+          </span>
+        </div>
+      )}
 
       {activeWindow && activeWindow.pinnedTabs.length > 0 && (
         <div className={styles.pinnedStrip} aria-label="Pinned tabs">
@@ -1123,6 +1378,10 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                   activeRowStyle={appearance.activeRowStyle}
                   closeParentPolicy={closeParentPolicy}
                   isDragging={draggingNodeId === row.nodeId}
+                  isFocusDimmed={isRowDimmedByFocus(row, focusedRoot, focusSettings)}
+                  isKeepOpen={
+                    row.kind === 'group' && focusSettings.keepOpenGroupIds.includes(row.nodeId)
+                  }
                   dropZone={
                     dropState?.kind === 'row' && dropState.targetNodeId === row.nodeId
                       ? dropState.zone
@@ -1139,6 +1398,13 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                   }}
                   onRowKeyDown={handleRowKeyDown}
                   onToggleExpand={toggleRowExpand}
+                  onToggleKeepOpen={(groupNodeId, keepOpen) =>
+                    void store.sendCommand({
+                      type: 'toggleGroupKeepOpen',
+                      groupNodeId,
+                      keepOpen,
+                    })
+                  }
                   onStartRename={startRenameFolder}
                   onEditingTitleChange={setEditingTitle}
                   onCommitRename={commitRenameFolder}
@@ -1165,7 +1431,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       </div>
 
       <footer className={styles.footer}>
-        <span>v0.3 · Zero content scripts</span>
+        <span>v0.4 · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

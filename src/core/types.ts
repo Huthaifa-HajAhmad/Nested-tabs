@@ -152,6 +152,16 @@ export interface UndoSummary {
   redoLabel?: string;
 }
 
+export interface GroupingRule {
+  id: string;
+  pattern: string;
+  groupTitle: string;
+  folderTitle?: string;
+  color: TabGroupColor;
+  priority: number;
+  enabled: boolean;
+}
+
 export interface WorkspaceState {
   revision: number;
   windows: WindowTreeSnapshot[];
@@ -159,6 +169,7 @@ export interface WorkspaceState {
   lastUpdatedAt: number;
   recoverySnapshots?: RecoverySnapshotMeta[];
   undoSummary?: UndoSummary;
+  groupingRules?: GroupingRule[];
 }
 
 export interface FlatTreeRow {
@@ -169,6 +180,7 @@ export interface FlatTreeRow {
   favIconUrl?: string;
   tabId?: number;
   chromeGroupId?: number;
+  rootGroupNodeId?: string;
   color?: TabGroupColor;
   shared?: boolean;
   active?: boolean;

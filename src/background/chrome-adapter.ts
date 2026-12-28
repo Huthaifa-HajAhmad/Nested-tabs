@@ -168,7 +168,7 @@ export function createChromePlatformAdapter(): ChromePlatformAdapter {
     async createTab(props) {
       const tab = await chrome.tabs.create({
         ...(props.windowId !== undefined ? { windowId: props.windowId } : {}),
-        url: props.url,
+        ...(props.url ? { url: props.url } : {}),
         active: Boolean(props.active),
       });
       return mapChromeTab(tab);

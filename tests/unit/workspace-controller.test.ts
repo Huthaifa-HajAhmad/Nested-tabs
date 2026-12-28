@@ -1742,3 +1742,557 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
     expect(win2.groups.some((g) => g.children.some((n) => n.nodeId === bundleId))).toBe(false);
   });
 });
+
+describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Rule Engine', () => {
+  it('enforces Focus Mode safely, protects Keep Open/shared/split-view/pinned, and never fights manual peek', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Mail', url: 'https://mail.example', pinned: true, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Res', url: 'https://res.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Dev', url: 'https://dev.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+        { id: 4, windowId: 1, index: 3, title: 'Keep', url: 'https://keep.example', pinned: false, active: false, groupId: 30, audible: false, muted: false, discarded: false },
+        { id: 5, windowId: 1, index: 4, title: 'Sh', url: 'https://sh.example', pinned: false, active: false, groupId: 40, audible: false, muted: false, discarded: false },
+        { id: 6, windowId: 1, index: 5, title: 'Sp', url: 'https://sp.example', pinned: false, active: false, groupId: 50, audible: false, muted: false, discarded: false, splitViewId: 9 },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+        { id: 30, windowId: 1, title: 'KeepRef', color: 'green', collapsed: false, shared: false },
+        { id: 40, windowId: 1, title: 'SharedGrp', color: 'purple', collapsed: false, shared: true },
+        { id: 50, windowId: 1, title: 'SplitGrp', color: 'yellow', collapsed: false, shared: false },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 1 });
+    const init = await controller.hydrate();
+    const gKeepId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 30)!.nodeId;
+    const gDevId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 20)!.nodeId;
+
+    await controller.executeCommand({ type: 'toggleGroupKeepOpen', groupNodeId: gKeepId, keepOpen: true });
+    expect(controller.getState().preferences.focus.keepOpenGroupIds).toEqual([gKeepId]);
+
+    await controller.executeCommand({ type: 'updatePreferences', patch: { focus: { enabled: true } } });
+    expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 30)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 40)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 50)?.collapsed).toBe(false);
+
+    // Non-fighting manual peek: user expands Development without changing active tab -> stays expanded
+    fake.groups.find((g) => g.id === 20)!.collapsed = false;
+    controller.handleExternalEvent({ type: 'groups.changed' });
+    await controller.flushPendingReconcile();
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+
+    // Activating a pinned tab does NOT collapse open groups
+    for (const t of fake.tabs) t.active = t.id === 1;
+    controller.handleExternalEvent({ type: 'tabs.activated' });
+    await controller.flushPendingReconcile();
+    expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+
+    // Switching active tab into Development collapses Research (while keeping Keep/Shared/Split open)
+    for (const t of fake.tabs) t.active = t.id === 3;
+    controller.handleExternalEvent({ type: 'tabs.activated' });
+    await controller.flushPendingReconcile();
+    expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 30)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 40)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 50)?.collapsed).toBe(false);
+
+    // setWindowGroupsCollapsed respects shared and split-view guards
+    await controller.executeCommand({ type: 'setWindowGroupsCollapsed', windowId: 1, collapsed: true });
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 30)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 40)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 50)?.collapsed).toBe(false);
+
+    await controller.executeCommand({ type: 'setWindowGroupsCollapsed', windowId: 1, collapsed: false });
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 40)?.collapsed).toBe(false);
+
+    // Unpinning Keep Open persists removal
+    await controller.executeCommand({ type: 'toggleGroupKeepOpen', groupNodeId: gKeepId, keepOpen: false });
+    expect(controller.getState().preferences.focus.keepOpenGroupIds).toEqual([]);
+    expect(gDevId).toBeTruthy();
+  });
+
+  it('creates tab in new group with default/custom title, rejects unsafe URLs, and cycles colors', async () => {
+    let nextTabId = 10;
+    let nextGroupId = 100;
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Existing', url: 'https://e.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'ExistingGrp', color: 'grey', collapsed: false, shared: false },
+      ],
+    });
+    const createdUrls: Array<string | undefined> = [];
+    fake.adapter.createTab = async (props) => {
+      createdUrls.push(props.url);
+      const tab = {
+        id: nextTabId++,
+        windowId: props.windowId ?? 1,
+        index: fake.tabs.length,
+        title: 'New Tab',
+        url: props.url || 'chrome://newtab/',
+        pinned: false,
+        active: Boolean(props.active),
+        groupId: -1,
+        audible: false,
+        muted: false,
+        discarded: false,
+      };
+      fake.tabs.push(tab);
+      return tab;
+    };
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      return gid;
+    };
+    fake.adapter.updateTabGroupMeta = async (gid, props) => {
+      const g = fake.groups.find((x) => x.id === gid);
+      if (!g) return;
+      if (props.title !== undefined) g.title = props.title;
+      if (props.color !== undefined) g.color = props.color;
+      if (props.collapsed !== undefined) g.collapsed = props.collapsed;
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    const unsafe = await controller.executeCommand({
+      type: 'createTabInNewGroup',
+      windowId: 1,
+      url: 'javascript:alert(1)',
+    });
+    expect(unsafe.ok).toBe(false);
+    expect(unsafe.error?.code).toBe('INVALID_URL');
+    expect(createdUrls).toHaveLength(0);
+
+    const dataUnsafe = await controller.executeCommand({
+      type: 'createTabInNewGroup',
+      windowId: 1,
+      url: 'data:text/html,<h1>x</h1>',
+    });
+    expect(dataUnsafe.ok).toBe(false);
+    expect(dataUnsafe.error?.code).toBe('INVALID_URL');
+
+    const ok1 = await controller.executeCommand({
+      type: 'createTabInNewGroup',
+      windowId: 1,
+      title: 'Sprint 14',
+    });
+    expect(ok1.ok).toBe(true);
+    expect(createdUrls[0]).toBe('');
+    const sprintGroup = fake.groups.find((g) => g.title === 'Sprint 14');
+    expect(sprintGroup).toBeDefined();
+    expect(sprintGroup?.color).not.toBe('grey');
+  });
+
+  it('validates Grouping Rules with tldts, persists CRUD/reorder, applies rules with Undo/Redo, and skips protected/transit tabs', async () => {
+    let nextGroupId = 200;
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Dev Home', url: 'https://github.com/org/main', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'PR 42', url: 'https://github.com/acme/nested-tabs/pull/42', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Paper', url: 'https://acme.github.io/papers/tree', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 4, windowId: 1, index: 3, title: 'OAuth', url: 'https://accounts.google.com/o/oauth2/auth', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 5, windowId: 1, index: 4, title: 'Split', url: 'https://github.com/acme/nested-tabs/issues/9', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, splitViewId: 12 },
+        { id: 6, windowId: 1, index: 5, title: 'Pin', url: 'https://github.com/acme/nested-tabs/wiki', pinned: true, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      const gid = groupId ?? nextGroupId++;
+      if (!fake.groups.some((g) => g.id === gid)) {
+        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = gid;
+      }
+      return gid;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake.adapter.updateTabGroupMeta = async (gid, props) => {
+      const g = fake.groups.find((x) => x.id === gid);
+      if (!g) return;
+      if (props.title !== undefined) g.title = props.title;
+      if (props.color !== undefined) g.color = props.color;
+      if (props.collapsed !== undefined) g.collapsed = props.collapsed;
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+
+    // Bare private/public suffixes rejected by worker-isolated tldts validator
+    const badPrivate = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: '*.github.io/*',
+      groupTitle: 'Bad',
+    });
+    expect(badPrivate.ok).toBe(false);
+    expect(badPrivate.error?.code).toBe('INVALID_RULE_PATTERN');
+
+    const badPublic = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: '*.co.uk/*',
+      groupTitle: 'Bad',
+    });
+    expect(badPublic.ok).toBe(false);
+    expect(badPublic.error?.code).toBe('INVALID_RULE_PATTERN');
+
+    // Valid rules accepted
+    const r1 = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'github.com/acme/nested-tabs/*',
+      groupTitle: 'Development',
+      folderTitle: 'PRs',
+      color: 'blue',
+    });
+    const r2 = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'acme.github.io/*',
+      groupTitle: 'Research',
+      folderTitle: 'Papers',
+      color: 'cyan',
+    });
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(controller.getState().groupingRules).toHaveLength(2);
+
+    const [id1, id2] = controller.getState().groupingRules!.map((r) => r.id);
+    await controller.executeCommand({ type: 'reorderGroupingRules', orderedRuleIds: [id2!, id1!] });
+    expect(controller.getState().groupingRules!.map((r) => [r.id, r.priority])).toEqual([
+      [id2!, 1],
+      [id1!, 2],
+    ]);
+
+    await controller.executeCommand({
+      type: 'updateGroupingRule',
+      ruleId: id1!,
+      patch: { color: 'purple' },
+    });
+    expect(controller.getState().groupingRules!.find((r) => r.id === id1!)?.color).toBe('purple');
+
+    // Apply rules to ungrouped tabs
+    const applied = await controller.executeCommand({
+      type: 'applyGroupingRules',
+      windowId: 1,
+      scope: 'ungrouped',
+    });
+    expect(applied.ok).toBe(true);
+    expect(applied.affectedCount).toBe(2);
+
+    // Tab 2 reused existing group 10 (Development) inside folder PRs
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+    const devGrp = controller.getState().windows[0]!.groups.find((g) => g.title === 'Development')!;
+    expect(devGrp.children.some((n) => n.kind === 'folder' && n.title === 'PRs')).toBe(true);
+
+    // Tab 3 created new group Research (cyan) with folder Papers
+    const resGrp = controller.getState().windows[0]!.groups.find((g) => g.title === 'Research')!;
+    expect(resGrp.color).toBe('cyan');
+    expect(resGrp.children.some((n) => n.kind === 'folder' && n.title === 'Papers')).toBe(true);
+
+    // Protected tabs untouched
+    expect(fake.tabs.find((t) => t.id === 4)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 5)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 6)?.groupId).toBe(-1);
+
+    // Full Undo -> Redo round-trip
+    const undone = await controller.executeCommand({ type: 'undo' });
+    expect(undone.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 3)?.groupId).toBe(-1);
+
+    const redone = await controller.executeCommand({ type: 'redo' });
+    expect(redone.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+    expect(fake.groups.some((g) => g.title === 'Research')).toBe(true);
+
+    // Delete rule removes it
+    await controller.executeCommand({ type: 'deleteGroupingRule', ruleId: id2! });
+    expect(controller.getState().groupingRules).toHaveLength(1);
+  });
+
+  it('enforces Focus Mode on Popup activateTab and seeds Tier 2 restart recovery focus root', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Res', url: 'https://res.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Dev', url: 'https://dev.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+      local: {
+        [LOCAL_PREFERENCES_KEY]: {
+          appearance: { density: 'compact', showConnectors: true, rowActions: 'hover', activeRowStyle: 'pill', theme: 'auto' },
+          behavior: { closeParentPolicy: 'promote', nestUnderOpener: true },
+          focus: { enabled: true, keepOpenGroupIds: [] },
+        },
+      },
+    });
+    fake.adapter.activateTab = async (tabId) => {
+      for (const t of fake.tabs) t.active = t.id === tabId;
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 1 });
+    await controller.hydrate();
+
+    // User manually peeked group 20 open; now Popup switches directly to tab 2 in group 20
+    const actRes = await controller.executeCommand({ type: 'activateTab', tabId: 2, windowId: 1 });
+    expect(actRes.ok).toBe(true);
+    expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+
+    // Tier 2 restart recovery with empty session bindings still seeds focus root
+    const persisted: PersistedWorkspaceSnapshot = {
+      version: 1,
+      savedAt: 1700000000000,
+      collapsedNodeIds: [],
+      windows: [
+        {
+          pinnedUrls: [],
+          groups: [
+            {
+              nodeId: 'g-res',
+              title: 'Research',
+              color: 'cyan',
+              collapsed: false,
+              shared: false,
+              children: [
+                { nodeId: 't-1', kind: 'tab', title: 'Res', normalizedUrl: 'https://res.example', rawUrl: 'https://res.example', collapsed: false, children: [] },
+              ],
+            },
+            {
+              nodeId: 'g-dev',
+              title: 'Development',
+              color: 'blue',
+              collapsed: false,
+              shared: false,
+              children: [
+                { nodeId: 't-2', kind: 'tab', title: 'Dev', normalizedUrl: 'https://dev.example', rawUrl: 'https://dev.example', collapsed: false, children: [] },
+              ],
+            },
+          ],
+          ungrouped: [],
+        },
+      ],
+    };
+    const fakeRestart = createFakeAdapter({
+      tabs: [
+        { id: 101, windowId: 1, index: 0, title: 'Res', url: 'https://res.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 102, windowId: 1, index: 1, title: 'Dev', url: 'https://dev.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Research', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+      local: {
+        [LOCAL_PREFERENCES_KEY]: {
+          appearance: { density: 'compact', showConnectors: true, rowActions: 'hover', activeRowStyle: 'pill', theme: 'auto' },
+          behavior: { closeParentPolicy: 'promote', nestUnderOpener: true },
+          focus: { enabled: true, keepOpenGroupIds: [] },
+        },
+      },
+    });
+    const driver: WorkspacePersistenceDriver = {
+      getLatest: async () => persisted,
+      putLatest: async () => {},
+      listRecovery: async () => [],
+      putRecovery: async () => {},
+      deleteRecovery: async () => {},
+    };
+    const restartedCtrl = createWorkspaceController(fakeRestart.adapter, {
+      coalesceMs: 1,
+      persistence: createWorkspacePersistence(driver),
+    });
+    await restartedCtrl.hydrate();
+
+    // First tabs.activated after Tier 2 recovery switches to Dev (102) -> Research (10) collapses
+    for (const t of fakeRestart.tabs) t.active = t.id === 102;
+    restartedCtrl.handleExternalEvent({ type: 'tabs.activated' });
+    await restartedCtrl.flushPendingReconcile();
+    expect(fakeRestart.groups.find((g) => g.id === 10)?.collapsed).toBe(true);
+    expect(fakeRestart.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+  });
+
+  it('handles applyGroupingRules scope:all folder flattening, partial groupTabs failure, priority validation, and rules.changed echo suppression', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Nested Org', url: 'https://github.com/org/app', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Good Move', url: 'https://github.com/org/new', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Fail Move', url: 'https://fail.example/page', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Locked', color: 'red', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (groupId === 20) throw new Error('group 20 locked');
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t && groupId !== undefined) t.groupId = groupId;
+      }
+      return groupId ?? 99;
+    };
+
+    const controller = createWorkspaceController(fake.adapter);
+    const init = await controller.hydrate();
+    const gDevId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 10)!.nodeId;
+    const t1NodeId = init.windows[0]!.groups.find((g) => g.chromeGroupId === 10)!.children[0]!.nodeId;
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, parentId: gDevId, title: 'OldFolder' });
+    const oldFolderId = controller.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'folder')!.nodeId;
+    await controller.executeCommand({ type: 'moveNodeToParent', nodeId: t1NodeId, targetParentId: oldFolderId });
+
+    // Priority validation (Nit 10)
+    const badZero = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'github.com/org/*',
+      groupTitle: 'Development',
+      priority: 0,
+    });
+    expect(badZero.ok).toBe(false);
+    expect(badZero.error?.code).toBe('INVALID_PRIORITY');
+
+    const badNeg = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'github.com/org/*',
+      groupTitle: 'Development',
+      priority: -3,
+    });
+    expect(badNeg.ok).toBe(false);
+    expect(badNeg.error?.code).toBe('INVALID_PRIORITY');
+
+    const badNan = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'github.com/org/*',
+      groupTitle: 'Development',
+      priority: Number.NaN,
+    });
+    expect(badNan.ok).toBe(false);
+    expect(badNan.error?.code).toBe('INVALID_PRIORITY');
+
+    const r1 = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'github.com/org/*',
+      groupTitle: 'Development',
+      color: 'blue',
+      priority: 1,
+    });
+    const r2 = await controller.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'fail.example/*',
+      groupTitle: 'Locked',
+      color: 'red',
+      priority: 2,
+    });
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    const ruleId1 = controller.getState().groupingRules![0]!.id;
+    const badUpdate = await controller.executeCommand({
+      type: 'updateGroupingRule',
+      ruleId: ruleId1,
+      patch: { priority: 0 },
+    });
+    expect(badUpdate.ok).toBe(false);
+    expect(badUpdate.error?.code).toBe('INVALID_PRIORITY');
+
+    // scope:'all' moves tab 1 out of OldFolder to group root AND moves tab 2 into Development; group 20 fails safely
+    const applyRes = await controller.executeCommand({
+      type: 'applyGroupingRules',
+      windowId: 1,
+      scope: 'all',
+    });
+    expect(applyRes.ok).toBe(true);
+    expect(applyRes.affectedCount).toBe(2);
+    const devGroup = controller.getState().windows[0]!.groups.find((g) => g.chromeGroupId === 10)!;
+    expect(devGroup.children.some((n) => n.nodeId === t1NodeId)).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
+    expect(fake.tabs.find((t) => t.id === 3)?.groupId).toBe(-1);
+
+    // rules.changed echo suppression vs external update
+    const revBeforeEcho = controller.getState().revision;
+    controller.handleExternalEvent({
+      type: 'rules.changed',
+      value: controller.getState().groupingRules,
+    });
+    await controller.flushPendingReconcile();
+    expect(controller.getState().revision).toBe(revBeforeEcho);
+
+    const extRules = [
+      { id: 'ext-1', pattern: 'docs.rs/*', groupTitle: 'Rust', color: 'orange' as const, priority: 1, enabled: true },
+    ];
+    controller.handleExternalEvent({ type: 'rules.changed', value: extRules });
+    await controller.flushPendingReconcile();
+    expect(controller.getState().groupingRules).toEqual(extRules);
+  });
+
+  it('scopes Focus Mode activation transitions strictly to the activated windowId', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'W1 Res', url: 'https://r1.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'W1 Dev', url: 'https://d1.example', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'W1Res', color: 'cyan', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'W1Dev', color: 'blue', collapsed: false, shared: false },
+      ],
+      local: {
+        [LOCAL_PREFERENCES_KEY]: {
+          appearance: { density: 'compact', showConnectors: true, rowActions: 'hover', activeRowStyle: 'pill', theme: 'auto' },
+          behavior: { closeParentPolicy: 'promote', nestUnderOpener: true },
+          focus: { enabled: true, keepOpenGroupIds: [] },
+        },
+      },
+    });
+    let showWin2 = false;
+    fake.adapter.getWindows = async () =>
+      showWin2 ? [{ id: 1, focused: true }, { id: 2, focused: false }] : [{ id: 1, focused: true }];
+    fake.adapter.activateTab = async (tabId) => {
+      for (const t of fake.tabs) {
+        if (t.windowId === 1) t.active = t.id === tabId;
+      }
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 1 });
+    await controller.hydrate();
+
+    // Window 2 appears before its first reconcile (lastFocusedRootByWindow has no entry for window 2)
+    showWin2 = true;
+    fake.tabs.push(
+      { id: 3, windowId: 2, index: 0, title: 'W2 A', url: 'https://w2a.example', pinned: false, active: true, groupId: 201, audible: false, muted: false, discarded: false },
+      { id: 4, windowId: 2, index: 1, title: 'W2 B', url: 'https://w2b.example', pinned: false, active: false, groupId: 202, audible: false, muted: false, discarded: false },
+    );
+    fake.groups.push(
+      { id: 201, windowId: 2, title: 'W2A', color: 'green', collapsed: false, shared: false },
+      { id: 202, windowId: 2, title: 'W2B', color: 'orange', collapsed: false, shared: false },
+    );
+
+    // Activate tab 2 in Window 1 only -> Window 1 group 10 collapses, Window 2 group 202 stays open
+    await controller.executeCommand({ type: 'activateTab', tabId: 2, windowId: 1 });
+    expect(fake.groups.find((g) => g.id === 10)?.collapsed).toBe(true);
+    expect(fake.groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+    expect(fake.groups.find((g) => g.id === 202)?.collapsed).toBe(false);
+  });
+});

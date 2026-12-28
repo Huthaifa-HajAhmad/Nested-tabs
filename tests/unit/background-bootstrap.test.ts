@@ -408,4 +408,49 @@ describe('registerServiceWorkerRuntime', () => {
 
     expect(controller.getState().windows[0]?.ungrouped[0]?.children.map((c) => (c.kind === 'tab' ? c.tabId : -1))).toEqual([2]);
   });
+
+  it('preserves Focus Mode transition on cold SW wakeup triggered by tabs.onActivated', async () => {
+    const fake = createControllableAdapter();
+    const groups = [
+      { id: 10, windowId: 1, title: 'Research', color: 'cyan' as const, collapsed: false, shared: false },
+      { id: 20, windowId: 1, title: 'Development', color: 'blue' as const, collapsed: false, shared: false },
+    ];
+    fake.tabs.length = 0;
+    fake.tabs.push(
+      { id: 1, windowId: 1, index: 0, title: 'Res', url: 'https://res.example', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      { id: 2, windowId: 1, index: 1, title: 'Dev', url: 'https://dev.example', pinned: false, active: true, groupId: 20, audible: false, muted: false, discarded: false },
+    );
+    fake.adapter.getTabGroups = async () => groups.map((g) => ({ ...g }));
+    fake.adapter.updateTabGroup = async (gid, props) => {
+      const grp = groups.find((g) => g.id === gid);
+      if (grp) grp.collapsed = props.collapsed;
+    };
+    await fake.adapter.setLocalStorage('nt_preferences_v1', {
+      appearance: { density: 'compact', showConnectors: true, rowActions: 'hover', activeRowStyle: 'pill', theme: 'auto' },
+      behavior: { closeParentPolicy: 'promote', nestUnderOpener: true },
+      focus: { enabled: true, keepOpenGroupIds: [] },
+    });
+    await fake.adapter.setSessionStorage('nt_bindings_v1', {
+      tabToNodeId: { '1': 'n-1', '2': 'n-2' },
+      groupToNodeId: { '10': 'g-res', '20': 'g-dev' },
+    });
+    await fake.adapter.setSessionStorage('nt_focus_roots_v1', {
+      '1': 'group:g-res',
+    });
+
+    const gate = deferred<ChromeTabSnapshot[]>();
+    fake.setGetTabsGate(gate.promise);
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const rt = createFakeRuntime();
+    registerServiceWorkerRuntime(rt.runtime, controller);
+
+    // Fire tabs.onActivated synchronously while SW is still hydrating
+    rt.tabListeners.onActivated.forEach((fn) => fn());
+    gate.resolve(fake.tabs);
+    fake.setGetTabsGate(null);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(groups.find((g) => g.id === 10)?.collapsed).toBe(true);
+    expect(groups.find((g) => g.id === 20)?.collapsed).toBe(false);
+  });
 });

@@ -1103,4 +1103,43 @@ describe('v0.3 non-fighting native drag reconcile, node-only moves, split-view g
     expect(res.targetWindow.ungrouped.map((n) => n.nodeId)).toEqual(['t-1']);
     expect(res.sourceWindow).toEqual(res.targetWindow);
   });
+
+  it('populates rootGroupNodeId for groups and nested descendants, undefined for ungrouped', () => {
+    const win: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-res',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Research',
+          color: 'cyan',
+          collapsed: false,
+          shared: false,
+          children: [
+            {
+              nodeId: 'f-1',
+              kind: 'folder',
+              title: 'Papers',
+              collapsed: false,
+              children: [
+                { nodeId: 't-1', kind: 'tab', tabId: 1, title: 'One', url: 'https://1.example', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+              ],
+            },
+          ],
+        },
+      ],
+      ungrouped: [
+        { nodeId: 't-u', kind: 'tab', tabId: 2, title: 'Loose', url: 'https://2.example', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+      ],
+    };
+    const rows = flattenVisibleTree(win);
+    expect(rows.find((r) => r.nodeId === 'g-res')?.rootGroupNodeId).toBe('g-res');
+    expect(rows.find((r) => r.nodeId === 'f-1')?.rootGroupNodeId).toBe('g-res');
+    expect(rows.find((r) => r.nodeId === 't-1')?.rootGroupNodeId).toBe('g-res');
+    expect(rows.find((r) => r.nodeId === 'sec-ungrouped-1')?.rootGroupNodeId).toBeUndefined();
+    expect(rows.find((r) => r.nodeId === 't-u')?.rootGroupNodeId).toBeUndefined();
+  });
 });

@@ -4,7 +4,7 @@
 
 A zero-content-script **Chrome Manifest V3** extension providing **virtual nested tabs and folders** inside native Chrome tab groups, **Focus Mode**, deterministic (**zero-AI**) grouping intelligence, and a fast **Toolbar Popup** Control Center (`popup.html`) paired with an **Options / Decision Studio** (`options.html`).
 
-> **Current Phase:** `v0.3` complete — Subtree DnD (`@atlaskit/pragmatic-drag-and-drop`), LIS minimal strip projection, non-fighting Chrome drag reconciliation, cross-window moves, and durable compensating Undo/Redo journal (`DB_VERSION = 2`) verified across `typecheck`, `111` unit/property tests, `verify-build.mjs`, `3` unpacked MV3 Chromium E2E tests, and Antigravity Helium review (`0 Blocker, 0 Major`). Ready for `v0.4` (Focus Mode, command palette, compiled `tldts` Rule Engine, Studio Rule Builder).
+> **Current Phase:** `v0.4` complete — Focus Mode (safe with `TabGroup.shared`, Split Views, `Keep Open` pins, per-window transition scoping, cold SW wakeup persistence, and non-fighting manual peek), WAI-ARIA Command Palette (`>` / `Ctrl+K`, including `New tab in new group`), worker-isolated compiled `tldts` Rule Engine, live Decision Studio `Focus Mode` & `Grouping Rules` panels, `40.40 ms` warm first-paint benchmark (`< 150 ms`), and Antigravity Helium approval (`Approve` — `0 Blocker, 0 Major, 0 Minor`). Ready for `v1.0` hardening.
 
 ## Documents & Mockups
 

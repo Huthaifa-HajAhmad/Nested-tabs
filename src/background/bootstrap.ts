@@ -1,5 +1,6 @@
 import {
   LOCAL_PREFERENCES_KEY,
+  LOCAL_RULES_KEY,
   parseClientMessage,
   PORT_NAME,
   type ServerMessage,
@@ -28,7 +29,7 @@ export interface ChromeRuntimeLike {
     onMoved: SimpleEvent<() => void>;
     onAttached: SimpleEvent<() => void>;
     onDetached: SimpleEvent<() => void>;
-    onActivated: SimpleEvent<() => void>;
+    onActivated: SimpleEvent<(activeInfo?: { tabId?: number; windowId?: number }) => void>;
     onUpdated: SimpleEvent<(tabId: number, changeInfo: Record<string, unknown>) => void>;
     onReplaced: SimpleEvent<(addedTabId: number, removedTabId: number) => void>;
   };
@@ -68,10 +69,12 @@ export function registerServiceWorkerRuntime(
 
   function pushEvent(event: ChromeWorkspaceEvent) {
     if (
-      (event.type === 'tabs.replaced' || event.type === 'navigation.createdTarget') &&
+      (event.type === 'tabs.replaced' ||
+        event.type === 'navigation.createdTarget' ||
+        event.type === 'tabs.activated') &&
       !controller.isHydrated()
     ) {
-      // Queue directly into controller so rebinding & opener capture happen before initial reconcile
+      // Queue directly into controller so rebinding, opener capture, & focus transitions survive cold start
       controller.handleExternalEvent(event);
       return;
     }
@@ -119,6 +122,7 @@ export function registerServiceWorkerRuntime(
           commandId: msg.commandId,
           ok: outcome.ok,
           revision: outcome.revision,
+          ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
         };
         sendResponse(ack);
@@ -144,7 +148,12 @@ export function registerServiceWorkerRuntime(
   runtime.tabs.onMoved.addListener(() => pushEvent({ type: 'tabs.moved' }));
   runtime.tabs.onAttached.addListener(() => pushEvent({ type: 'tabs.attached' }));
   runtime.tabs.onDetached.addListener(() => pushEvent({ type: 'tabs.detached' }));
-  runtime.tabs.onActivated.addListener(() => pushEvent({ type: 'tabs.activated' }));
+  runtime.tabs.onActivated.addListener((info) =>
+    pushEvent({
+      type: 'tabs.activated',
+      ...(typeof info?.windowId === 'number' ? { windowId: info.windowId } : {}),
+    }),
+  );
   runtime.tabs.onUpdated.addListener((_tabId, changeInfo) =>
     pushEvent({ type: 'tabs.updated', changeInfo }),
   );
@@ -168,6 +177,12 @@ export function registerServiceWorkerRuntime(
       pushEvent({
         type: 'preferences.changed',
         value: changes[LOCAL_PREFERENCES_KEY]?.newValue,
+      });
+    }
+    if (areaName === 'local' && LOCAL_RULES_KEY in changes) {
+      pushEvent({
+        type: 'rules.changed',
+        value: changes[LOCAL_RULES_KEY]?.newValue,
       });
     }
   });

@@ -38,6 +38,7 @@ export interface ClientStoreSnapshot {
 export interface CommandResult {
   ok: boolean;
   revision?: number;
+  affectedCount?: number;
   error?: CommandError;
 }
 
@@ -199,6 +200,11 @@ export function createWorkspaceClientStore(
               : snapshot.state.undoSummary !== undefined
                 ? { undoSummary: snapshot.state.undoSummary }
                 : {}),
+            ...(msg.groupingRules !== undefined
+              ? { groupingRules: msg.groupingRules }
+              : snapshot.state.groupingRules !== undefined
+                ? { groupingRules: snapshot.state.groupingRules }
+                : {}),
           },
           connectionState: 'connected',
         });
@@ -213,6 +219,7 @@ export function createWorkspaceClientStore(
           entry.resolve({
             ok: msg.ok,
             revision: msg.revision,
+            ...(msg.affectedCount !== undefined ? { affectedCount: msg.affectedCount } : {}),
             ...(msg.error ? { error: msg.error } : {}),
           });
         }
@@ -264,6 +271,7 @@ export function createWorkspaceClientStore(
       return {
         ok: resp.ok,
         revision: resp.revision,
+        ...(resp.affectedCount !== undefined ? { affectedCount: resp.affectedCount } : {}),
         ...(resp.error ? { error: resp.error } : {}),
       };
     }

@@ -1,0 +1,213 @@
+import type { WorkspaceCommand } from './protocol';
+import type { Preferences, UndoSummary, WindowTreeSnapshot } from './types';
+
+export type PaletteCommandAction =
+  | { type: 'command'; command: WorkspaceCommand }
+  | { type: 'open-options' };
+
+export interface PaletteCommandItem {
+  id: string;
+  label: string;
+  subtitle?: string;
+  keywords: string;
+  action: PaletteCommandAction;
+}
+
+export interface PaletteContext {
+  activeWindow: WindowTreeSnapshot;
+  preferences: Preferences;
+  undoSummary?: UndoSummary;
+  ruleCount: number;
+  focusedParentId?: string | null;
+}
+
+const INLINE_GROUP_TITLE_RE = /^(?:new\s+tab\s+in\s+new\s+group|new\s+group|group)\s*:\s*(.*)$/i;
+
+export function parseNewGroupCommandTitle(rawQuery: string): string {
+  const trimmed = rawQuery.trim();
+  const match = INLINE_GROUP_TITLE_RE.exec(trimmed);
+  if (!match) return 'New Group';
+  const title = (match[1] ?? '').trim();
+  return title.length > 0 ? title : 'New Group';
+}
+
+export function buildPaletteCommands(
+  ctx: PaletteContext,
+  rawQuery: string,
+): PaletteCommandItem[] {
+  const { activeWindow, preferences, undoSummary, ruleCount, focusedParentId } = ctx;
+  const trimmed = rawQuery.trim();
+  const hasInlineTitle = INLINE_GROUP_TITLE_RE.test(trimmed);
+  const newGroupTitle = parseNewGroupCommandTitle(trimmed);
+  const keepOpen = new Set(preferences.focus.keepOpenGroupIds);
+
+  const items: PaletteCommandItem[] = [
+    {
+      id: 'new-tab-in-new-group',
+      label:
+        hasInlineTitle && newGroupTitle !== 'New Group'
+          ? `New tab in new group "${newGroupTitle}"`
+          : 'New tab in new group',
+      subtitle: hasInlineTitle ? `Creates group "${newGroupTitle}"` : 'Tip: new group: Name',
+      keywords: 'new tab group create sprint workspace',
+      action: {
+        type: 'command',
+        command: {
+          type: 'createTabInNewGroup',
+          windowId: activeWindow.windowId,
+          title: newGroupTitle,
+        },
+      },
+    },
+    {
+      id: 'new-virtual-folder',
+      label: 'New virtual folder',
+      subtitle: 'Inside focused group or ungrouped section',
+      keywords: 'folder create organize virtual',
+      action: {
+        type: 'command',
+        command: {
+          type: 'createFolder',
+          windowId: activeWindow.windowId,
+          parentId: focusedParentId ?? null,
+          title: 'New folder',
+        },
+      },
+    },
+    {
+      id: 'apply-rules',
+      label: 'Run Grouping Rules on Ungrouped tabs',
+      subtitle: `${ruleCount} rule${ruleCount === 1 ? '' : 's'} configured`,
+      keywords: 'rules auto group run organize ungrouped',
+      action: {
+        type: 'command',
+        command: {
+          type: 'applyGroupingRules',
+          windowId: activeWindow.windowId,
+          scope: 'ungrouped',
+        },
+      },
+    },
+    {
+      id: 'toggle-focus',
+      label: preferences.focus.enabled ? 'Disable Focus Mode' : 'Enable Focus Mode',
+      subtitle: 'Auto-collapse unfocused unpinned groups',
+      keywords: 'focus mode collapse dim active',
+      action: {
+        type: 'command',
+        command: {
+          type: 'updatePreferences',
+          patch: { focus: { enabled: !preferences.focus.enabled } },
+        },
+      },
+    },
+  ];
+
+  if (preferences.focus.enabled) {
+    items.push({
+      id: 'apply-focus-now',
+      label: 'Apply Focus Mode now',
+      subtitle: 'Collapse unfocused mutable groups in this window',
+      keywords: 'focus apply collapse unfocused',
+      action: {
+        type: 'command',
+        command: { type: 'applyFocusMode', windowId: activeWindow.windowId },
+      },
+    });
+  }
+
+  for (const group of activeWindow.groups) {
+    if (group.shared) continue;
+    const isPinned = keepOpen.has(group.nodeId);
+    const labelName = group.title || 'Untitled group';
+    items.push({
+      id: `keep-open-${group.nodeId}`,
+      label: isPinned ? `Unpin Keep Open: ${labelName}` : `Pin Keep Open: ${labelName}`,
+      subtitle: isPinned ? 'Allow Focus Mode to collapse group' : 'Keep open during Focus Mode',
+      keywords: `keep open pin focus ${labelName.toLowerCase()}`,
+      action: {
+        type: 'command',
+        command: {
+          type: 'toggleGroupKeepOpen',
+          groupNodeId: group.nodeId,
+          keepOpen: !isPinned,
+        },
+      },
+    });
+  }
+
+  items.push(
+    {
+      id: 'collapse-all-groups',
+      label: 'Collapse all groups',
+      subtitle: 'Skips shared and split-view groups',
+      keywords: 'collapse fold all groups window',
+      action: {
+        type: 'command',
+        command: {
+          type: 'setWindowGroupsCollapsed',
+          windowId: activeWindow.windowId,
+          collapsed: true,
+        },
+      },
+    },
+    {
+      id: 'expand-all-groups',
+      label: 'Expand all groups',
+      subtitle: 'Skips shared groups',
+      keywords: 'expand open unfold all groups window',
+      action: {
+        type: 'command',
+        command: {
+          type: 'setWindowGroupsCollapsed',
+          windowId: activeWindow.windowId,
+          collapsed: false,
+        },
+      },
+    },
+  );
+
+  if (undoSummary?.canUndo) {
+    items.push({
+      id: 'undo',
+      label: undoSummary.undoLabel ? `Undo: ${undoSummary.undoLabel}` : 'Undo last change',
+      keywords: 'undo revert ctrl z',
+      action: { type: 'command', command: { type: 'undo' } },
+    });
+  }
+
+  if (undoSummary?.canRedo) {
+    items.push({
+      id: 'redo',
+      label: undoSummary.redoLabel ? `Redo: ${undoSummary.redoLabel}` : 'Redo change',
+      keywords: 'redo reapply ctrl y',
+      action: { type: 'command', command: { type: 'redo' } },
+    });
+  }
+
+  items.push({
+    id: 'open-options',
+    label: 'Open Options & Decision Studio',
+    subtitle: 'Manage Focus Mode, Rules, and Snapshots',
+    keywords: 'options settings studio rules preferences',
+    action: { type: 'open-options' },
+  });
+
+  return items;
+}
+
+export function filterPaletteCommands(
+  items: PaletteCommandItem[],
+  rawQuery: string,
+): PaletteCommandItem[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return items;
+  if (INLINE_GROUP_TITLE_RE.test(q)) {
+    return items.filter((item) => item.id === 'new-tab-in-new-group');
+  }
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return items.filter((item) => {
+    const haystack = `${item.label} ${item.subtitle ?? ''} ${item.keywords}`.toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
