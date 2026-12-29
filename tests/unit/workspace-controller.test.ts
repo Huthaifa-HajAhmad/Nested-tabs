@@ -8,6 +8,7 @@ import {
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
   SESSION_BINDINGS_KEY,
+  SESSION_DIAGNOSTICS_KEY,
   SESSION_DISMISSED_SUGGESTIONS_KEY,
   SESSION_MANUAL_LOCKS_KEY,
   SESSION_SUMMARY_KEY,
@@ -4341,5 +4342,414 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
 
     await runScenario([99, 100, 101]);
     await runScenario([99, 100]);
+  });
+
+  it('records allowlisted session diagnostics without leaking URLs/titles, bumping revision, writing durable storage, or failing commands', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Confidential Payroll Sheet',
+          url: 'https://user:secret@private.corp.internal/payroll?token=abc123',
+          pinned: false,
+          active: true,
+          groupId: 10,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+        {
+          id: 2,
+          windowId: 1,
+          index: 1,
+          title: 'Shared Team Spec',
+          url: 'https://shared.corp.internal/spec?session=xyz',
+          pinned: false,
+          active: false,
+          groupId: 11,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false, shared: false },
+        { id: 11, windowId: 1, title: 'Shared', color: 'purple', collapsed: false, shared: true },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 5, maxCoalesceMs: 10 });
+    await controller.hydrate();
+    const revAfterHydrate = controller.getState().revision;
+
+    const port = createFakePort();
+    controller.handlePortConnect(port.port);
+    port.disconnect();
+
+    const simRes = await controller.executeCommand({
+      type: 'simulateUrlDecision',
+      url: 'https://user:secret@private.corp.internal/payroll?token=abc123',
+    });
+    expect(simRes.ok).toBe(true);
+
+    const errRes = await controller.executeCommand({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 11,
+      collapsed: true,
+    });
+    expect(errRes.ok).toBe(false);
+
+    // Trigger coalesced external event batch diagnostic
+    vi.useFakeTimers();
+    try {
+      controller.handleExternalEvent({ type: 'tabs.created' });
+      await vi.advanceTimersByTimeAsync(20);
+    } finally {
+      vi.useRealTimers();
+    }
+    await controller.flushPendingReconcile();
+
+    // Wait briefly for queued fire-and-forget session diagnostic writes
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const rawDiag = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      version: number;
+      records: Array<{ kind: string; outcome: string; command?: string; errorCode?: string; seq: number }>;
+    };
+    expect(rawDiag?.version).toBe(1);
+    const records = rawDiag?.records ?? [];
+    expect(records.some((r) => r.kind === 'sw.hydrate')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.reconcile')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.command' && r.command === 'simulateUrlDecision' && r.outcome === 'ok')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.command' && r.command === 'toggleChromeGroupCollapse' && r.outcome === 'error' && r.errorCode === 'SHARED_GROUP')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.port' && r.outcome === 'connected')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.port' && r.outcome === 'disconnected')).toBe(true);
+    expect(records.some((r) => r.kind === 'sw.event')).toBe(true);
+
+    const serialized = JSON.stringify(rawDiag);
+    expect(serialized).not.toContain('private.corp.internal');
+    expect(serialized).not.toContain('secret');
+    expect(serialized).not.toContain('payroll');
+    expect(serialized).not.toContain('abc123');
+    expect(serialized).not.toContain('Confidential');
+    expect(serialized).not.toContain('shared.corp.internal');
+
+    // Diagnostic writes must NOT write to local storage
+    expect(fake.local.size).toBe(0);
+
+    // Diagnostic write failures must NEVER break commands or bump revision
+    const revBeforeFail = controller.getState().revision;
+    const origSetSession = fake.adapter.setSessionStorage;
+    fake.adapter.setSessionStorage = async (k, v) => {
+      if (k === SESSION_DIAGNOSTICS_KEY) throw new Error('QUOTA_EXCEEDED');
+      return origSetSession(k, v);
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const okAfterDiagFail = await controller.executeCommand({
+        type: 'simulateUrlDecision',
+        url: 'https://example.com/',
+      });
+      expect(okAfterDiagFail.ok).toBe(true);
+      expect(controller.getState().revision).toBe(revBeforeFail);
+      expect(revAfterHydrate).toBeGreaterThanOrEqual(1);
+    } finally {
+      warnSpy.mockRestore();
+      fake.adapter.setSessionStorage = origSetSession;
+    }
+
+    // Ring buffer stays capped at 200 records
+    for (let i = 0; i < 210; i++) {
+      await controller.executeCommand({ type: 'simulateUrlDecision', url: 'https://example.com/' });
+    }
+    const afterBurst = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ seq: number }>;
+    };
+    expect(afterBurst.records).toHaveLength(200);
+    expect(afterBurst.records.at(-1)!.seq).toBeGreaterThan(200);
+  });
+
+  it('buffers pre-hydration diagnostics across cold wakeup and preserves monotonic seq on success and failure', async () => {
+    const preSeed = {
+      version: 1,
+      records: [
+        { seq: 41, tsSec: 1_798_539_001, kind: 'sw.hydrate', outcome: 'warm' },
+        {
+          seq: 42,
+          tsSec: 1_798_539_002,
+          kind: 'sw.command',
+          outcome: 'ok',
+          command: 'resync',
+        },
+      ],
+    };
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Home',
+          url: 'https://example.com/',
+          pinned: false,
+          active: true,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+      session: { [SESSION_DIAGNOSTICS_KEY]: preSeed },
+    });
+
+    let releaseDiagRead!: () => void;
+    const diagReadGate = new Promise<void>((resolve) => {
+      releaseDiagRead = resolve;
+    });
+    const origGetSession = fake.adapter.getSessionStorage;
+    fake.adapter.getSessionStorage = async (key) => {
+      if (key === SESSION_DIAGNOSTICS_KEY) {
+        await diagReadGate;
+      }
+      return origGetSession(key);
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 5, maxCoalesceMs: 10 });
+    const port = createFakePort();
+    // Triggers sw.port ('connected') synchronously BEFORE hydrate reads SESSION_DIAGNOSTICS_KEY
+    controller.handlePortConnect(port.port);
+
+    // Give any premature fire-and-forget session writes a chance to run before gate opens
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const beforeRelease = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ seq: number }>;
+    };
+    expect(beforeRelease.records.map((r) => r.seq)).toEqual([41, 42]);
+
+    releaseDiagRead();
+    await controller.ensureHydrated();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const afterHydrate = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ seq: number; kind: string; outcome: string; errorCode?: string }>;
+    };
+    expect(afterHydrate.records.map((r) => r.seq)).toEqual([41, 42, 43, 44, 45]);
+    expect(afterHydrate.records[2]).toMatchObject({ seq: 43, kind: 'sw.port', outcome: 'connected' });
+    expect(afterHydrate.records[3]).toMatchObject({ seq: 44, kind: 'sw.reconcile' });
+    expect(afterHydrate.records[4]).toMatchObject({ seq: 45, kind: 'sw.hydrate' });
+
+    // Failed cold hydration must still preserve prior records, drain pre-hydration events, and log HYDRATION_FAILED
+    const failFake = createFakeAdapter({
+      tabs: [],
+      session: {
+        [SESSION_DIAGNOSTICS_KEY]: {
+          version: 1,
+          records: [{ seq: 10, tsSec: 1_798_539_010, kind: 'sw.event', outcome: 'ok', eventCount: 1 }],
+        },
+      },
+    });
+    const origGetLocal = failFake.adapter.getLocalStorage;
+    failFake.adapter.getLocalStorage = async (key) => {
+      if (key === LOCAL_PREFERENCES_KEY) throw new Error('local read boom');
+      return origGetLocal(key);
+    };
+    const failController = createWorkspaceController(failFake.adapter);
+    const failPort = createFakePort();
+    failController.handlePortConnect(failPort.port);
+    await expect(failController.ensureHydrated()).rejects.toThrow('local read boom');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const afterFail = failFake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ seq: number; kind: string; outcome: string; errorCode?: string }>;
+    };
+    expect(afterFail.records.map((r) => r.seq)).toEqual([10, 11, 12]);
+    expect(afterFail.records[1]).toMatchObject({ seq: 11, kind: 'sw.port', outcome: 'connected' });
+    expect(afterFail.records[2]).toMatchObject({
+      seq: 12,
+      kind: 'sw.hydrate',
+      outcome: 'error',
+      errorCode: 'HYDRATION_FAILED',
+    });
+  });
+
+  it('resets pendingEventCount and emits sw.event when flushPendingReconcile runs early', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Home',
+          url: 'https://example.com/',
+          pinned: false,
+          active: true,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+    });
+    const controller = createWorkspaceController(fake.adapter, {
+      coalesceMs: 5_000,
+      maxCoalesceMs: 10_000,
+    });
+    await controller.hydrate();
+
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await controller.flushPendingReconcile();
+
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await controller.flushPendingReconcile();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const diag = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ kind: string; outcome: string; eventCount?: number }>;
+    };
+    const eventBatches = diag.records.filter((r) => r.kind === 'sw.event');
+    expect(eventBatches.map((r) => r.eventCount)).toEqual([2, 1]);
+  });
+
+  it('records sw.alarm (ok) and sw.smart_auto (ok and error) diagnostics', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        {
+          id: 1,
+          windowId: 1,
+          index: 0,
+          title: 'Issue #1 nested-tabs',
+          url: 'https://github.com/acme/nested-tabs/issues/1',
+          pinned: false,
+          active: false,
+          groupId: 10,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+        {
+          id: 2,
+          windowId: 1,
+          index: 1,
+          title: 'Notes',
+          url: 'https://example.com/notes',
+          pinned: false,
+          active: true,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    const discardedIds: number[] = [];
+    fake.adapter.discardTab = async (tabId) => {
+      discardedIds.push(tabId);
+      const t = fake.tabs.find((x) => x.id === tabId);
+      if (t) t.discarded = true;
+    };
+    fake.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+
+    const nowMs = 1_800_000_000_000;
+    fake.adapter.now = () => nowMs;
+    const controller = createWorkspaceController(fake.adapter, {
+      coalesceMs: 5,
+      autoSettleMsOverride: 25,
+    });
+    await controller.hydrate();
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: {
+        grouping: { mode: 'auto', autoThreshold: 60, minMargin: 20, suggestThreshold: 40 },
+        lifecycle: { idleDiscardEnabled: true, idleDiscardMinutes: 15 },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Advance time past idle threshold so tab 1 is discarded by alarm
+    fake.adapter.now = () => nowMs + 20 * 60_000;
+    controller.handleExternalEvent({ type: 'alarm.fired', name: IDLE_DISCARD_ALARM_NAME });
+    await controller.flushPendingReconcile();
+    expect(discardedIds).toContain(1);
+
+    // Trigger Smart Auto success for new background tab 20 -> existing Development group
+    fake.tabs.push({
+      id: 20,
+      windowId: 1,
+      index: 2,
+      title: 'Issue #20 nested-tabs',
+      url: 'https://github.com/acme/nested-tabs/issues/20',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await controller.flushPendingReconcile();
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.flushPendingReconcile();
+    expect(fake.tabs.find((t) => t.id === 20)?.groupId).toBe(10);
+
+    // Trigger Smart Auto error when target group flips to shared before commit
+    fake.adapter.getTabGroup = async (gid) => {
+      const grp = fake.groups.find((g) => g.id === gid);
+      return grp ? { ...grp, shared: true } : null;
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fake.tabs.push({
+        id: 21,
+        windowId: 1,
+        index: 3,
+        title: 'Issue #21 nested-tabs',
+        url: 'https://github.com/acme/nested-tabs/issues/21',
+        pinned: false,
+        active: false,
+        groupId: -1,
+        audible: false,
+        muted: false,
+        discarded: false,
+      });
+      controller.handleExternalEvent({ type: 'tabs.created' });
+      await controller.flushPendingReconcile();
+      await new Promise((r) => setTimeout(r, 80));
+      await controller.flushPendingReconcile();
+    } finally {
+      warnSpy.mockRestore();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const diag = fake.session.get(SESSION_DIAGNOSTICS_KEY) as {
+      records: Array<{ kind: string; outcome: string; tabCount?: number; errorCode?: string }>;
+    };
+    expect(diag.records.some((r) => r.kind === 'sw.alarm' && r.outcome === 'ok' && (r.tabCount ?? 0) >= 1)).toBe(true);
+    expect(diag.records.some((r) => r.kind === 'sw.smart_auto' && r.outcome === 'ok')).toBe(true);
+    expect(
+      diag.records.some(
+        (r) => r.kind === 'sw.smart_auto' && r.outcome === 'error' && r.errorCode === 'GROUP_NOT_MUTABLE',
+      ),
+    ).toBe(true);
   });
 });

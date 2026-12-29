@@ -41,6 +41,7 @@ export const LOCAL_AFFINITY_KEY = 'nt_affinity_v1';
 export const SESSION_MANUAL_LOCKS_KEY = 'nt_manual_locks_v1';
 export const SESSION_TAB_ACTIVITY_KEY = 'nt_tab_activity_v1';
 export const SESSION_DISMISSED_PROMOTIONS_KEY = 'nt_dismissed_promotions_v1';
+export const SESSION_DIAGNOSTICS_KEY = 'nt_diagnostics_v1';
 export const IDLE_DISCARD_ALARM_NAME = 'nt-idle-discard-v1';
 
 export type WorkspaceCommand =

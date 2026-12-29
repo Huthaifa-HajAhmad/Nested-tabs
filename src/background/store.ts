@@ -1,3 +1,11 @@
+import {
+  appendDiagnosticRecord,
+  createDiagnosticRecord,
+  MAX_DIAGNOSTIC_RECORDS,
+  parseDiagnosticBuffer,
+  type DiagnosticRecord,
+  type DiagnosticRecordInput,
+} from '../core/diagnostics';
 import { hasSplitViewTab } from '../core/dnd';
 import { canonicalizeDuplicateUrl, planSafeDuplicateTabClosures } from '../core/duplicates';
 import {
@@ -23,6 +31,7 @@ import {
   PORT_NAME,
   SESSION_BINDINGS_KEY,
   SESSION_COLLAPSED_KEY,
+  SESSION_DIAGNOSTICS_KEY,
   SESSION_DISMISSED_PROMOTIONS_KEY,
   SESSION_DISMISSED_SUGGESTIONS_KEY,
   SESSION_FOCUS_ROOTS_KEY,
@@ -530,6 +539,13 @@ export function createWorkspaceController(
   let bindings: LiveBindingMap = { tabToNodeId: {}, groupToNodeId: {} };
   let collapsedNodeIds = new Set<string>();
   let undoJournal: PersistedUndoJournal = emptyUndoJournal();
+  let diagnosticRecords: DiagnosticRecord[] = [];
+  let diagnosticSeq = 0;
+  let diagnosticsHydrated = false;
+  const pendingDiagnostics: Array<Omit<DiagnosticRecordInput, 'seq' | 'nowMs'> & { nowMs: number }> =
+    [];
+  let diagWriteChain: Promise<void> = Promise.resolve();
+  let pendingEventCount = 0;
   const clients = new Set<PortClient>();
 
   let hydrationState: 'idle' | 'hydrating' | 'ready' | 'failed' = 'idle';
@@ -594,6 +610,56 @@ export function createWorkspaceController(
       ...(state.rulePromotions !== undefined ? { rulePromotions: state.rulePromotions } : {}),
       ...(state.lockedTabNodeIds !== undefined ? { lockedTabNodeIds: state.lockedTabNodeIds } : {}),
     });
+  }
+
+  function enqueueDiagnosticsWrite(): void {
+    const snapshot = { version: 1 as const, records: diagnosticRecords.slice() };
+    diagWriteChain = diagWriteChain
+      .then(() => adapter.setSessionStorage(SESSION_DIAGNOSTICS_KEY, snapshot))
+      .catch(() => {
+        // Diagnostics are best-effort RAM-only telemetry and must never interrupt commands.
+      });
+  }
+
+  function finishDiagnosticHydration(rawDiagnostics: unknown): void {
+    if (diagnosticsHydrated) return;
+    diagnosticsHydrated = true;
+    diagnosticRecords = parseDiagnosticBuffer(rawDiagnostics);
+    diagnosticSeq = diagnosticRecords.reduce((max, r) => Math.max(max, r.seq), 0);
+    if (pendingDiagnostics.length === 0) return;
+    const toDrain = pendingDiagnostics.splice(0, pendingDiagnostics.length);
+    for (const entry of toDrain) {
+      diagnosticSeq += 1;
+      const rec = createDiagnosticRecord({
+        ...entry,
+        seq: diagnosticSeq,
+      });
+      diagnosticRecords = appendDiagnosticRecord(diagnosticRecords, rec);
+    }
+    enqueueDiagnosticsWrite();
+  }
+
+  function recordDiagnostic(input: Omit<DiagnosticRecordInput, 'seq' | 'nowMs'>): void {
+    try {
+      const nowMs = adapter.now();
+      if (!diagnosticsHydrated) {
+        if (pendingDiagnostics.length >= MAX_DIAGNOSTIC_RECORDS) {
+          pendingDiagnostics.shift();
+        }
+        pendingDiagnostics.push({ ...input, nowMs });
+        return;
+      }
+      diagnosticSeq += 1;
+      const rec = createDiagnosticRecord({
+        ...input,
+        seq: diagnosticSeq,
+        nowMs,
+      });
+      diagnosticRecords = appendDiagnosticRecord(diagnosticRecords, rec);
+      enqueueDiagnosticsWrite();
+    } catch {
+      // Never throw from diagnostic collection.
+    }
   }
 
   async function safeSetSession(key: string, value: unknown): Promise<void> {
@@ -930,11 +996,18 @@ export function createWorkspaceController(
       return { ok: true, revision: state.revision };
     });
     if (!smartAutoOutcome.ok) {
+      recordDiagnostic({
+        kind: 'sw.smart_auto',
+        outcome: 'error',
+        errorCode: smartAutoOutcome.error.code,
+      });
       console.warn(
         '[nested-tabs] Smart Auto skipped:',
         smartAutoOutcome.error.code,
         smartAutoOutcome.error.message,
       );
+    } else {
+      recordDiagnostic({ kind: 'sw.smart_auto', outcome: 'ok' });
     }
   }
 
@@ -1346,6 +1419,7 @@ export function createWorkspaceController(
     prevWindowsOverride?: WindowTreeSnapshot[],
     allowOpenerNesting = true,
   ): Promise<WorkspaceState> {
+    const reconcileStartMs = adapter.now();
     const [windowsRaw, tabsAll, groupsAll] = await Promise.all([
       adapter.getWindows(),
       adapter.getTabs(),
@@ -1786,6 +1860,14 @@ export function createWorkspaceController(
       }
     }
 
+    recordDiagnostic({
+      kind: 'sw.reconcile',
+      outcome: 'ok',
+      durationMs: Math.max(0, adapter.now() - reconcileStartMs),
+      windowCount: nextState.windows.length,
+      tabCount: liveTabsForCleanup.length,
+      groupCount: liveGroupsForCleanup.length,
+    });
     return state;
   }
 
@@ -1801,7 +1883,15 @@ export function createWorkspaceController(
     firstPendingAt = null;
   }
 
+  function flushCoalesceCounters(): number {
+    const flushedCount = pendingEventCount;
+    pendingEventCount = 0;
+    clearCoalesceTimer();
+    return flushedCount;
+  }
+
   function scheduleReconcile() {
+    pendingEventCount += 1;
     const now = adapter.now();
     if (firstPendingAt === null) {
       firstPendingAt = now;
@@ -1814,7 +1904,8 @@ export function createWorkspaceController(
       clearTimeout(coalesceTimer);
     }
     coalesceTimer = setTimeout(() => {
-      clearCoalesceTimer();
+      const flushedCount = flushCoalesceCounters();
+      recordDiagnostic({ kind: 'sw.event', outcome: 'ok', eventCount: flushedCount });
       void runReconcileQueued().catch((err) => {
         console.warn('[nested-tabs] Scheduled reconcile failed:', err);
       });
@@ -2494,7 +2585,33 @@ export function createWorkspaceController(
 
   function executeCommand(command: WorkspaceCommand): Promise<CommandOutcome> {
     return enqueueMutation(async (): Promise<CommandOutcome> => {
-      switch (command.type) {
+      const cmdStartMs = adapter.now();
+      let outcome: CommandOutcome;
+      try {
+        outcome = await executeCommandLocked(command);
+      } catch (err) {
+        recordDiagnostic({
+          kind: 'sw.command',
+          outcome: 'error',
+          command: command.type,
+          errorCode: 'COMMAND_FAILED',
+          durationMs: Math.max(0, adapter.now() - cmdStartMs),
+        });
+        throw err;
+      }
+      recordDiagnostic({
+        kind: 'sw.command',
+        outcome: outcome.ok ? 'ok' : 'error',
+        command: command.type,
+        ...(outcome.ok ? {} : { errorCode: outcome.error.code }),
+        durationMs: Math.max(0, adapter.now() - cmdStartMs),
+      });
+      return outcome;
+    });
+  }
+
+  async function executeCommandLocked(command: WorkspaceCommand): Promise<CommandOutcome> {
+    switch (command.type) {
         case 'activateTab': {
           const res = await runChromeTabOpWithRetry(() =>
             adapter.activateTab(command.tabId, command.windowId),
@@ -4575,7 +4692,6 @@ export function createWorkspaceController(
           return { ok: true, revision: state.revision };
         }
       }
-    });
   }
 
   function ensureHydrated(): Promise<WorkspaceState> {
@@ -4587,7 +4703,11 @@ export function createWorkspaceController(
     }
 
     hydrationState = 'hydrating';
+    const hydrateStartMs = adapter.now();
     const promise = enqueueMutation(async () => {
+      let hydrateOutcome: 'warm' | 'cold_recovery' | 'ambiguous_recovery' | 'ok' = 'ok';
+      let loadedRawDiagnostics: unknown = undefined;
+      let diagReadSettled = false;
       try {
         const [
           rawPrefs,
@@ -4600,6 +4720,7 @@ export function createWorkspaceController(
           rawLocks,
           rawTabActivity,
           rawDismissedPromos,
+          rawDiagnostics,
           latestDurable,
           recoveryMetas,
           loadedUndo,
@@ -4614,12 +4735,25 @@ export function createWorkspaceController(
           adapter.getSessionStorage(SESSION_MANUAL_LOCKS_KEY),
           adapter.getSessionStorage(SESSION_TAB_ACTIVITY_KEY),
           adapter.getSessionStorage(SESSION_DISMISSED_PROMOTIONS_KEY),
+          Promise.resolve()
+            .then(() => adapter.getSessionStorage(SESSION_DIAGNOSTICS_KEY))
+            .then((val) => {
+              loadedRawDiagnostics = val;
+              diagReadSettled = true;
+              return val;
+            })
+            .catch(() => {
+              diagReadSettled = true;
+              return undefined;
+            }),
           persistence ? persistence.loadLatest() : Promise.resolve(null),
           persistence
             ? persistence.listRecoveryMetas()
             : Promise.resolve([] as RecoverySnapshotMeta[]),
           persistence ? persistence.loadUndoJournal() : Promise.resolve(emptyUndoJournal()),
         ]);
+
+        finishDiagnosticHydration(rawDiagnostics);
 
         const loadedFocusRoots = parseFocusRoots(rawFocusRoots);
         lastFocusedRootByWindow.clear();
@@ -4673,6 +4807,7 @@ export function createWorkspaceController(
             groups.some((g) => bindings.groupToNodeId[String(g.id)] !== undefined);
 
           if (hasLiveBindingHit) {
+            hydrateOutcome = 'warm';
             // Tier 1: Warm 30s SW wakeup — restore exact folders & nesting via live bindings
             const warmPrev = buildWarmSnapshotsFromDurable(latestDurable, bindings, liveWindows);
             hydrated = await reconcileFromChromeLocked(warmPrev, true);
@@ -4687,6 +4822,7 @@ export function createWorkspaceController(
             const shouldSaveRecovery =
               recovered.ambiguous ||
               (recovered.unmatchedCount > 0 && persistedSnapshotHasStructure(latestDurable));
+            hydrateOutcome = shouldSaveRecovery ? 'ambiguous_recovery' : 'cold_recovery';
             if (shouldSaveRecovery && persistence) {
               const counts = computeSnapshotCounts(latestDurable);
               const id =
@@ -4774,9 +4910,38 @@ export function createWorkspaceController(
           hydrated = await reconcileFromChromeLocked(undefined, false);
         }
         notifyHydrated();
+        recordDiagnostic({
+          kind: 'sw.hydrate',
+          outcome: hydrateOutcome,
+          durationMs: Math.max(0, adapter.now() - hydrateStartMs),
+          windowCount: hydrated.windows.length,
+          tabCount: hydrated.windows.reduce(
+            (sum, w) =>
+              sum +
+              w.pinnedTabs.length +
+              w.groups.reduce((gs, g) => gs + collectDfsTabIds(g.children).length, 0) +
+              collectDfsTabIds(w.ungrouped).length,
+            0,
+          ),
+          groupCount: hydrated.windows.reduce((sum, w) => sum + w.groups.length, 0),
+        });
         return hydrated;
       } catch (err) {
         hydrationState = 'failed';
+        if (!diagnosticsHydrated) {
+          if (!diagReadSettled) {
+            loadedRawDiagnostics = await Promise.resolve()
+              .then(() => adapter.getSessionStorage(SESSION_DIAGNOSTICS_KEY))
+              .catch(() => undefined);
+          }
+          finishDiagnosticHydration(loadedRawDiagnostics);
+        }
+        recordDiagnostic({
+          kind: 'sw.hydrate',
+          outcome: 'error',
+          errorCode: 'HYDRATION_FAILED',
+          durationMs: Math.max(0, adapter.now() - hydrateStartMs),
+        });
         throw err;
       } finally {
         hydrationInFlight = null;
@@ -4884,7 +5049,10 @@ export function createWorkspaceController(
         pendingSubscribe = false;
         buffered.length = 0;
         clients.delete(client);
+        recordDiagnostic({ kind: 'sw.port', outcome: 'disconnected' });
       });
+
+      recordDiagnostic({ kind: 'sw.port', outcome: 'connected' });
 
       port.onMessage.addListener((raw) => {
         if (hydrationState !== 'ready') {
@@ -4932,9 +5100,11 @@ export function createWorkspaceController(
       if (event.type === 'alarm.fired') {
         if (event.name === IDLE_DISCARD_ALARM_NAME && state.preferences.lifecycle.idleDiscardEnabled) {
           void enqueueMutation(async () => {
-            await runIdleDiscardLocked();
+            const discarded = await runIdleDiscardLocked();
             await persistTabActivity();
+            recordDiagnostic({ kind: 'sw.alarm', outcome: 'ok', tabCount: discarded });
           }).catch((err) => {
+            recordDiagnostic({ kind: 'sw.alarm', outcome: 'error', errorCode: 'CHROME_TAB_OP_FAILED' });
             console.warn('[nested-tabs] Idle discard alarm failed:', err);
           });
         }
@@ -4984,7 +5154,10 @@ export function createWorkspaceController(
 
     async flushPendingReconcile() {
       if (coalesceTimer !== null) {
-        clearCoalesceTimer();
+        const flushedCount = flushCoalesceCounters();
+        if (flushedCount > 0) {
+          recordDiagnostic({ kind: 'sw.event', outcome: 'ok', eventCount: flushedCount });
+        }
         await runReconcileQueued();
       } else {
         await mutationChain;

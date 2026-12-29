@@ -582,4 +582,70 @@ describe('createWorkspaceClientStore', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('reads allowlisted diagnostics and manifest version safely via store and Chrome bridge', async () => {
+    const validRecord = {
+      seq: 1,
+      tsSec: 1_798_539_100,
+      kind: 'sw.hydrate' as const,
+      outcome: 'warm' as const,
+      durationMs: 12,
+      windowCount: 1,
+      tabCount: 4,
+      groupCount: 1,
+    };
+
+    const okBridge = createFakeBridge();
+    okBridge.bridge.getDiagnostics = vi.fn(async () => [validRecord]);
+    okBridge.bridge.getExtensionVersion = vi.fn(() => '1.2.0');
+    const okStore = createWorkspaceClientStore(okBridge.bridge);
+    expect(await okStore.getDiagnostics()).toEqual([validRecord]);
+    expect(okStore.getExtensionVersion()).toBe('1.2.0');
+    okStore.dispose();
+
+    const failBridge = createFakeBridge();
+    failBridge.bridge.getDiagnostics = vi.fn(async () => {
+      throw new Error('session unavailable');
+    });
+    failBridge.bridge.getExtensionVersion = vi.fn(() => {
+      throw new Error('manifest unavailable');
+    });
+    const failStore = createWorkspaceClientStore(failBridge.bridge);
+    expect(await failStore.getDiagnostics()).toEqual([]);
+    expect(failStore.getExtensionVersion()).toBe('unknown');
+    failStore.dispose();
+
+    const defaultBridge = createFakeBridge();
+    const defaultStore = createWorkspaceClientStore(defaultBridge.bridge);
+    expect(await defaultStore.getDiagnostics()).toEqual([]);
+    expect(defaultStore.getExtensionVersion()).toBe('unknown');
+    defaultStore.dispose();
+
+    const sessionGet = vi.fn<() => Promise<Record<string, unknown>>>(async () => ({
+      nt_diagnostics_v1: { version: 1, records: [validRecord] },
+    }));
+    vi.stubGlobal('chrome', {
+      storage: { session: { get: sessionGet } },
+      runtime: { getManifest: vi.fn(() => ({ version: '1.2.0' })) },
+    });
+    try {
+      const bridge = createChromeClientBridge();
+      expect(await bridge.getDiagnostics?.()).toEqual([validRecord]);
+      expect(bridge.getExtensionVersion?.()).toBe('1.2.0');
+      expect(sessionGet).toHaveBeenCalledWith('nt_diagnostics_v1');
+
+      sessionGet.mockResolvedValueOnce({
+        nt_diagnostics_v1: {
+          version: 1,
+          records: [{ ...validRecord, url: 'https://secret.example/leak' }],
+        },
+      });
+      expect(await bridge.getDiagnostics?.()).toEqual([]);
+
+      vi.stubGlobal('chrome', undefined);
+      await expect(createChromeClientBridge().getDiagnostics?.()).resolves.toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

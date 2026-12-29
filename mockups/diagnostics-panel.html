@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nested Tabs — Session Diagnostics Mockup</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      :root {
+        color-scheme: dark light;
+        --nt-bg: #0f1115;
+        --nt-fg: #eef0f4;
+        --nt-card: #171a21;
+        --nt-muted: #222630;
+        --nt-muted-fg: #9aa4b4;
+        --nt-secondary: #1f242e;
+        --nt-secondary-fg: #dce1ea;
+        --nt-border: #2c3240;
+        --nt-primary: #2563eb;
+        --nt-primary-fg: #ffffff;
+        --nt-accent-surface: rgba(37, 99, 235, 0.19);
+        --nt-hover-surface: rgba(255, 255, 255, 0.06);
+        --nt-danger: #f87171;
+        --nt-warning: #fbbf24;
+        --nt-success: #4ade80;
+        --nt-ring: #60a5fa;
+        --nt-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        --nt-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      @media (prefers-color-scheme: light) {
+        :root {
+          --nt-bg: #f6f7f9;
+          --nt-fg: #141820;
+          --nt-card: #ffffff;
+          --nt-muted: #eef0f4;
+          --nt-muted-fg: #525d70;
+          --nt-secondary: #f2f4f7;
+          --nt-secondary-fg: #222937;
+          --nt-border: #d8dde6;
+          --nt-accent-surface: rgba(37, 99, 235, 0.11);
+          --nt-hover-surface: rgba(20, 24, 32, 0.055);
+          --nt-danger: #dc2626;
+          --nt-warning: #b45309;
+          --nt-success: #15803d;
+          --nt-ring: #2563eb;
+        }
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: var(--nt-font);
+        background: var(--nt-bg);
+        color: var(--nt-fg);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .card {
+        max-width: 920px;
+        margin: 0 auto;
+        background: var(--nt-card);
+        border: 1px solid var(--nt-border);
+        border-radius: 12px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+      }
+
+      .title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      .subtitle {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: var(--nt-muted-fg);
+      }
+
+      .privacy-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--nt-accent-surface);
+        color: var(--nt-fg);
+        border: 1px solid var(--nt-border);
+      }
+
+      .stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .stat {
+        flex: 1 1 140px;
+        background: var(--nt-secondary);
+        border: 1px solid var(--nt-border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .stat-val {
+        font-size: 15px;
+        font-weight: 600;
+        font-family: var(--nt-mono);
+      }
+
+      .stat-label {
+        font-size: 11px;
+        color: var(--nt-muted-fg);
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn {
+        appearance: none;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 6px 12px;
+        border-radius: 7px;
+        border: 1px solid var(--nt-border);
+        background: var(--nt-secondary);
+        color: var(--nt-secondary-fg);
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        background: var(--nt-hover-surface);
+      }
+
+      .btn:focus-visible {
+        outline: 2px solid var(--nt-ring);
+        outline-offset: 2px;
+      }
+
+      .btn-primary {
+        background: var(--nt-primary);
+        border-color: var(--nt-primary);
+        color: var(--nt-primary-fg);
+      }
+
+      .btn-primary:hover {
+        filter: brightness(1.06);
+        background: var(--nt-primary);
+      }
+
+      .status {
+        font-size: 12px;
+        color: var(--nt-success);
+        margin-left: auto;
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--nt-border);
+        border-radius: 8px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--nt-border);
+        white-space: nowrap;
+      }
+
+      th {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--nt-muted-fg);
+        background: var(--nt-secondary);
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      .mono {
+        font-family: var(--nt-mono);
+        font-size: 11px;
+      }
+
+      .badge {
+        display: inline-block;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+      }
+
+      .badge-ok {
+        color: var(--nt-success);
+        background: rgba(34, 197, 94, 0.14);
+      }
+
+      .badge-err {
+        color: var(--nt-danger);
+        background: rgba(239, 68, 68, 0.14);
+      }
+
+      .badge-skip {
+        color: var(--nt-warning);
+        background: rgba(234, 179, 8, 0.16);
+      }
+
+      textarea {
+        width: 100%;
+        min-height: 112px;
+        font-family: var(--nt-mono);
+        font-size: 11px;
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid var(--nt-border);
+        background: var(--nt-bg);
+        color: var(--nt-fg);
+        resize: vertical;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+
+      @media (forced-colors: active) {
+        .card,
+        .stat,
+        .btn,
+        .table-wrap,
+        .privacy-pill,
+        textarea {
+          border-color: ButtonText;
+        }
+        .btn-primary {
+          border-color: Highlight;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <section class="card" aria-labelledby="diag-title">
+      <div class="header">
+        <div>
+          <h2 class="title" id="diag-title">Session Diagnostics</h2>
+          <p class="subtitle">
+            Strict allowlist telemetry stored in RAM-only <code>chrome.storage.session</code>. Never
+            records URLs, domains, tab titles, node IDs, or stack traces.
+          </p>
+        </div>
+        <span class="privacy-pill">RAM-only · Zero URLs · Zero titles · Max 200 events</span>
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-val" id="stat-count">6 / 200</span>
+          <span class="stat-label">Buffered Events</span>
+        </div>
+        <div class="stat">
+          <span class="stat-val" id="stat-errors">1</span>
+          <span class="stat-label">Error Events</span>
+        </div>
+        <div class="stat">
+          <span class="stat-val">storage.session</span>
+          <span class="stat-label">Backing Store</span>
+        </div>
+        <div class="stat">
+          <span class="stat-val">v1.2.0</span>
+          <span class="stat-label">Extension Version</span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="btn" id="btn-refresh">Refresh</button>
+        <button type="button" class="btn btn-primary" id="btn-copy">Copy Diagnostics</button>
+        <button type="button" class="btn" id="btn-preview" aria-expanded="false">
+          Show JSON Preview
+        </button>
+        <span class="status" id="diag-status" role="status" aria-live="polite">
+          Ready — zero PII collected
+        </span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Seq</th>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Kind</th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Detail</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Counts</th>
+              <th scope="col">Code</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">42</td>
+              <td class="mono">10:14:22</td>
+              <td class="mono">sw.command</td>
+              <td><span class="badge badge-ok">ok</span></td>
+              <td class="mono">moveNodeToParent</td>
+              <td class="mono">12 ms</td>
+              <td class="mono">—</td>
+              <td class="mono">—</td>
+            </tr>
+            <tr>
+              <td class="mono">41</td>
+              <td class="mono">10:14:19</td>
+              <td class="mono">sw.command</td>
+              <td><span class="badge badge-err">error</span></td>
+              <td class="mono">toggleChromeGroupCollapse</td>
+              <td class="mono">3 ms</td>
+              <td class="mono">—</td>
+              <td class="mono">SHARED_GROUP</td>
+            </tr>
+            <tr>
+              <td class="mono">40</td>
+              <td class="mono">10:14:12</td>
+              <td class="mono">sw.smart_auto</td>
+              <td><span class="badge badge-skip">skipped</span></td>
+              <td class="mono">—</td>
+              <td class="mono">1 ms</td>
+              <td class="mono">—</td>
+              <td class="mono">—</td>
+            </tr>
+            <tr>
+              <td class="mono">39</td>
+              <td class="mono">10:14:08</td>
+              <td class="mono">sw.reconcile</td>
+              <td><span class="badge badge-ok">ok</span></td>
+              <td class="mono">—</td>
+              <td class="mono">4 ms</td>
+              <td class="mono">2w · 24t · 4g</td>
+              <td class="mono">—</td>
+            </tr>
+            <tr>
+              <td class="mono">38</td>
+              <td class="mono">10:14:01</td>
+              <td class="mono">sw.event</td>
+              <td><span class="badge badge-ok">ok</span></td>
+              <td class="mono">—</td>
+              <td class="mono">—</td>
+              <td class="mono">3 ev</td>
+              <td class="mono">—</td>
+            </tr>
+            <tr>
+              <td class="mono">37</td>
+              <td class="mono">10:13:55</td>
+              <td class="mono">sw.hydrate</td>
+              <td><span class="badge badge-ok">warm</span></td>
+              <td class="mono">—</td>
+              <td class="mono">18 ms</td>
+              <td class="mono">2w · 24t · 4g</td>
+              <td class="mono">—</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <textarea
+        id="json-preview"
+        hidden
+        readonly
+        aria-label="Diagnostics JSON preview"
+      >{"format":"nested-tabs-diagnostics","version":1,"extensionVersion":"1.2.0","exportedAtSec":1798539262,"summary":{"recordCount":6,"errorCount":1},"records":[{"seq":42,"tsSec":1798539262,"kind":"sw.command","outcome":"ok","command":"moveNodeToParent","durationMs":12}]}</textarea>
+    </section>
+
+    <script>
+      const preview = document.getElementById('json-preview');
+      const btnPreview = document.getElementById('btn-preview');
+      const status = document.getElementById('diag-status');
+      btnPreview.addEventListener('click', () => {
+        const nextHidden = !preview.hidden;
+        preview.hidden = nextHidden;
+        btnPreview.setAttribute('aria-expanded', String(!nextHidden));
+        btnPreview.textContent = nextHidden ? 'Show JSON Preview' : 'Hide JSON Preview';
+      });
+      document.getElementById('btn-copy').addEventListener('click', () => {
+        status.textContent = 'Copied 6 diagnostic events (zero URLs or titles).';
+      });
+      document.getElementById('btn-refresh').addEventListener('click', () => {
+        status.textContent = 'Refreshed from storage.session.';
+      });
+    </script>
+  </body>
+</html>

@@ -15,6 +15,8 @@ function createMockStore(state: WorkspaceState) {
   const openOptionsPage = vi.fn();
   const clearError = vi.fn();
   const getCurrentWindowId = vi.fn<WorkspaceClientStore['getCurrentWindowId']>(async () => null);
+  const getDiagnostics = vi.fn<WorkspaceClientStore['getDiagnostics']>(async () => []);
+  const getExtensionVersion = vi.fn<WorkspaceClientStore['getExtensionVersion']>(() => '1.2.0');
   let current = {
     state,
     connectionState: 'connected' as const,
@@ -34,6 +36,8 @@ function createMockStore(state: WorkspaceState) {
     clearError,
     openOptionsPage,
     getCurrentWindowId,
+    getDiagnostics,
+    getExtensionVersion,
   };
 
   return {
@@ -42,6 +46,8 @@ function createMockStore(state: WorkspaceState) {
     clearError,
     openOptionsPage,
     getCurrentWindowId,
+    getDiagnostics,
+    getExtensionVersion,
     setState(next: WorkspaceState) {
       current = { ...current, state: next };
       listeners.forEach((fn) => fn());
@@ -1411,5 +1417,172 @@ describe('OptionsApp', () => {
     expect(
       within(promoContainer).getByRole('button', { name: 'Dismiss promotion linear.app/* → Product' }),
     ).toBeInTheDocument();
+  });
+
+  it('renders RAM-only Session Diagnostics, copies strict JSON, and falls back to preview on clipboard failure', async () => {
+    const diagMock = createMockStore(makeSampleState());
+    diagMock.getDiagnostics.mockResolvedValue([
+      {
+        seq: 1,
+        tsSec: 1_798_539_100,
+        kind: 'sw.hydrate',
+        outcome: 'warm',
+        durationMs: 12,
+        windowCount: 1,
+        tabCount: 4,
+        groupCount: 1,
+      },
+      {
+        seq: 2,
+        tsSec: 1_798_539_105,
+        kind: 'sw.command',
+        outcome: 'error',
+        command: 'toggleChromeGroupCollapse',
+        errorCode: 'SHARED_GROUP',
+        durationMs: 3,
+      },
+    ]);
+
+    const writeText = vi.fn(async () => {});
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const { container } = render(<OptionsApp store={diagMock.store} />);
+      await act(async () => {
+        fireEvent.click(within(container).getByRole('tab', { name: /tree & worker/i }));
+      });
+
+      const section = within(container).getByRole('region', { name: /session diagnostics/i });
+      expect(within(section).getByText('2 / 200')).toBeInTheDocument();
+      expect(within(section).getByText('v1.2.0')).toBeInTheDocument();
+      expect(within(section).getByText('SHARED_GROUP')).toBeInTheDocument();
+      expect(within(section).getByText('toggleChromeGroupCollapse')).toBeInTheDocument();
+
+      const previewBtn = within(section).getByRole('button', { name: /show json preview/i });
+      expect(previewBtn).toHaveAttribute('aria-expanded', 'false');
+      await act(async () => {
+        fireEvent.click(previewBtn);
+      });
+      const toggledPreview = within(section).getByRole('textbox', {
+        name: /diagnostics json preview/i,
+      });
+      expect(toggledPreview).toHaveAttribute('id', 'nt-diag-json-preview');
+      expect(previewBtn).toHaveAttribute('aria-controls', 'nt-diag-json-preview');
+      expect(previewBtn).toHaveAttribute('aria-expanded', 'true');
+      await act(async () => {
+        fireEvent.click(previewBtn);
+      });
+
+      // Refresh fetches latest records from storage.session and updates stats + table
+      diagMock.getDiagnostics.mockResolvedValueOnce([
+        {
+          seq: 1,
+          tsSec: 1_798_539_100,
+          kind: 'sw.hydrate',
+          outcome: 'warm',
+          durationMs: 12,
+          windowCount: 1,
+          tabCount: 4,
+          groupCount: 1,
+        },
+        {
+          seq: 2,
+          tsSec: 1_798_539_105,
+          kind: 'sw.command',
+          outcome: 'error',
+          command: 'toggleChromeGroupCollapse',
+          errorCode: 'SHARED_GROUP',
+          durationMs: 3,
+        },
+        {
+          seq: 3,
+          tsSec: 1_798_539_110,
+          kind: 'sw.alarm',
+          outcome: 'ok',
+          tabCount: 2,
+        },
+      ]);
+      await act(async () => {
+        fireEvent.click(within(section).getByRole('button', { name: /^refresh$/i }));
+      });
+      expect(within(section).getByText('3 / 200')).toBeInTheDocument();
+      expect(within(section).getByText('sw.alarm')).toBeInTheDocument();
+      expect(within(section).getByRole('status')).toHaveTextContent(/refreshed 3 diagnostic/i);
+
+      diagMock.getDiagnostics.mockResolvedValueOnce([
+        {
+          seq: 1,
+          tsSec: 1_798_539_100,
+          kind: 'sw.hydrate',
+          outcome: 'warm',
+          durationMs: 12,
+          windowCount: 1,
+          tabCount: 4,
+          groupCount: 1,
+        },
+        {
+          seq: 2,
+          tsSec: 1_798_539_105,
+          kind: 'sw.command',
+          outcome: 'error',
+          command: 'toggleChromeGroupCollapse',
+          errorCode: 'SHARED_GROUP',
+          durationMs: 3,
+        },
+      ]);
+      await act(async () => {
+        fireEvent.click(within(section).getByRole('button', { name: /copy diagnostics/i }));
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedText = (writeText.mock.calls[0] as unknown as [string])[0];
+      const parsed = JSON.parse(copiedText) as {
+        format: string;
+        version: number;
+        extensionVersion: string;
+        summary: { recordCount: number; errorCount: number };
+        records: unknown[];
+      };
+      expect(parsed.format).toBe('nested-tabs-diagnostics');
+      expect(parsed.version).toBe(1);
+      expect(parsed.extensionVersion).toBe('1.2.0');
+      expect(parsed.summary).toEqual({ recordCount: 2, errorCount: 1 });
+      expect(copiedText).not.toContain('docs.example');
+      expect(copiedText).not.toContain('Roadmap Doc');
+      expect(within(section).getByRole('status')).toHaveTextContent(/copied 2 diagnostic/i);
+
+      // Clipboard rejection reveals selectable read-only JSON preview fallback
+      writeText.mockRejectedValueOnce(new Error('Clipboard blocked'));
+      await act(async () => {
+        fireEvent.click(within(section).getByRole('button', { name: /copy diagnostics/i }));
+      });
+      const preview = within(section).getByRole('textbox', {
+        name: /diagnostics json preview/i,
+      }) as HTMLTextAreaElement;
+      expect(preview).toHaveAttribute('readonly');
+      expect(JSON.parse(preview.value).summary).toEqual({ recordCount: 2, errorCount: 1 });
+      expect(within(section).getByRole('status')).toHaveTextContent(/clipboard unavailable/i);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+
+    // Invalid extensionVersion is clamped to "unknown" (never rendered as "vhttps://...")
+    const badVerMock = createMockStore(makeSampleState());
+    badVerMock.getExtensionVersion.mockReturnValue('https://bad.example');
+    const badRender = render(<OptionsApp store={badVerMock.store} />);
+    await act(async () => {
+      fireEvent.click(within(badRender.container).getByRole('tab', { name: /tree & worker/i }));
+    });
+    const badSection = within(badRender.container).getByRole('region', {
+      name: /session diagnostics/i,
+    });
+    expect(within(badSection).getByText('unknown')).toBeInTheDocument();
+    expect(within(badSection).queryByText(/bad\.example/i)).not.toBeInTheDocument();
   });
 });

@@ -1,9 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import * as v from 'valibot';
+import { parseDiagnosticBuffer, type DiagnosticRecord } from '../core/diagnostics';
 import {
   ackToCommandResult,
   parseServerMessage,
   PORT_NAME,
+  SESSION_DIAGNOSTICS_KEY,
   SESSION_SUMMARY_KEY,
   type ClientMessage,
   type CommandResult,
@@ -26,6 +28,8 @@ export interface ExtensionClientBridge {
   connect(name: string): UiPortLike;
   getSessionSummary(): Promise<WorkspaceState | null>;
   getCurrentWindowId?(): Promise<number | null>;
+  getDiagnostics?(): Promise<DiagnosticRecord[]>;
+  getExtensionVersion?(): string;
   sendRuntimeCommand(command: WorkspaceCommand, commandId: string): Promise<ServerMessage | null>;
   openOptionsPage(): void;
   isContextValid?(): boolean;
@@ -52,6 +56,8 @@ export interface WorkspaceClientStore {
   clearError(): void;
   openOptionsPage(): void;
   getCurrentWindowId(): Promise<number | null>;
+  getDiagnostics(): Promise<DiagnosticRecord[]>;
+  getExtensionVersion(): string;
 }
 
 interface PendingAck {
@@ -82,6 +88,25 @@ export function createChromeClientBridge(): ExtensionClientBridge {
         return typeof win.id === 'number' ? win.id : null;
       } catch {
         return null;
+      }
+    },
+    async getDiagnostics() {
+      if (typeof chrome === 'undefined' || !chrome.storage?.session) return [];
+      try {
+        const result = await chrome.storage.session.get(SESSION_DIAGNOSTICS_KEY);
+        return parseDiagnosticBuffer(result[SESSION_DIAGNOSTICS_KEY]);
+      } catch {
+        return [];
+      }
+    },
+    getExtensionVersion() {
+      try {
+        const manifest = chrome.runtime?.getManifest?.();
+        return typeof manifest?.version === 'string' && manifest.version.length > 0
+          ? manifest.version
+          : 'unknown';
+      } catch {
+        return 'unknown';
       }
     },
     async sendRuntimeCommand(payload, commandId) {
@@ -384,6 +409,25 @@ export function createWorkspaceClientStore(
         return await bridge.getCurrentWindowId();
       } catch {
         return null;
+      }
+    },
+
+    async getDiagnostics() {
+      if (!bridge.getDiagnostics) return [];
+      try {
+        return await bridge.getDiagnostics();
+      } catch {
+        return [];
+      }
+    },
+
+    getExtensionVersion() {
+      if (!bridge.getExtensionVersion) return 'unknown';
+      try {
+        const ver = bridge.getExtensionVersion();
+        return typeof ver === 'string' && ver.length > 0 ? ver : 'unknown';
+      } catch {
+        return 'unknown';
       }
     },
   };

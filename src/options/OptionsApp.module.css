@@ -802,3 +802,164 @@
     grid-template-columns: 1fr;
   }
 }
+
+.diagSection {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--nt-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diagHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.diagSubtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--nt-muted-fg);
+}
+
+.diagPrivacyPill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--nt-accent-surface);
+  color: var(--nt-fg);
+  border: 1px solid var(--nt-border);
+}
+
+.diagStatsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.diagStatCard {
+  background: var(--nt-secondary);
+  border: 1px solid var(--nt-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diagStatValue {
+  font-family: var(--nt-mono);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.diagStatLabel {
+  font-size: 11px;
+  color: var(--nt-muted-fg);
+}
+
+.diagToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.diagStatus {
+  font-size: 12px;
+  color: var(--nt-muted-fg);
+  margin-left: auto;
+}
+
+.diagTableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--nt-border);
+  border-radius: 8px;
+}
+
+.diagTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.diagTable th,
+.diagTable td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--nt-border);
+  white-space: nowrap;
+}
+
+.diagTable th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nt-muted-fg);
+  background: var(--nt-secondary);
+}
+
+.diagTable tr:last-child td {
+  border-bottom: none;
+}
+
+.diagEmptyCell {
+  color: var(--nt-muted-fg);
+  text-align: center;
+}
+
+.diagMono {
+  font-family: var(--nt-mono);
+  font-size: 11px;
+}
+
+.diagBadge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.diagBadgeOk {
+  color: var(--nt-success);
+  background: color-mix(in srgb, var(--nt-success) 14%, transparent);
+}
+
+.diagBadgeErr {
+  color: var(--nt-danger);
+  background: color-mix(in srgb, var(--nt-danger) 14%, transparent);
+}
+
+.diagBadgeSkip {
+  color: var(--nt-warning);
+  background: color-mix(in srgb, var(--nt-warning) 16%, transparent);
+}
+
+.diagToolbar button:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .simBarFill {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .diagPrivacyPill,
+  .diagStatCard,
+  .diagTableWrap,
+  .diagBadge {
+    border: 1px solid ButtonText;
+  }
+}

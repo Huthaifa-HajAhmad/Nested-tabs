@@ -1213,4 +1213,76 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v1.2+ RAM-only session diagnostics and Copy Diagnostics in Options Studio without leaking URLs or titles', async () => {
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      await sw.evaluate(async () => {
+        await chrome.tabs.create({
+          url: 'https://example.com/?secret_token=e2e_diag_check',
+          active: false,
+        });
+      });
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(popupPage.getByRole('tree')).toBeVisible();
+
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole('tab', { name: /tree & worker/i }).click();
+
+      const diagSection = optionsPage.getByRole('region', { name: /session diagnostics/i });
+      await expect(diagSection).toBeVisible();
+      await expect
+        .poll(async () => {
+          await diagSection.getByRole('button', { name: /^refresh$/i }).click();
+          const text = await diagSection.textContent();
+          return /sw\.hydrate|sw\.reconcile|sw\.port/.test(text ?? '');
+        })
+        .toBe(true);
+
+      await diagSection.getByRole('button', { name: /show json preview/i }).click();
+      const preview = diagSection.getByRole('textbox', { name: /diagnostics json preview/i });
+      await expect(preview).toBeVisible();
+      const rawJson = await preview.inputValue();
+      const parsed = JSON.parse(rawJson) as {
+        format: string;
+        version: number;
+        extensionVersion: string;
+        summary: { recordCount: number; errorCount: number };
+        records: unknown[];
+      };
+      expect(parsed.format).toBe('nested-tabs-diagnostics');
+      expect(parsed.version).toBe(1);
+      expect(parsed.extensionVersion).toBe('1.2.0');
+      expect(parsed.records.length).toBeGreaterThan(0);
+      expect(parsed.summary.recordCount).toBe(parsed.records.length);
+      expect(rawJson).not.toContain('example.com');
+      expect(rawJson).not.toContain('secret_token');
+      expect(rawJson).not.toContain('e2e_diag_check');
+
+      await diagSection.getByRole('button', { name: /copy diagnostics/i }).click();
+      await expect(diagSection.getByRole('status')).toHaveText(
+        /copied \d+ diagnostic|clipboard unavailable/i,
+      );
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });
