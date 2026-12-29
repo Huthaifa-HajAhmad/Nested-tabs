@@ -1,9 +1,39 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { posix, resolve, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-const SIZES = [16, 32, 48, 128];
-const OUT_DIR = resolve(process.cwd(), 'public/icons');
+export const SIZES = [16, 32, 48, 128];
+const OUT_DIR = fileURLToPath(new URL('../public/icons', import.meta.url));
+
+/**
+ * Checks whether `argv1` points to `moduleUrl`, canonicalizing symlinks and
+ * Windows drive-letter casing so CLI entrypoints never silently no-op.
+ */
+export function isMainModulePath(
+  argv1,
+  moduleUrl,
+  platform = process.platform,
+  realpathFn = realpathSync.native,
+) {
+  if (!argv1 || !moduleUrl.startsWith('file:')) return false;
+  const safeRealpath = (p) => {
+    try {
+      return realpathFn(p);
+    } catch {
+      return p;
+    }
+  };
+  const isWin = platform === 'win32';
+  const pathImpl = isWin ? win32 : posix;
+  let actual = safeRealpath(pathImpl.resolve(argv1));
+  let expected = safeRealpath(fileURLToPath(moduleUrl, { windows: isWin }));
+  if (isWin) {
+    actual = actual.toLowerCase();
+    expected = expected.toLowerCase();
+  }
+  return actual === expected;
+}
 
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -71,7 +101,7 @@ function insideRect(x, y, rx, ry, rw, rh) {
   return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
 }
 
-function renderIcon(size) {
+export function renderIcon(size) {
   const buf = Buffer.alloc(size * size * 4);
   const radius = size * (14 / 64);
   const bgR = 0xdc;
@@ -121,9 +151,31 @@ function renderIcon(size) {
   return encodePng(size, size, buf);
 }
 
-mkdirSync(OUT_DIR, { recursive: true });
-for (const size of SIZES) {
-  const outPath = resolve(OUT_DIR, `icon-${size}.png`);
-  writeFileSync(outPath, renderIcon(size));
+if (isMainModulePath(process.argv[1], import.meta.url)) {
+  const checkOnly = process.argv.includes('--check');
+  if (checkOnly) {
+    for (const size of SIZES) {
+      const outPath = resolve(OUT_DIR, `icon-${size}.png`);
+      if (!existsSync(outPath)) {
+        console.error(`[generate:icons] Missing icon: ${outPath}`);
+        process.exit(1);
+      }
+      const actual = readFileSync(outPath);
+      const expected = renderIcon(size);
+      if (!actual.equals(expected)) {
+        console.error(
+          `[generate:icons] Stale icon: ${outPath} (run "npm run generate:icons" to regenerate)`,
+        );
+        process.exit(1);
+      }
+    }
+    console.log(`Verified ${SIZES.length} PNG icons in ${OUT_DIR}`);
+  } else {
+    mkdirSync(OUT_DIR, { recursive: true });
+    for (const size of SIZES) {
+      const outPath = resolve(OUT_DIR, `icon-${size}.png`);
+      writeFileSync(outPath, renderIcon(size));
+    }
+    console.log(`Generated ${SIZES.length} PNG icons in ${OUT_DIR}`);
+  }
 }
-console.log(`Generated ${SIZES.length} PNG icons in ${OUT_DIR}`);

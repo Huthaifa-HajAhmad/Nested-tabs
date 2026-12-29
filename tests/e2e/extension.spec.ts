@@ -1112,6 +1112,17 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
       await expect(popupPage.getByRole('treeitem', { name: /Development/i }).first()).toBeVisible();
 
+      const swListeners = await sw.evaluate(() => ({
+        createdNavTarget: chrome.webNavigation.onCreatedNavigationTarget.hasListeners(),
+        committed: chrome.webNavigation.onCommitted.hasListeners(),
+        alarm: chrome.alarms.onAlarm.hasListeners(),
+      }));
+      expect(swListeners).toEqual({
+        createdNavTarget: true,
+        committed: true,
+        alarm: true,
+      });
+
       // Canonical duplicate URL badges render for the two tracking-param duplicates
       await expect
         .poll(async () => popupPage.getByText('dup ×2').count())

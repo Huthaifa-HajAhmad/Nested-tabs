@@ -501,4 +501,34 @@ describe('createWorkspaceClientStore', () => {
     expect(await pSim).toEqual({ ok: true, revision: 3, simulation: simPayload });
     store.dispose();
   });
+
+  it('forwards simulation payload when falling back to runtime.sendMessage while disconnected', async () => {
+    const simPayload = {
+      url: 'https://example.com/fallback',
+      verdict: 'no-action' as const,
+      score: 0,
+      runnerUpScore: 0,
+      margin: 0,
+      reasons: ['No match'],
+      signals: [],
+    };
+    const fake = createFakeBridge();
+    fake.bridge.sendRuntimeCommand = vi.fn(async (_payload, commandId) => ({
+      type: 'ack' as const,
+      commandId,
+      ok: true,
+      revision: 7,
+      simulation: simPayload,
+    }));
+    const store = createWorkspaceClientStore(fake.bridge);
+
+    const res = await store.sendCommand({
+      type: 'simulateUrlDecision',
+      url: 'https://example.com/fallback',
+      windowId: 1,
+    });
+    expect(fake.bridge.sendRuntimeCommand).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ ok: true, revision: 7, simulation: simPayload });
+    store.dispose();
+  });
 });

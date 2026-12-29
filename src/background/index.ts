@@ -52,6 +52,24 @@ const runtime: ChromeRuntimeLike = {
             });
           },
         },
+        onCommitted: {
+          addListener(fn) {
+            chrome.webNavigation.onCommitted.addListener((details) => {
+              fn({ tabId: details.tabId, frameId: details.frameId, url: details.url });
+            });
+          },
+        },
+      }
+    : undefined,
+  alarms: chrome.alarms
+    ? {
+        onAlarm: {
+          addListener(fn) {
+            chrome.alarms.onAlarm.addListener((alarm) => {
+              fn({ name: alarm.name });
+            });
+          },
+        },
       }
     : undefined,
 };

@@ -295,6 +295,7 @@ export function createWorkspaceClientStore(
         ...(resp.affectedCount !== undefined ? { affectedCount: resp.affectedCount } : {}),
         ...(resp.exportedJson !== undefined ? { exportedJson: resp.exportedJson } : {}),
         ...(resp.snapshotId !== undefined ? { snapshotId: resp.snapshotId } : {}),
+        ...(resp.simulation !== undefined ? { simulation: resp.simulation } : {}),
         ...(resp.error ? { error: resp.error } : {}),
       };
     }

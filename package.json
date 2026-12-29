@@ -3,15 +3,20 @@
   "version": "1.2.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.1.0"
+  },
   "description": "Zero-content-script Chrome MV3 extension for virtual nested tabs, Focus Mode, and deterministic zero-AI grouping inside Chrome tab groups.",
   "scripts": {
     "generate:icons": "node scripts/generate-icons.mjs",
     "build:ui": "vite build",
     "build:sw": "vite build --config vite.sw.config.ts",
     "verify:build": "node scripts/verify-build.mjs",
-    "build": "npm run generate:icons && npm run build:ui && npm run build:sw && npm run verify:build",
+    "build": "npm run build:ui && npm run build:sw && npm run verify:build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "bench": "vitest run --config vitest.bench.config.ts",
+    "check": "npm run typecheck && npm test && npm run build",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -28,7 +33,6 @@
     "@playwright/test": "^1.56.0",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
-    "@testing-library/user-event": "^14.6.1",
     "@types/chrome": "^0.1.24",
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",

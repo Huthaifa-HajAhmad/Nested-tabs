@@ -8,11 +8,13 @@ import {
   computeRulePromotions,
   evaluateWindowSuggestions,
   extractWorkspaceKeys,
+  MAX_WINDOW_SUGGESTIONS,
   recordExplicitUserAffinity,
   simulateUrlDecision,
 } from '../../src/core/grouping-intelligence';
 import { compileGroupingRules } from '../../src/core/rules';
 import type { GroupingRule, GroupingSettings, TabNode, WindowTreeSnapshot } from '../../src/core/types';
+import { create500TabGroupingFixture } from '../fixtures/grouping-500';
 
 const DEFAULT_GROUPING: GroupingSettings = {
   mode: 'assisted',
@@ -368,82 +370,33 @@ describe('v1.1 Zero-AI Grouping Intelligence', () => {
     );
   });
 
-  it('scores 500 tabs (400 grouped across 12 groups + 100 ungrouped + 20 rules) in < 2 ms p95 warm', () => {
-    const groups = Array.from({ length: 12 }, (_, g) => ({
-      nodeId: `g-${g}`,
-      kind: 'group' as const,
-      chromeGroupId: g + 1,
-      title: `Workspace ${g}`,
-      color: 'blue' as const,
-      collapsed: false,
-      shared: false,
-      children: Array.from({ length: g < 4 ? 34 : 33 }, (_, i) => {
-        const id = g * 40 + i + 1;
-        return makeTab(
-          id,
-          `Workspace ${g} doc ${i} feature`,
-          `https://github.com/org-${g}/repo-${g}/pull/${i + 1}`,
-        );
-      }),
-    }));
-    const ungrouped = Array.from({ length: 100 }, (_, u) => {
-      const id = 1000 + u;
-      const g = u % 12;
-      return makeTab(
-        id,
-        `Issue ${u} Workspace ${g} review`,
-        u % 5 === 0
-          ? `https://github.com/org-${g}/repo-${g}/issues/${u}`
-          : `https://docs-${u % 20}.example.com/page/${u}`,
-      );
+  it('produces deterministic, bounded suggestions on 500 tabs (400 grouped across 12 groups + 100 ungrouped + 20 rules)', () => {
+    const { window: win, compiledRules } = create500TabGroupingFixture();
+
+    const first = evaluateWindowSuggestions({
+      window: win,
+      settings: DEFAULT_GROUPING,
+      compiledRules,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
     });
-    const rules: GroupingRule[] = Array.from({ length: 20 }, (_, r) => ({
-      id: `r-${r}`,
-      pattern: `service-${r}.example.com/*`,
-      groupTitle: `Workspace ${r % 12}`,
-      color: 'cyan',
-      priority: r + 1,
-      enabled: true,
-    }));
-    const compiledRules = compileGroupingRules(rules);
-    const win: WindowTreeSnapshot = {
-      windowId: 1,
-      focused: true,
-      pinnedTabs: [],
-      groups,
-      ungrouped,
-    };
+    const second = evaluateWindowSuggestions({
+      window: win,
+      settings: DEFAULT_GROUPING,
+      compiledRules,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
 
-    // Warm up JIT + caches
-    for (let i = 0; i < 10; i++) {
-      evaluateWindowSuggestions({
-        window: win,
-        settings: DEFAULT_GROUPING,
-        compiledRules,
-        extractDomain: extractRegistrableDomainWithTldts,
-        domainExtractorTag: 'tldts',
-      });
+    expect(first).toEqual(second);
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.length).toBeLessThanOrEqual(MAX_WINDOW_SUGGESTIONS);
+    for (const s of first) {
+      expect(s.score).toBeGreaterThanOrEqual(DEFAULT_GROUPING.suggestThreshold);
+      expect(s.score).toBeLessThanOrEqual(100);
+      expect(s.margin).toBeGreaterThanOrEqual(0);
+      expect(s.margin).toBeLessThanOrEqual(s.score);
     }
-
-    const timings: number[] = [];
-    for (let i = 0; i < 40; i++) {
-      const t0 = performance.now();
-      evaluateWindowSuggestions({
-        window: win,
-        settings: DEFAULT_GROUPING,
-        compiledRules,
-        extractDomain: extractRegistrableDomainWithTldts,
-        domainExtractorTag: 'tldts',
-      });
-      timings.push(performance.now() - t0);
-    }
-    timings.sort((a, b) => a - b);
-    const p50 = timings[Math.floor(timings.length * 0.5)]!;
-    const p95 = timings[Math.floor(timings.length * 0.95)]!;
-    console.log(
-      `[benchmark] v1.1 500-tab scoring warm p50=${p50.toFixed(3)}ms, p95=${p95.toFixed(3)}ms`,
-    );
-    expect(p95).toBeLessThan(2.0);
   });
 
   it('tightens /oauth2/v path deferral, defers differing loading pendingUrl, and scores multi-purpose runner-up lexical groups', () => {

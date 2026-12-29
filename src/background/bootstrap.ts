@@ -33,12 +33,14 @@ export interface ChromeRuntimeLike {
     onUpdated: SimpleEvent<(tabId: number, changeInfo: Record<string, unknown>) => void>;
     onReplaced: SimpleEvent<(addedTabId: number, removedTabId: number) => void>;
   };
-  tabGroups?: {
-    onCreated: SimpleEvent<() => void>;
-    onRemoved: SimpleEvent<() => void>;
-    onMoved: SimpleEvent<() => void>;
-    onUpdated: SimpleEvent<() => void>;
-  };
+  tabGroups:
+    | {
+        onCreated: SimpleEvent<() => void>;
+        onRemoved: SimpleEvent<() => void>;
+        onMoved: SimpleEvent<() => void>;
+        onUpdated: SimpleEvent<() => void>;
+      }
+    | undefined;
   windows: {
     onCreated: SimpleEvent<() => void>;
     onRemoved: SimpleEvent<() => void>;
@@ -49,13 +51,17 @@ export interface ChromeRuntimeLike {
       (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
     >;
   };
-  webNavigation?: {
-    onCreatedNavigationTarget: SimpleEvent<(details: { sourceTabId: number; tabId: number }) => void>;
-    onCommitted?: SimpleEvent<(details: { tabId: number; frameId: number; url: string }) => void>;
-  };
-  alarms?: {
-    onAlarm: SimpleEvent<(alarm: { name: string }) => void>;
-  };
+  webNavigation:
+    | {
+        onCreatedNavigationTarget: SimpleEvent<(details: { sourceTabId: number; tabId: number }) => void>;
+        onCommitted: SimpleEvent<(details: { tabId: number; frameId: number; url: string }) => void>;
+      }
+    | undefined;
+  alarms:
+    | {
+        onAlarm: SimpleEvent<(alarm: { name: string }) => void>;
+      }
+    | undefined;
 }
 
 export function registerServiceWorkerRuntime(
@@ -203,7 +209,7 @@ export function registerServiceWorkerRuntime(
       });
     }
   });
-  runtime.webNavigation?.onCommitted?.addListener((details) => {
+  runtime.webNavigation?.onCommitted.addListener((details) => {
     if (details.frameId !== 0) return;
     if (typeof details.tabId === 'number' && typeof details.url === 'string') {
       pushEvent({

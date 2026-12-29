@@ -391,6 +391,7 @@ describe('registerServiceWorkerRuntime', () => {
     const rt = createFakeRuntime();
     rt.runtime.webNavigation = {
       onCreatedNavigationTarget: { addListener: (fn) => navListeners.push(fn) },
+      onCommitted: { addListener: () => {} },
     };
 
     registerServiceWorkerRuntime(rt.runtime, controller);

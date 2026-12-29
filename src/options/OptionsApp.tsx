@@ -71,7 +71,7 @@ const GROUP_COLOR_VARS: Record<TabGroupColor, string> = {
   orange: 'var(--nt-grp-orange)',
 };
 
-const STUDIO_TABS: Array<{ id: StudioTabId; label: string; phase?: string; description?: string }> = [
+const STUDIO_TABS: Array<{ id: StudioTabId; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'tree', label: 'Tree & Worker' },
   { id: 'focus', label: 'Focus Mode' },
@@ -387,8 +387,6 @@ export function OptionsApp({ store }: OptionsAppProps) {
     }
   }
 
-  const roadmapTab = STUDIO_TABS.find((t) => t.id === activeTab && t.phase);
-
   return (
     <div
       className={styles.shell}
@@ -436,7 +434,6 @@ export function OptionsApp({ store }: OptionsAppProps) {
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
               >
                 <span>{tab.label}</span>
-                {tab.phase && <span className={styles.phaseTag}>{tab.phase}</span>}
               </button>
             );
           })}
@@ -2015,24 +2012,6 @@ export function OptionsApp({ store }: OptionsAppProps) {
                     Import Snapshot
                   </button>
                 </div>
-              </div>
-            </section>
-          )}
-
-          {roadmapTab && (
-            <section
-              id={`studio-panel-${roadmapTab.id}`}
-              tabIndex={-1}
-              className={styles.card}
-              role="tabpanel"
-              aria-labelledby={`studio-tab-${roadmapTab.id}`}
-            >
-              <div>
-                <h1 className={styles.title}>
-                  {roadmapTab.label}{' '}
-                  <span className={styles.phaseTag}>Planned for {roadmapTab.phase}</span>
-                </h1>
-                <p className={styles.subtitle}>{roadmapTab.description}</p>
               </div>
             </section>
           )}
