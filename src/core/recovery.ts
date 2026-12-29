@@ -283,6 +283,7 @@ function matchScopeTabs(
   tabToNodeId: Record<string, string>,
   persistedCollapsed: ReadonlySet<string>,
   recoveredCollapsed: Set<string>,
+  makeId: (fallback: () => string) => string,
 ): { nodes: TreeNode[]; ambiguous: boolean; unmatchedCount: number } {
   const sortedLive = [...liveTabs].sort((a, b) => a.index - b.index);
   const pTabs = collectPersistedTabs(persistedNodes);
@@ -366,10 +367,7 @@ function matchScopeTabs(
   const nodes = buildNodes(persistedNodes);
   for (const lt of sortedLive) {
     if (!usedLiveIds.has(lt.id)) {
-      const newId =
-        typeof globalThis.crypto?.randomUUID === 'function'
-          ? globalThis.crypto.randomUUID()
-          : `rec-${lt.id}-${Date.now().toString(36)}`;
+      const newId = makeId(() => `rec-${lt.id}-${Date.now().toString(36)}`);
       tabToNodeId[String(lt.id)] = newId;
       nodes.push(makeTabNodeFromLive(lt, newId, false, []));
     }
@@ -386,6 +384,7 @@ export function recoverWorkspaceAfterRestart(input: {
     tabs: ChromeTabSnapshot[];
     groups: ChromeGroupSnapshot[];
   }>;
+  createId?: () => string;
 }): {
   windows: WindowTreeSnapshot[];
   bindings: LiveBindingMap;
@@ -393,6 +392,12 @@ export function recoverWorkspaceAfterRestart(input: {
   ambiguous: boolean;
   unmatchedCount: number;
 } {
+  const makeId = (fallback: () => string): string =>
+    input.createId
+      ? input.createId()
+      : typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID()
+        : fallback();
   const persistedCollapsed = new Set(input.persisted.collapsedNodeIds);
   const recoveredCollapsed = new Set<string>();
   const bindings: LiveBindingMap = { tabToNodeId: {}, groupToNodeId: {} };
@@ -438,6 +443,7 @@ export function recoverWorkspaceAfterRestart(input: {
         bindings,
         collapsedNodeIds: recoveredCollapsed,
         pruneStaleBindings: false,
+        ...(input.createId ? { createId: input.createId } : {}),
       });
       bindings.tabToNodeId = fresh.bindings.tabToNodeId;
       bindings.groupToNodeId = fresh.bindings.groupToNodeId;
@@ -451,10 +457,7 @@ export function recoverWorkspaceAfterRestart(input: {
       .filter((t) => t.pinned)
       .sort((a, b) => a.index - b.index)
       .map((t) => {
-        const nodeId =
-          typeof globalThis.crypto?.randomUUID === 'function'
-            ? globalThis.crypto.randomUUID()
-            : `pin-${t.id}`;
+        const nodeId = makeId(() => `pin-${t.id}`);
         bindings.tabToNodeId[String(t.id)] = nodeId;
         return {
           nodeId,
@@ -503,10 +506,7 @@ export function recoverWorkspaceAfterRestart(input: {
       });
 
       if (bestGIdx === -1) {
-        const freshGroupId =
-          typeof globalThis.crypto?.randomUUID === 'function'
-            ? globalThis.crypto.randomUUID()
-            : `grp-${lg.id}`;
+        const freshGroupId = makeId(() => `grp-${lg.id}`);
         bindings.groupToNodeId[String(lg.id)] = freshGroupId;
         return {
           nodeId: freshGroupId,
@@ -519,10 +519,7 @@ export function recoverWorkspaceAfterRestart(input: {
           children: lgTabs
             .sort((a, b) => a.index - b.index)
             .map((t) => {
-              const tid =
-                typeof globalThis.crypto?.randomUUID === 'function'
-                  ? globalThis.crypto.randomUUID()
-                  : `tab-${t.id}`;
+              const tid = makeId(() => `tab-${t.id}`);
               bindings.tabToNodeId[String(t.id)] = tid;
               return makeTabNodeFromLive(t, tid, false, []);
             }),
@@ -538,6 +535,7 @@ export function recoverWorkspaceAfterRestart(input: {
         bindings.tabToNodeId,
         persistedCollapsed,
         recoveredCollapsed,
+        makeId,
       );
       if (scope.ambiguous) ambiguous = true;
       unmatchedCount += scope.unmatchedCount;
@@ -565,6 +563,7 @@ export function recoverWorkspaceAfterRestart(input: {
       bindings.tabToNodeId,
       persistedCollapsed,
       recoveredCollapsed,
+      makeId,
     );
     if (ungroupedScope.ambiguous) ambiguous = true;
     unmatchedCount += ungroupedScope.unmatchedCount;

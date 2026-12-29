@@ -116,7 +116,7 @@ import type {
   WorkspaceState,
 } from '../core/types';
 import type { ChromePlatformAdapter, ChromePortLike } from './chrome-adapter';
-import { canMutateChromeGroup, runChromeTabOpWithRetry } from './chrome-retry';
+import { canMutateChromeGroup, runChromeTabOpWithRetry, type RetryOptions } from './chrome-retry';
 import type { WorkspacePersistence } from './persistence';
 import {
   extractRegistrableDomainWithTldts,
@@ -140,12 +140,19 @@ export type ChromeWorkspaceEvent =
   | { type: 'rules.changed'; value: unknown }
   | { type: 'alarm.fired'; name: string };
 
+export interface ControllerTimers {
+  setTimeout(fn: () => void, ms: number): () => void;
+}
+
 export interface WorkspaceControllerOptions {
   coalesceMs?: number;
   maxCoalesceMs?: number;
   durableSaveDebounceMs?: number;
   autoSettleMsOverride?: number;
   persistence?: WorkspacePersistence;
+  createId?: () => string;
+  retryOptions?: RetryOptions;
+  timers?: ControllerTimers;
 }
 
 const RELEVANT_TAB_UPDATE_KEYS = new Set([
@@ -528,6 +535,23 @@ export function createWorkspaceController(
   const durableSaveDebounceMs = options.durableSaveDebounceMs ?? 150;
   const autoSettleMsOverride = options.autoSettleMsOverride;
   const persistence = options.persistence;
+  const scheduleTimer = (fn: () => void, ms: number): (() => void) => {
+    if (options.timers) {
+      return options.timers.setTimeout(fn, ms);
+    }
+    const id = setTimeout(fn, ms);
+    return () => clearTimeout(id);
+  };
+  const nextId = (fallback: () => string): string =>
+    options.createId
+      ? options.createId()
+      : typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID()
+        : fallback();
+  const runTabOp = <T>(op: () => Promise<T>) =>
+    options.retryOptions
+      ? runChromeTabOpWithRetry(op, options.retryOptions)
+      : runChromeTabOpWithRetry(op);
 
   let state: WorkspaceState = {
     revision: 0,
@@ -564,15 +588,15 @@ export function createWorkspaceController(
   let affinityRecords: AffinityRecord[] = [];
   const tabLastActiveAt = new Map<number, number>();
   const eligibleNewTabIds = new Map<number, number>();
-  const autoSettleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const autoSettleTimers = new Map<number, () => void>();
   const lastAutoMovedAtByNodeId = new Map<string, number>();
   const tabAutoDiscardableById = new Map<number, boolean>();
   const knownOpenerByTabId = new Map<number, number>();
   const tabRuntimeById = new Map<number, TabRuntimeHint>();
 
-  let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  let coalesceTimer: (() => void) | null = null;
   let firstPendingAt: number | null = null;
-  let durableSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let durableSaveTimer: (() => void) | null = null;
   let mutationChain: Promise<unknown> = Promise.resolve();
 
   function notifyHydrated() {
@@ -773,8 +797,8 @@ export function createWorkspaceController(
   }
 
   function clearSmartAutoTimersAndEligibility(): void {
-    for (const timer of autoSettleTimers.values()) {
-      clearTimeout(timer);
+    for (const cancel of autoSettleTimers.values()) {
+      cancel();
     }
     autoSettleTimers.clear();
     eligibleNewTabIds.clear();
@@ -785,17 +809,17 @@ export function createWorkspaceController(
     const existing = autoSettleTimers.get(tabId);
     if (existing !== undefined) {
       if (!reset) return;
-      clearTimeout(existing);
+      existing();
       autoSettleTimers.delete(tabId);
     }
     const delay = autoSettleMsOverride ?? state.preferences.grouping.settleDebounceMs;
-    const timer = setTimeout(() => {
+    const cancel = scheduleTimer(() => {
       autoSettleTimers.delete(tabId);
       void enqueueMutation(() => runSmartAutoForTabLocked(tabId)).catch((err) => {
         console.warn('[nested-tabs] Smart Auto failed:', err);
       });
     }, delay);
-    autoSettleTimers.set(tabId, timer);
+    autoSettleTimers.set(tabId, cancel);
   }
 
   async function runSmartAutoForTabLocked(tabId: number): Promise<void> {
@@ -914,7 +938,7 @@ export function createWorkspaceController(
         };
       }
       const subtreeTabIds = collectDfsTabIds([tabNode]);
-      const groupRes = await runChromeTabOpWithRetry(() => adapter.groupTabs!(subtreeTabIds));
+      const groupRes = await runTabOp(() => adapter.groupTabs!(subtreeTabIds));
       if (!groupRes.ok || groupRes.value === -1) {
         return {
           ok: false,
@@ -928,12 +952,12 @@ export function createWorkspaceController(
       const newGroupId = groupRes.value;
       const rollbackNewGroup = async () => {
         if (adapter.ungroupTabs) {
-          await runChromeTabOpWithRetry(() => adapter.ungroupTabs!(subtreeTabIds));
+          await runTabOp(() => adapter.ungroupTabs!(subtreeTabIds));
         }
         await reconcileFromChromeLocked(undefined, false);
       };
       if (adapter.updateTabGroupMeta) {
-        const metaRes = await runChromeTabOpWithRetry(() =>
+        const metaRes = await runTabOp(() =>
           adapter.updateTabGroupMeta!(newGroupId, {
             title: pick.targetGroupTitle,
             color: pick.targetGroupColor,
@@ -969,6 +993,7 @@ export function createWorkspaceController(
         const created = createFolderInWindow(updatedWin, {
           parentId: newGrp.nodeId,
           title: pick.targetFolderTitle.trim(),
+          ...(options.createId ? { createId: options.createId } : {}),
         });
         if (!created.ok || !created.createdNodeId) {
           await rollbackNewGroup();
@@ -1039,7 +1064,7 @@ export function createWorkspaceController(
       if (nodeId && manualLockedNodeIds.has(nodeId)) continue;
       const lastSeen = t.lastAccessed ?? tabLastActiveAt.get(t.id) ?? now;
       if (now - lastSeen < minIdleMs) continue;
-      const res = await runChromeTabOpWithRetry(() => adapter.discardTab!(t.id));
+      const res = await runTabOp(() => adapter.discardTab!(t.id));
       if (res.ok) discardedCount += 1;
     }
 
@@ -1052,7 +1077,7 @@ export function createWorkspaceController(
   async function saveDurableNow(): Promise<void> {
     if (!persistence) return;
     if (durableSaveTimer !== null) {
-      clearTimeout(durableSaveTimer);
+      durableSaveTimer();
       durableSaveTimer = null;
     }
     const snapshot = serializeWorkspaceForPersistence(
@@ -1066,9 +1091,9 @@ export function createWorkspaceController(
   function scheduleDurableSave() {
     if (!persistence) return;
     if (durableSaveTimer !== null) {
-      clearTimeout(durableSaveTimer);
+      durableSaveTimer();
     }
-    durableSaveTimer = setTimeout(() => {
+    durableSaveTimer = scheduleTimer(() => {
       durableSaveTimer = null;
       void saveDurableNow().catch((err) => {
         console.warn('[nested-tabs] Debounced durable save failed:', err);
@@ -1214,10 +1239,12 @@ export function createWorkspaceController(
       usedIds.add(preferred);
       return preferred;
     }
-    const generated =
-      typeof globalThis.crypto?.randomUUID === 'function'
-        ? globalThis.crypto.randomUUID()
-        : `rec-${adapter.now()}-${usedIds.size}`;
+    const base = nextId(() => `rec-${adapter.now()}-${usedIds.size}`);
+    let generated = base;
+    let suffix = usedIds.size;
+    while (usedIds.has(generated)) {
+      generated = `${base}-${suffix++}`;
+    }
     usedIds.add(generated);
     return generated;
   }
@@ -1281,7 +1308,7 @@ export function createWorkspaceController(
             },
           };
         }
-        const groupRes = await runChromeTabOpWithRetry(() =>
+        const groupRes = await runTabOp(() =>
           adapter.groupTabs!(eligibleMovedIds, targetChromeGroupId),
         );
         if (!groupRes.ok) {
@@ -1295,7 +1322,7 @@ export function createWorkspaceController(
           };
         }
       } else if (targetChromeGroupId === null && adapter.ungroupTabs) {
-        const ungroupRes = await runChromeTabOpWithRetry(() =>
+        const ungroupRes = await runTabOp(() =>
           adapter.ungroupTabs!(eligibleMovedIds),
         );
         if (!ungroupRes.ok) {
@@ -1326,7 +1353,7 @@ export function createWorkspaceController(
       if (curPos === -1 || curPos === targetPos) return;
       const clamped = Math.max(0, Math.min(strip.length - 1, targetPos));
       if (curPos === clamped) return;
-      const moveRes = await runChromeTabOpWithRetry(() =>
+      const moveRes = await runTabOp(() =>
         adapter.moveTab!(tabId, pinnedCount + clamped),
       );
       if (moveRes.ok) {
@@ -1509,6 +1536,7 @@ export function createWorkspaceController(
         bindings: nextBindings,
         collapsedNodeIds,
         pruneStaleBindings: false,
+        ...(options.createId ? { createId: options.createId } : {}),
       });
       nextBindings = reconciled.bindings;
       let snap = reconciled.snapshot;
@@ -1570,7 +1598,7 @@ export function createWorkspaceController(
           failedGroupIds.add(groupId);
           continue;
         }
-        const res = await runChromeTabOpWithRetry(() => adapter.groupTabs!(tabIds, groupId));
+        const res = await runTabOp(() => adapter.groupTabs!(tabIds, groupId));
         if (!res.ok) {
           console.warn(
             `[nested-tabs] Failed to assign opener tabs to group ${groupId}:`,
@@ -1624,6 +1652,7 @@ export function createWorkspaceController(
               bindings: nextBindings,
               collapsedNodeIds,
               pruneStaleBindings: false,
+              ...(options.createId ? { createId: options.createId } : {}),
             });
             nextBindings = synced.bindings;
             nextWindows[i] = synced.snapshot;
@@ -1646,6 +1675,7 @@ export function createWorkspaceController(
           bindings: nextBindings,
           collapsedNodeIds,
           pruneStaleBindings: false,
+          ...(options.createId ? { createId: options.createId } : {}),
         });
         nextBindings = fallback.bindings;
         let rebuiltSnap = fallback.snapshot;
@@ -1792,7 +1822,7 @@ export function createWorkspaceController(
           const grp = win.groups.find((g) => g.chromeGroupId === upd.chromeGroupId);
           const mutability = await resolveGroupMutability(upd.chromeGroupId, grp);
           if (mutability !== 'mutable') continue;
-          const res = await runChromeTabOpWithRetry(() =>
+          const res = await runTabOp(() =>
             adapter.updateTabGroup(upd.chromeGroupId, { collapsed: upd.collapsed }),
           );
           if (res.ok && grp) {
@@ -1877,7 +1907,7 @@ export function createWorkspaceController(
 
   function clearCoalesceTimer() {
     if (coalesceTimer !== null) {
-      clearTimeout(coalesceTimer);
+      coalesceTimer();
       coalesceTimer = null;
     }
     firstPendingAt = null;
@@ -1901,9 +1931,9 @@ export function createWorkspaceController(
     const delay = Math.min(coalesceMs, remainingCap);
 
     if (coalesceTimer !== null) {
-      clearTimeout(coalesceTimer);
+      coalesceTimer();
     }
-    coalesceTimer = setTimeout(() => {
+    coalesceTimer = scheduleTimer(() => {
       const flushedCount = flushCoalesceCounters();
       recordDiagnostic({ kind: 'sw.event', outcome: 'ok', eventCount: flushedCount });
       void runReconcileQueued().catch((err) => {
@@ -1968,7 +1998,7 @@ export function createWorkspaceController(
         const grp = win.groups.find((g) => g.chromeGroupId === upd.chromeGroupId);
         const mutability = await resolveGroupMutability(upd.chromeGroupId, grp);
         if (mutability !== 'mutable') continue;
-        const res = await runChromeTabOpWithRetry(() =>
+        const res = await runTabOp(() =>
           adapter.updateTabGroup(upd.chromeGroupId, { collapsed: upd.collapsed }),
         );
         if (res.ok) {
@@ -2285,10 +2315,7 @@ export function createWorkspaceController(
       return outcome;
     }
     const now = adapter.now();
-    const id =
-      typeof globalThis.crypto?.randomUUID === 'function'
-        ? globalThis.crypto.randomUUID()
-        : `undo-${now}`;
+    const id = nextId(() => `undo-${now}`);
     undoJournal = pushUndoEntry(undoJournal, { id, label, createdAt: now, before, after }, now);
     const baseRevision = state.revision;
     state = {
@@ -2364,7 +2391,7 @@ export function createWorkspaceController(
         const gTabIds = collectLiveCheckpointTabs(cg.children);
         const needWindowMove = gTabIds.filter((tid) => liveTabById.get(tid)?.windowId !== cw.windowId);
         if (needWindowMove.length > 0 && adapter.moveTabsToWindow) {
-          const moveRes = await runChromeTabOpWithRetry(() =>
+          const moveRes = await runTabOp(() =>
             adapter.moveTabsToWindow!(needWindowMove, cw.windowId),
           );
           if (!moveRes.ok) {
@@ -2390,7 +2417,7 @@ export function createWorkspaceController(
           if (existingGroup && existingGroup.windowId === cw.windowId) {
             const needGroup = gTabIds.filter((tid) => liveTabById.get(tid)?.groupId !== existingGroup.id);
             if (needGroup.length > 0) {
-              const groupRes = await runChromeTabOpWithRetry(() =>
+              const groupRes = await runTabOp(() =>
                 adapter.groupTabs!(needGroup, existingGroup.id),
               );
               if (!groupRes.ok) {
@@ -2402,7 +2429,7 @@ export function createWorkspaceController(
               }
             }
             if (adapter.updateTabGroupMeta) {
-              const metaRes = await runChromeTabOpWithRetry(() =>
+              const metaRes = await runTabOp(() =>
                 adapter.updateTabGroupMeta!(existingGroup.id, {
                   title: cg.title,
                   color: cg.color,
@@ -2415,14 +2442,14 @@ export function createWorkspaceController(
             }
             resolvedGroupIdByNodeId.set(cg.nodeId, existingGroup.id);
           } else {
-            const groupRes = await runChromeTabOpWithRetry(() => adapter.groupTabs!(gTabIds));
+            const groupRes = await runTabOp(() => adapter.groupTabs!(gTabIds));
             if (!groupRes.ok) {
               return failUndoOp(groupRes.code, groupRes.message);
             }
             if (groupRes.value !== -1) {
               const newGid = groupRes.value;
               if (adapter.updateTabGroupMeta) {
-                const metaRes = await runChromeTabOpWithRetry(() =>
+                const metaRes = await runTabOp(() =>
                   adapter.updateTabGroupMeta!(newGid, {
                     title: cg.title,
                     color: cg.color,
@@ -2458,7 +2485,7 @@ export function createWorkspaceController(
       const uTabIds = collectLiveCheckpointTabs(cw.ungrouped);
       const uMove = uTabIds.filter((tid) => liveTabById.get(tid)?.windowId !== cw.windowId);
       if (uMove.length > 0 && adapter.moveTabsToWindow) {
-        const moveRes = await runChromeTabOpWithRetry(() =>
+        const moveRes = await runTabOp(() =>
           adapter.moveTabsToWindow!(uMove, cw.windowId),
         );
         if (!moveRes.ok) {
@@ -2477,7 +2504,7 @@ export function createWorkspaceController(
         return lt !== undefined && lt.groupId !== -1;
       });
       if (needUngroup.length > 0 && adapter.ungroupTabs) {
-        const ungroupRes = await runChromeTabOpWithRetry(() => adapter.ungroupTabs!(needUngroup));
+        const ungroupRes = await runTabOp(() => adapter.ungroupTabs!(needUngroup));
         if (!ungroupRes.ok) {
           return failUndoOp(ungroupRes.code, ungroupRes.message);
         }
@@ -2613,7 +2640,7 @@ export function createWorkspaceController(
   async function executeCommandLocked(command: WorkspaceCommand): Promise<CommandOutcome> {
     switch (command.type) {
         case 'activateTab': {
-          const res = await runChromeTabOpWithRetry(() =>
+          const res = await runTabOp(() =>
             adapter.activateTab(command.tabId, command.windowId),
           );
           if (!res.ok) {
@@ -2624,7 +2651,7 @@ export function createWorkspaceController(
           return { ok: true, revision: state.revision };
         }
         case 'toggleMuteTab': {
-          const res = await runChromeTabOpWithRetry(() => adapter.toggleMuteTab(command.tabId));
+          const res = await runTabOp(() => adapter.toggleMuteTab(command.tabId));
           if (!res.ok) {
             return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
           }
@@ -2632,7 +2659,7 @@ export function createWorkspaceController(
           return { ok: true, revision: state.revision };
         }
         case 'closeTab': {
-          const res = await runChromeTabOpWithRetry(() => adapter.closeTab(command.tabId));
+          const res = await runTabOp(() => adapter.closeTab(command.tabId));
           if (!res.ok) {
             return { ok: false, revision: state.revision, error: { code: res.code, message: res.message } };
           }
@@ -2664,7 +2691,7 @@ export function createWorkspaceController(
               },
             };
           }
-          const res = await runChromeTabOpWithRetry(() =>
+          const res = await runTabOp(() =>
             adapter.updateTabGroup(command.groupId, { collapsed: command.collapsed }),
           );
           if (!res.ok) {
@@ -2738,6 +2765,7 @@ export function createWorkspaceController(
           const result = createFolderInWindow(win, {
             parentId: command.parentId ?? null,
             ...(command.title !== undefined ? { title: command.title } : {}),
+            ...(options.createId ? { createId: options.createId } : {}),
           });
           return runUndoable('Create folder', () => commitWindowMutation(result));
         }
@@ -2990,7 +3018,7 @@ export function createWorkspaceController(
             }
 
             if (transfer.movedTabIds.length > 0 && adapter.moveTabsToWindow) {
-              const moveWinRes = await runChromeTabOpWithRetry(() =>
+              const moveWinRes = await runTabOp(() =>
                 adapter.moveTabsToWindow!(transfer.movedTabIds, targetWin.windowId),
               );
               if (!moveWinRes.ok) {
@@ -3015,7 +3043,7 @@ export function createWorkspaceController(
                 if (!adapter.moveTabsToWindow) {
                   rolledBack = false;
                 } else {
-                  const rbWin = await runChromeTabOpWithRetry(() =>
+                  const rbWin = await runTabOp(() =>
                     adapter.moveTabsToWindow!(transfer.movedTabIds, sourceWin.windowId),
                   );
                   if (!rbWin.ok) {
@@ -3026,7 +3054,7 @@ export function createWorkspaceController(
                       if (!adapter.groupTabs) {
                         rolledBack = false;
                       } else {
-                        const rbGrp = await runChromeTabOpWithRetry(() =>
+                        const rbGrp = await runTabOp(() =>
                           adapter.groupTabs!(transfer.movedTabIds, sourceLocGroupId),
                         );
                         if (!rbGrp.ok) rolledBack = false;
@@ -3196,7 +3224,7 @@ export function createWorkspaceController(
           }
           const tabIds = result.closedTabIds ?? [];
           if (tabIds.length > 0) {
-            const closeRes = await runChromeTabOpWithRetry(async () => {
+            const closeRes = await runTabOp(async () => {
               if (adapter.closeTabs) {
                 await adapter.closeTabs(tabIds);
               } else {
@@ -3300,7 +3328,7 @@ export function createWorkspaceController(
                 });
               } else {
                 const url = sanitizeRestorableUrl(n.rawUrl || n.normalizedUrl);
-                const createRes = await runChromeTabOpWithRetry(() =>
+                const createRes = await runTabOp(() =>
                   adapter.createTab!({ windowId: targetWindowId, url, active: false }),
                 );
                 if (!createRes.ok) {
@@ -3340,13 +3368,13 @@ export function createWorkspaceController(
               const gTabIds: number[] = [];
               const gChildren = await createNodes(pg.children, gTabIds);
               if (gTabIds.length > 0 && adapter.groupTabs) {
-                const groupRes = await runChromeTabOpWithRetry(() =>
+                const groupRes = await runTabOp(() =>
                   adapter.groupTabs!(gTabIds),
                 );
                 if (groupRes.ok && groupRes.value !== -1) {
                   const newGid = groupRes.value;
                   if (adapter.updateTabGroupMeta) {
-                    await runChromeTabOpWithRetry(() =>
+                    await runTabOp(() =>
                       adapter.updateTabGroupMeta!(newGid, {
                         title: pg.title,
                         color: pg.color,
@@ -3435,10 +3463,7 @@ export function createWorkspaceController(
           const scrubQueryParams = Boolean(command.scrubQueryParams);
           const snapshot = scrubSnapshotUrls(rawSnap, scrubQueryParams);
           const counts = computeSnapshotCounts(snapshot);
-          const id =
-            typeof globalThis.crypto?.randomUUID === 'function'
-              ? globalThis.crypto.randomUUID()
-              : `snap-${now}-${counts.tabCount}`;
+          const id = nextId(() => `snap-${now}-${counts.tabCount}`);
           const label = command.label?.trim() || 'Manual snapshot';
           const nextMetas = await persistence.saveRecoverySnapshot({
             meta: {
@@ -3566,13 +3591,11 @@ export function createWorkspaceController(
               const k = ruleKey(incoming);
               if (seenKeys.has(k)) continue;
               seenKeys.add(k);
-              const nextId = existingIds.has(incoming.id)
-                ? typeof globalThis.crypto?.randomUUID === 'function'
-                  ? globalThis.crypto.randomUUID()
-                  : `imp-rule-${adapter.now()}-${merged.length}`
+              const nextRuleId = existingIds.has(incoming.id)
+                ? nextId(() => `imp-rule-${adapter.now()}-${merged.length}`)
                 : incoming.id;
-              existingIds.add(nextId);
-              merged.push({ ...incoming, id: nextId });
+              existingIds.add(nextRuleId);
+              merged.push({ ...incoming, id: nextRuleId });
             }
             if (merged.length !== existing.length) {
               nextRulesToPersist = merged;
@@ -3606,10 +3629,7 @@ export function createWorkspaceController(
 
           const now = adapter.now();
           const counts = computeSnapshotCounts(parsed.snapshot);
-          const id =
-            typeof globalThis.crypto?.randomUUID === 'function'
-              ? globalThis.crypto.randomUUID()
-              : `imp-${now}-${counts.tabCount}`;
+          const id = nextId(() => `imp-${now}-${counts.tabCount}`);
           const label = command.label?.trim() || parsed.label || 'Imported snapshot';
           let nextMetas: RecoverySnapshotMeta[];
           try {
@@ -3721,7 +3741,7 @@ export function createWorkspaceController(
             if (group.collapsed === command.collapsed) continue;
             const mutability = await resolveGroupMutability(group.chromeGroupId, group);
             if (mutability !== 'mutable') continue;
-            const res = await runChromeTabOpWithRetry(() =>
+            const res = await runTabOp(() =>
               adapter.updateTabGroup(group.chromeGroupId, { collapsed: command.collapsed }),
             );
             if (res.ok) {
@@ -3797,7 +3817,7 @@ export function createWorkspaceController(
             };
           }
           let newGroupId = -1;
-          const grpRes = await runChromeTabOpWithRetry(async () => {
+          const grpRes = await runTabOp(async () => {
             newGroupId = await adapter.groupTabs!([createdTab.id]);
           });
           if (!grpRes.ok || newGroupId === -1) {
@@ -3812,7 +3832,7 @@ export function createWorkspaceController(
             };
           }
           if (adapter.updateTabGroupMeta) {
-            await runChromeTabOpWithRetry(() =>
+            await runTabOp(() =>
               adapter.updateTabGroupMeta!(newGroupId, {
                 title: groupTitle,
                 color: groupColor,
@@ -3842,10 +3862,7 @@ export function createWorkspaceController(
           }
           const current = state.groupingRules ?? [];
           const maxPriority = current.reduce((m, r) => Math.max(m, r.priority), 0);
-          const id =
-            typeof globalThis.crypto?.randomUUID === 'function'
-              ? globalThis.crypto.randomUUID()
-              : `rule-${adapter.now()}-${current.length}`;
+          const id = nextId(() => `rule-${adapter.now()}-${current.length}`);
           const folderTitle = command.folderTitle?.trim();
           const candidate: GroupingRule = {
             id,
@@ -4048,7 +4065,7 @@ export function createWorkspaceController(
                   existingGroup,
                 );
                 if (mutability !== 'mutable') continue;
-                const res = await runChromeTabOpWithRetry(() =>
+                const res = await runTabOp(() =>
                   adapter.groupTabs!(tabIds, existingGroup.chromeGroupId),
                 );
                 if (res.ok) {
@@ -4058,12 +4075,12 @@ export function createWorkspaceController(
                 }
               } else {
                 let newGroupId = -1;
-                const res = await runChromeTabOpWithRetry(async () => {
+                const res = await runTabOp(async () => {
                   newGroupId = await adapter.groupTabs!(tabIds);
                 });
                 if (res.ok && newGroupId !== -1) {
                   if (adapter.updateTabGroupMeta) {
-                    await runChromeTabOpWithRetry(() =>
+                    await runTabOp(() =>
                       adapter.updateTabGroupMeta!(newGroupId, {
                         title: bucket.rule.groupTitle,
                         color: bucket.rule.color,
@@ -4122,6 +4139,7 @@ export function createWorkspaceController(
                 const createRes = createFolderInWindow(win, {
                   parentId: grp.nodeId,
                   title: folderTitle,
+                  ...(options.createId ? { createId: options.createId } : {}),
                 });
                 if (!createRes.ok || !createRes.createdNodeId) continue;
                 win = createRes.window;
@@ -4289,6 +4307,7 @@ export function createWorkspaceController(
                   const created = createFolderInWindow(workingWin, {
                     parentId: grp.nodeId,
                     title: sug.targetFolderTitle.trim(),
+                    ...(options.createId ? { createId: options.createId } : {}),
                   });
                   if (!created.ok || !created.createdNodeId) {
                     return {
@@ -4324,7 +4343,7 @@ export function createWorkspaceController(
               };
             }
             const subtreeTabIds = collectDfsTabIds([tabNode]);
-            const groupRes = await runChromeTabOpWithRetry(() =>
+            const groupRes = await runTabOp(() =>
               adapter.groupTabs!(subtreeTabIds),
             );
             if (!groupRes.ok || groupRes.value === -1) {
@@ -4345,12 +4364,12 @@ export function createWorkspaceController(
             const newGroupId = groupRes.value;
             const rollbackNewGroup = async () => {
               if (adapter.ungroupTabs) {
-                await runChromeTabOpWithRetry(() => adapter.ungroupTabs!(subtreeTabIds));
+                await runTabOp(() => adapter.ungroupTabs!(subtreeTabIds));
               }
               await reconcileFromChromeLocked(undefined, false);
             };
             if (adapter.updateTabGroupMeta) {
-              const metaRes = await runChromeTabOpWithRetry(() =>
+              const metaRes = await runTabOp(() =>
                 adapter.updateTabGroupMeta!(newGroupId, {
                   title: sug.targetGroupTitle,
                   color: sug.targetGroupColor,
@@ -4383,6 +4402,7 @@ export function createWorkspaceController(
               const created = createFolderInWindow(updatedWin, {
                 parentId: newGrp.nodeId,
                 title: sug.targetFolderTitle.trim(),
+                ...(options.createId ? { createId: options.createId } : {}),
               });
               if (!created.ok || !created.createdNodeId) {
                 await rollbackNewGroup();
@@ -4519,10 +4539,7 @@ export function createWorkspaceController(
             0,
           );
           const nextRule: GroupingRule = {
-            id:
-              typeof globalThis.crypto?.randomUUID === 'function'
-                ? globalThis.crypto.randomUUID()
-                : `promo-rule-${adapter.now()}`,
+            id: nextId(() => `promo-rule-${adapter.now()}`),
             pattern: promo.pattern,
             groupTitle: promo.groupTitle,
             color: promo.color,
@@ -4651,7 +4668,7 @@ export function createWorkspaceController(
             return { ok: true, revision: state.revision, affectedCount: 0 };
           }
           if (adapter.closeTabs) {
-            const closeRes = await runChromeTabOpWithRetry(() => adapter.closeTabs!(ids));
+            const closeRes = await runTabOp(() => adapter.closeTabs!(ids));
             await reconcileFromChromeLocked(undefined, false);
             if (!closeRes.ok) {
               return {
@@ -4665,7 +4682,7 @@ export function createWorkspaceController(
           let closedCount = 0;
           let lastErr = 'Failed to close duplicate tabs.';
           for (const tid of ids) {
-            const closeRes = await runChromeTabOpWithRetry(() => adapter.closeTab(tid));
+            const closeRes = await runTabOp(() => adapter.closeTab(tid));
             if (closeRes.ok) {
               closedCount += 1;
             } else {
@@ -4816,6 +4833,7 @@ export function createWorkspaceController(
             const recovered = recoverWorkspaceAfterRestart({
               persisted: latestDurable,
               liveWindows,
+              ...(options.createId ? { createId: options.createId } : {}),
             });
             bindings = recovered.bindings;
             collapsedNodeIds = recovered.collapsedNodeIds;
@@ -4825,10 +4843,7 @@ export function createWorkspaceController(
             hydrateOutcome = shouldSaveRecovery ? 'ambiguous_recovery' : 'cold_recovery';
             if (shouldSaveRecovery && persistence) {
               const counts = computeSnapshotCounts(latestDurable);
-              const id =
-                typeof globalThis.crypto?.randomUUID === 'function'
-                  ? globalThis.crypto.randomUUID()
-                  : `rec-${adapter.now()}`;
+              const id = nextId(() => `rec-${adapter.now()}`);
               const nextMetas = await persistence.saveRecoverySnapshot({
                 meta: {
                   id,
