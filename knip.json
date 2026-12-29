@@ -4,6 +4,7 @@
     "src/options/main.tsx",
     "scripts/*.mjs",
     "tests/unit/**/*.test.{ts,tsx}",
+    "tests/eval/**/*.test.ts",
     "tests/bench/**/*.test.ts",
     "tests/e2e/**/*.spec.ts"
   ],

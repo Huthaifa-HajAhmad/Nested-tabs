@@ -19,8 +19,9 @@
     "format:check": "prettier --check",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
+    "eval": "vitest run --config vitest.eval.config.ts",
     "bench": "vitest run --config vitest.bench.config.ts",
-    "check": "npm run typecheck && npm run lint && npm run knip && npm test && npm run build",
+    "check": "npm run typecheck && npm run lint && npm run knip && npm test && npm run eval && npm run build",
     "test:e2e": "playwright test"
   },
   "dependencies": {
