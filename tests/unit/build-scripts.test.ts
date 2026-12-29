@@ -5,23 +5,29 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { isMainModulePath } from '../../scripts/generate-icons.mjs';
-import { verifyAssetsBundle, verifySwListeners } from '../../scripts/verify-build.mjs';
+import {
+  verifyAssetsBundle,
+  verifyNoDevInvariants,
+  verifySwListeners,
+} from '../../scripts/verify-build.mjs';
 
 describe('scripts/generate-icons.mjs isMainModulePath', () => {
   it('matches exact paths, symlinks, and Windows drive-letter casing while rejecting empty or unrelated paths', () => {
     const winModuleUrl = 'file:///C:/repo/scripts/generate-icons.mjs';
     expect(isMainModulePath(undefined, winModuleUrl, 'win32', (p) => p)).toBe(false);
     expect(isMainModulePath('', winModuleUrl, 'win32', (p) => p)).toBe(false);
-    expect(isMainModulePath('/a.mjs', 'http://localhost:3000/a.mjs', 'linux', (p) => p)).toBe(false);
+    expect(isMainModulePath('/a.mjs', 'http://localhost:3000/a.mjs', 'linux', (p) => p)).toBe(
+      false,
+    );
     expect(
       isMainModulePath('C:\\repo\\scripts\\generate-icons.mjs', winModuleUrl, 'win32', (p) => p),
     ).toBe(true);
     expect(
       isMainModulePath('c:\\repo\\scripts\\generate-icons.mjs', winModuleUrl, 'win32', (p) => p),
     ).toBe(true);
-    expect(
-      isMainModulePath('c:\\repo\\scripts\\other.mjs', winModuleUrl, 'win32', (p) => p),
-    ).toBe(false);
+    expect(isMainModulePath('c:\\repo\\scripts\\other.mjs', winModuleUrl, 'win32', (p) => p)).toBe(
+      false,
+    );
 
     // Explicit POSIX symlink check (runs identically on Windows and Linux CI)
     const posixModuleUrl = 'file:///private/var/repo/scripts/generate-icons.mjs';
@@ -51,12 +57,7 @@ describe('scripts/generate-icons.mjs isMainModulePath', () => {
     const canonicalUrl = pathToFileURL(linkTarget).href;
     const symlinkMap = new Map<string, string>([[symlinkPath, linkTarget]]);
     expect(
-      isMainModulePath(
-        symlinkPath,
-        canonicalUrl,
-        process.platform,
-        (p) => symlinkMap.get(p) ?? p,
-      ),
+      isMainModulePath(symlinkPath, canonicalUrl, process.platform, (p) => symlinkMap.get(p) ?? p),
     ).toBe(true);
     expect(
       isMainModulePath(
@@ -119,6 +120,22 @@ describe('scripts/verify-build.mjs helpers', () => {
       chrome.alarms.onAlarm.addListener(() => {});
     `;
     expect(verifySwListeners(templateInterpolationReal)).toEqual({ ok: true });
+  });
+
+  it('rejects dev-only invariant markers in production SW bundles and accepts clean output', () => {
+    expect(verifyNoDevInvariants('function ok() { return 1; }')).toEqual({ ok: true });
+    expect(
+      verifyNoDevInvariants(
+        '// assertWorkspaceInvariants\n/* Invariant violation: comment */\nfunction ok() { return 1; }',
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      verifyNoDevInvariants('function leak() { return assertWorkspaceInvariants(); }').ok,
+    ).toBe(false);
+    expect(verifyNoDevInvariants('const msg = "Invariant violation: duplicate node";').ok).toBe(
+      false,
+    );
+    expect(verifyNoDevInvariants('const s = "/* */ Invariant violation: leak";').ok).toBe(false);
   });
 
   it('rejects missing, empty, poisoned, or oversized UI assets directories and accepts clean bundles', () => {

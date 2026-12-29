@@ -13,6 +13,9 @@ declare module '*/scripts/verify-build.mjs' {
   export function verifySwListeners(
     swSource: string,
   ): { ok: true } | { ok: false; message: string };
+  export function verifyNoDevInvariants(
+    swSource: string,
+  ): { ok: true } | { ok: false; message: string };
   export function verifyAssetsBundle(
     assetsDir: string,
     maxUiJsBytes?: number,

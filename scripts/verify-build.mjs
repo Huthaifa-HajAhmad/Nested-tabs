@@ -207,6 +207,26 @@ export function verifySwListeners(swSource) {
   return { ok: true };
 }
 
+const DEV_INVARIANT_MARKERS = ['assertWorkspaceInvariants', 'Invariant violation:'];
+
+/**
+ * Verifies development-only invariant helpers were tree-shaken out of production `dist/background.js`.
+ * Strips JS comments while preserving string literals so `'Invariant violation:'` remains visible;
+ * matching the `assertWorkspaceInvariants` identifier relies on `vite.sw.config.ts` keeping `minify: false`.
+ */
+export function verifyNoDevInvariants(swSource) {
+  const stripped = stripJsCommentsPreservingStrings(swSource);
+  for (const marker of DEV_INVARIANT_MARKERS) {
+    if (stripped.includes(marker)) {
+      return {
+        ok: false,
+        message: `dist/background.js unexpectedly contains dev-only invariant marker "${marker}"`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
 /**
  * Verifies UI JS bundles exist in `assetsDir`, contain zero worker-only markers,
  * and stay within `maxUiJsBytes`.
@@ -339,11 +359,17 @@ function runVerifyBuild() {
     fail('dist/background.js contains a dynamic import() expression');
   }
   if (/(?:^|[;}\n])\s*import(?:\s+[\w$]|\s*["'{*])/m.test(stripped)) {
-    fail('dist/background.js contains an external static import statement (must be self-contained)');
+    fail(
+      'dist/background.js contains an external static import statement (must be self-contained)',
+    );
   }
   const listenerRes = verifySwListeners(swSource);
   if (!listenerRes.ok) {
     fail(listenerRes.message);
+  }
+  const invariantRes = verifyNoDevInvariants(swSource);
+  if (!invariantRes.ok) {
+    fail(invariantRes.message);
   }
   for (const forbiddenSwMarker of ['dropTargetForElements', '@atlaskit/pragmatic-drag-and-drop']) {
     if (swSource.includes(forbiddenSwMarker)) {
@@ -357,7 +383,7 @@ function runVerifyBuild() {
   }
 
   console.log(
-    `[verify:build] OK: manifest allowlist, Chrome 137 baseline, deterministic PNG icons, required SW listeners, UI bundle hygiene, single-file background.js (${swBytes} B / ${MAX_SW_BYTES} B), and UI JS (${assetsRes.uiJsBytes} B / ${MAX_UI_JS_BYTES} B) verified.`,
+    `[verify:build] OK: manifest allowlist, Chrome 137 baseline, deterministic PNG icons, required SW listeners, zero dev invariants, UI bundle hygiene, single-file background.js (${swBytes} B / ${MAX_SW_BYTES} B), and UI JS (${assetsRes.uiJsBytes} B / ${MAX_UI_JS_BYTES} B) verified.`,
   );
 }
 
