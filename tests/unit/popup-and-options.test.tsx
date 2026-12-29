@@ -356,6 +356,154 @@ describe('PopupApp', () => {
     expect(mock.getCurrentWindowId).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Second Window Exclusive Tab')).toBeInTheDocument();
   });
+
+  it('round-trips virtual offscreen keyboard focus between End and Home', async () => {
+    const manyTabs = Array.from({ length: 120 }, (_, i) => ({
+      nodeId: `t-${i}`,
+      kind: 'tab' as const,
+      tabId: i + 1,
+      title: `Tab ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      active: i === 0,
+      audible: false,
+      muted: false,
+      discarded: false,
+      collapsed: false,
+      children: [],
+    }));
+    const state: WorkspaceState = {
+      revision: 1,
+      lastUpdatedAt: 1700000000000,
+      preferences: DEFAULT_PREFERENCES,
+      windows: [{ windowId: 1, focused: true, pinnedTabs: [], groups: [], ungrouped: manyTabs }],
+    };
+
+    const mock = createMockStore(state);
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const initialItems = screen.getAllByRole('treeitem');
+    initialItems[0]!.focus();
+    fireEvent.keyDown(initialItems[0]!, { key: 'End' });
+
+    const lastRow = await screen.findByRole('treeitem', { name: /Tab 120/i });
+    expect(lastRow).toHaveFocus();
+    expect(lastRow).toHaveAttribute('tabindex', '0');
+    expect(screen.getAllByRole('treeitem').length).toBeLessThan(60);
+
+    fireEvent.keyDown(lastRow, { key: 'Home' });
+    const firstRow = await screen.findByRole('treeitem', { name: /Ungrouped/i });
+    expect(firstRow).toHaveFocus();
+    expect(firstRow).toHaveAttribute('tabindex', '0');
+    fireEvent.keyDown(firstRow, { key: 'ArrowDown' });
+    const firstTab = await screen.findByRole('treeitem', { name: /^Tab 1$/i });
+    expect(firstTab).toHaveFocus();
+    expect(firstTab).toHaveAttribute('tabindex', '0');
+    expect(screen.getAllByRole('treeitem').length).toBeLessThan(60);
+  });
+
+  it('remeasures virtual rows on density change while scrolled and preserves ArrowUp navigation', async () => {
+    const manyTabs = Array.from({ length: 80 }, (_, i) => ({
+      nodeId: `t-${i}`,
+      kind: 'tab' as const,
+      tabId: i + 1,
+      title: `Tab ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      active: i === 0,
+      audible: false,
+      muted: false,
+      discarded: false,
+      collapsed: false,
+      children: [],
+    }));
+    const initialState: WorkspaceState = {
+      revision: 1,
+      lastUpdatedAt: 1700000000000,
+      preferences: DEFAULT_PREFERENCES,
+      windows: [{ windowId: 1, focused: true, pinnedTabs: [], groups: [], ungrouped: manyTabs }],
+    };
+
+    const mock = createMockStore(initialState);
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const tree = screen.getByRole('tree', { name: /workspace tabs/i });
+    const startItems = screen.getAllByRole('treeitem');
+    startItems[0]!.focus();
+    fireEvent.keyDown(startItems[0]!, { key: 'End' });
+
+    const lastBefore = await screen.findByRole('treeitem', { name: /Tab 80/i });
+    expect(lastBefore).toHaveFocus();
+    expect(lastBefore.style.height).toBe('28px');
+
+    act(() => {
+      mock.setState({
+        ...initialState,
+        revision: 2,
+        preferences: {
+          ...DEFAULT_PREFERENCES,
+          appearance: { ...DEFAULT_PREFERENCES.appearance, density: 'comfortable' },
+        },
+      });
+    });
+
+    const lastAfter = await screen.findByRole('treeitem', { name: /Tab 80/i });
+    expect(lastAfter.style.height).toBe('32px');
+    expect(Number.parseFloat(tree.style.height)).toBeGreaterThan(80 * 28);
+
+    fireEvent.keyDown(lastAfter, { key: 'ArrowUp' });
+    const prevRow = await screen.findByRole('treeitem', { name: /Tab 79/i });
+    expect(prevRow).toHaveFocus();
+  });
+
+  it('isolates keyboard shortcuts across inline rename, search, and command palette', () => {
+    const mock = createMockStore(makeSampleState());
+    render(<PopupApp store={mock.store} currentWindowId={1} />);
+
+    const folderRow = screen.getByRole('treeitem', { name: /Lit Review/i });
+    folderRow.focus();
+    fireEvent.keyDown(folderRow, { key: 'F2' });
+
+    const renameInput = screen.getByRole('textbox', { name: /rename folder/i });
+    expect(renameInput).toHaveFocus();
+
+    // Ctrl+K and ArrowDown must not open the palette or steal tree focus while renaming
+    fireEvent.keyDown(renameInput, { key: 'k', ctrlKey: true });
+    expect(screen.queryByRole('listbox', { name: /command palette/i })).toBeNull();
+    fireEvent.keyDown(renameInput, { key: 'ArrowDown' });
+    expect(renameInput).toHaveFocus();
+
+    fireEvent.keyDown(renameInput, { key: 'Escape' });
+    expect(mock.sendCommand).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'renameFolder' }),
+    );
+    expect(screen.getByRole('treeitem', { name: /Lit Review/i })).toHaveFocus();
+
+    // Commit rename with Enter
+    fireEvent.keyDown(screen.getByRole('treeitem', { name: /Lit Review/i }), { key: 'F2' });
+    const renameAgain = screen.getByRole('textbox', { name: /rename folder/i });
+    fireEvent.change(renameAgain, { target: { value: 'Renamed Lit' } });
+    fireEvent.keyDown(renameAgain, { key: 'Enter' });
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'renameFolder',
+      nodeId: 'f-lit',
+      title: 'Renamed Lit',
+    });
+    expect(screen.getByRole('treeitem', { name: /Lit Review/i })).toHaveFocus();
+
+    // Search -> Ctrl+K palette open/close -> ArrowDown into first tree row
+    fireEvent.keyDown(window, { key: '/' });
+    const search = screen.getByRole('searchbox', { name: /search tabs or groups/i });
+    expect(search).toHaveFocus();
+
+    fireEvent.keyDown(search, { key: 'k', ctrlKey: true });
+    expect(screen.getByRole('listbox', { name: /command palette/i })).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: /command palette/i })).toBeNull();
+    expect(search).toHaveValue('');
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    const firstTreeItem = screen.getAllByRole('treeitem')[0]!;
+    expect(firstTreeItem).toHaveFocus();
+  });
 });
 
 describe('OptionsApp', () => {
