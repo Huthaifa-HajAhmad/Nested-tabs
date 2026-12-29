@@ -27,6 +27,15 @@ jobs:
       - name: Run 500-tab scoring benchmark (non-blocking)
         run: npm run bench
         continue-on-error: true
+      - name: Collect V8 test coverage (non-blocking)
+        run: npm run coverage
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vitest-coverage
+          path: coverage/
+          retention-days: 7
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4

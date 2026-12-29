@@ -1,0 +1,96 @@
+{
+  "format": "nested-tabs-snapshot",
+  "version": 1,
+  "exportedAt": 1735459200000,
+  "label": "Golden v1 Compatibility Fixture",
+  "scrubbedQueryParams": false,
+  "snapshot": {
+    "version": 1,
+    "savedAt": 1735459200000,
+    "windows": [
+      {
+        "pinnedUrls": ["https://mail.example.com/inbox"],
+        "groups": [
+          {
+            "nodeId": "grp-work",
+            "title": "Work",
+            "color": "blue",
+            "collapsed": false,
+            "shared": false,
+            "children": [
+              {
+                "nodeId": "fld-specs",
+                "kind": "folder",
+                "title": "Specs",
+                "collapsed": false,
+                "children": [
+                  {
+                    "nodeId": "tab-spec-1",
+                    "kind": "tab",
+                    "normalizedUrl": "https://github.com/acme/repo/issues/1",
+                    "rawUrl": "https://github.com/acme/repo/issues/1?utm_source=digest#top",
+                    "title": "Spec 1",
+                    "collapsed": false,
+                    "children": [
+                      {
+                        "nodeId": "tab-spec-2",
+                        "kind": "tab",
+                        "normalizedUrl": "https://docs.example.com/architecture",
+                        "rawUrl": "https://docs.example.com/architecture",
+                        "title": "Spec 2",
+                        "collapsed": false,
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "nodeId": "grp-shared",
+            "title": "Shared Team",
+            "color": "purple",
+            "collapsed": true,
+            "shared": true,
+            "children": [
+              {
+                "nodeId": "tab-shared-1",
+                "kind": "tab",
+                "normalizedUrl": "https://linear.app/acme/issue/ACM-42",
+                "rawUrl": "https://linear.app/acme/issue/ACM-42",
+                "title": "ACM-42",
+                "collapsed": false,
+                "children": []
+              }
+            ]
+          }
+        ],
+        "ungrouped": [
+          {
+            "nodeId": "tab-loose-1",
+            "kind": "tab",
+            "normalizedUrl": "https://notes.example.com/scratch",
+            "rawUrl": "https://notes.example.com/scratch",
+            "title": "Scratch",
+            "collapsed": false,
+            "children": []
+          }
+        ],
+        "ungroupedCollapsed": true
+      }
+    ],
+    "collapsedNodeIds": ["grp-shared", "sec-ungrouped-1"]
+  },
+  "groupingRules": [
+    {
+      "id": "rule-golden-1",
+      "pattern": "github.com/acme/*",
+      "groupTitle": "Work",
+      "folderTitle": "Specs",
+      "color": "blue",
+      "priority": 10,
+      "enabled": true
+    }
+  ]
+}

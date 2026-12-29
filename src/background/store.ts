@@ -1238,6 +1238,11 @@ export function createWorkspaceController(
     if (!adapter.moveTab) return { ok: true };
 
     const allTabs = await adapter.getTabs();
+    for (const t of allTabs) {
+      if (t.windowId === win.windowId && normalizeSplitViewId(t.splitViewId) !== undefined) {
+        protectedTabIds.add(t.id);
+      }
+    }
     const pinnedCount = allTabs.filter((t) => t.windowId === win.windowId && t.pinned).length;
     const strip = allTabs
       .filter((t) => t.windowId === win.windowId && !t.pinned)
@@ -1275,21 +1280,55 @@ export function createWorkspaceController(
         }
       }
       if (groupPositions.length < 2) continue;
+      if (groupPositions.some((pos) => protectedTabIds.has(strip[pos]!.id))) continue;
       const firstPos = groupPositions[0]!;
       const lastPos = groupPositions[groupPositions.length - 1]!;
       if (lastPos - firstPos + 1 !== groupPositions.length) continue;
 
       const orderedIds = desiredGroupIds.filter((id) => liveGroupTabIds.has(id));
       const currentGroupIds = groupPositions.map((pos) => strip[pos]!.id);
-      const plannedMoves = planMinimalContiguousMoves(currentGroupIds, orderedIds);
-      for (const step of plannedMoves) {
-        await moveInStrip(step.tabId, firstPos + step.toOffset);
+      if (currentGroupIds.length === orderedIds.length) {
+        const plannedMoves = planMinimalContiguousMoves(currentGroupIds, orderedIds);
+        for (const step of plannedMoves) {
+          await moveInStrip(step.tabId, firstPos + step.toOffset);
+        }
+      } else if (orderedIds.length >= 2) {
+        const desiredSet = new Set(orderedIds);
+        const presentCurrent = currentGroupIds.filter((id) => desiredSet.has(id));
+        if (presentCurrent.some((id, i) => id !== orderedIds[i])) {
+          await applyAnchorMoves(orderedIds, computeLisKeepSet(presentCurrent, orderedIds));
+        }
+      }
+    }
+
+    async function applyAnchorMoves(orderedIds: number[], keepSet: Set<number>) {
+      for (let r = 0; r < orderedIds.length; r++) {
+        const curId = orderedIds[r]!;
+        if (keepSet.has(curId)) continue;
+        const curPos = strip.findIndex((t) => t.id === curId);
+        if (curPos === -1) continue;
+        let targetPos: number;
+        if (r === 0) {
+          const firstKept = orderedIds.find((id) => keepSet.has(id));
+          const anchorPos = firstKept !== undefined ? strip.findIndex((t) => t.id === firstKept) : 0;
+          if (anchorPos === -1) continue;
+          targetPos = curPos < anchorPos ? anchorPos - 1 : anchorPos;
+        } else {
+          const prevId = orderedIds[r - 1]!;
+          const anchorPos = strip.findIndex((t) => t.id === prevId);
+          if (anchorPos === -1) continue;
+          targetPos = curPos < anchorPos ? anchorPos : anchorPos + 1;
+        }
+        await moveInStrip(curId, targetPos);
       }
     }
 
     // Reorder ungrouped tabs safely without moving into any group's interior.
     const rawDesiredUngrouped = collectDfsTabIds(win.ungrouped);
-    if (!rawDesiredUngrouped.some((id) => protectedTabIds.has(id))) {
+    if (
+      !rawDesiredUngrouped.some((id) => protectedTabIds.has(id)) &&
+      !strip.some((t) => t.groupId === -1 && protectedTabIds.has(t.id))
+    ) {
       const liveUngroupedIds = new Set(strip.filter((t) => t.groupId === -1).map((t) => t.id));
       const desiredUngrouped = rawDesiredUngrouped.filter((id) => liveUngroupedIds.has(id));
       const curUngrouped = strip.filter((t) => t.groupId === -1).map((t) => t.id);
@@ -1297,26 +1336,7 @@ export function createWorkspaceController(
         curUngrouped.length === desiredUngrouped.length &&
         curUngrouped.some((id, i) => id !== desiredUngrouped[i])
       ) {
-        const keepUngrouped = computeLisKeepSet(curUngrouped, desiredUngrouped);
-        for (let r = 0; r < desiredUngrouped.length; r++) {
-          const curId = desiredUngrouped[r]!;
-          if (keepUngrouped.has(curId)) continue;
-          const curPos = strip.findIndex((t) => t.id === curId);
-          if (curPos === -1) continue;
-          let targetPos: number;
-          if (r === 0) {
-            const firstKept = desiredUngrouped.find((id) => keepUngrouped.has(id));
-            const anchorPos = firstKept !== undefined ? strip.findIndex((t) => t.id === firstKept) : 0;
-            if (anchorPos === -1) continue;
-            targetPos = curPos < anchorPos ? anchorPos - 1 : anchorPos;
-          } else {
-            const prevId = desiredUngrouped[r - 1]!;
-            const anchorPos = strip.findIndex((t) => t.id === prevId);
-            if (anchorPos === -1) continue;
-            targetPos = curPos < anchorPos ? anchorPos : anchorPos + 1;
-          }
-          await moveInStrip(curId, targetPos);
-        }
+        await applyAnchorMoves(desiredUngrouped, computeLisKeepSet(curUngrouped, desiredUngrouped));
       }
     }
     return { ok: true };
@@ -2072,6 +2092,35 @@ export function createWorkspaceController(
     );
   }
 
+  async function pruneVanishedChromeGroups(
+    win: WindowTreeSnapshot,
+  ): Promise<{ window: WindowTreeSnapshot; bindingsChanged: boolean }> {
+    if (!win.groups.some((g) => collectDfsTabIds(g.children).length === 0)) {
+      return { window: win, bindingsChanged: false };
+    }
+    const liveGroups = await adapter.getTabGroups();
+    const liveGroupIds = new Set(liveGroups.map((g) => g.id));
+    const keptGroups = win.groups.filter((g) => liveGroupIds.has(g.chromeGroupId));
+    if (keptGroups.length === win.groups.length) {
+      return { window: win, bindingsChanged: false };
+    }
+    const nextGroupToNodeId = { ...bindings.groupToNodeId };
+    let bindingsChanged = false;
+    for (const g of win.groups) {
+      if (!liveGroupIds.has(g.chromeGroupId)) {
+        const key = String(g.chromeGroupId);
+        if (key in nextGroupToNodeId) {
+          delete nextGroupToNodeId[key];
+          bindingsChanged = true;
+        }
+      }
+    }
+    if (bindingsChanged) {
+      bindings = { ...bindings, groupToNodeId: nextGroupToNodeId };
+    }
+    return { window: { ...win, groups: keptGroups }, bindingsChanged };
+  }
+
   async function commitWindowMutation(
     result: TreeMutationResult,
     syncGroupMembership = true,
@@ -2090,6 +2139,11 @@ export function createWorkspaceController(
       return { ok: false, revision: state.revision, error: projRes.error };
     }
 
+    const pruned =
+      syncGroupMembership && (result.movedTabIds?.length ?? 0) > 0
+        ? await pruneVanishedChromeGroups(result.window)
+        : { window: result.window, bindingsChanged: false };
+
     let collapsedChanged = false;
     if (result.expandedNodeIds && result.expandedNodeIds.length > 0) {
       for (const id of result.expandedNodeIds) {
@@ -2101,7 +2155,7 @@ export function createWorkspaceController(
     const nextRevision = baseRevision + 1;
     const lastUpdatedAt = adapter.now();
     const nextWindows = state.windows.map((w) =>
-      w.windowId === result.window.windowId ? result.window : w,
+      w.windowId === pruned.window.windowId ? pruned.window : w,
     );
     const nextSuggestions = computeWorkspaceSuggestions(
       nextWindows,
@@ -2119,6 +2173,9 @@ export function createWorkspaceController(
     const writes: Promise<void>[] = [persistSessionSummary(), saveDurableNow()];
     if (collapsedChanged) {
       writes.push(persistCollapsed());
+    }
+    if (pruned.bindingsChanged) {
+      writes.push(persistBindings());
     }
     await Promise.all(writes);
     broadcastPatch(baseRevision);
@@ -2425,13 +2482,12 @@ export function createWorkspaceController(
       oppositeCheckpoint,
     );
     await Promise.all([persistBindings(), persistCollapsed()]);
-    await reconcileFromChromeLocked(templateWindows, false);
-    for (const winId of affectedWindowIds) {
-      const targetWin = state.windows.find((w) => w.windowId === winId);
-      if (targetWin) {
-        await syncPhysicalTabProjection(targetWin, undefined, undefined);
+    for (const cw of templateWindows) {
+      if (affectedWindowIds.has(cw.windowId)) {
+        await syncPhysicalTabProjection(cw, undefined, undefined);
       }
     }
+    await reconcileFromChromeLocked(templateWindows, false);
     await saveDurableNow();
     return { ok: true, revision: state.revision };
   }
@@ -2902,6 +2958,11 @@ export function createWorkspaceController(
               return { ok: false, revision: state.revision, error: projRes.error };
             }
 
+            const prunedSource =
+              transfer.movedTabIds.length > 0
+                ? await pruneVanishedChromeGroups(transfer.sourceWindow)
+                : { window: transfer.sourceWindow, bindingsChanged: false };
+
             let collapsedChanged = false;
             for (const expandedId of transfer.expandedNodeIds) {
               if (collapsedNodeIds.delete(expandedId)) collapsedChanged = true;
@@ -2909,7 +2970,7 @@ export function createWorkspaceController(
 
             const baseRevision = state.revision;
             const nextWindows = state.windows.map((w) => {
-              if (w.windowId === transfer.sourceWindow.windowId) return transfer.sourceWindow;
+              if (w.windowId === prunedSource.window.windowId) return prunedSource.window;
               if (w.windowId === transfer.targetWindow.windowId) return transfer.targetWindow;
               return w;
             });
@@ -2921,6 +2982,7 @@ export function createWorkspaceController(
             };
             const writes: Promise<void>[] = [persistSessionSummary(), saveDurableNow()];
             if (collapsedChanged) writes.push(persistCollapsed());
+            if (prunedSource.bindingsChanged) writes.push(persistBindings());
             await Promise.all(writes);
             broadcastPatch(baseRevision);
             return { ok: true, revision: state.revision };

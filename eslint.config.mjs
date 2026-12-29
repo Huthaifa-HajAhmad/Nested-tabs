@@ -16,6 +16,7 @@ export default tseslint.config(
       'playwright-report/**',
       'mockups/**',
       'public/**',
+      'coverage/**',
     ],
   },
   {
