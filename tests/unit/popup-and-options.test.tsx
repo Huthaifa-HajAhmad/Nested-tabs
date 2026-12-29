@@ -1,5 +1,8 @@
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { DiagnosticRecord } from '../../src/core/diagnostics';
+import type { CommandResult } from '../../src/core/protocol';
 import { DEFAULT_PREFERENCES } from '../../src/core/schemas';
 import { MAX_IMPORT_JSON_BYTES } from '../../src/core/snapshots';
 import type { WorkspaceState } from '../../src/core/types';
@@ -69,7 +72,16 @@ function makeSampleState(): WorkspaceState {
         windowId: 1,
         focused: true,
         pinnedTabs: [
-          { nodeId: 'p-1', tabId: 1, title: 'Mail', url: 'https://mail.example', active: false, audible: false, muted: false, discarded: false },
+          {
+            nodeId: 'p-1',
+            tabId: 1,
+            title: 'Mail',
+            url: 'https://mail.example',
+            active: false,
+            audible: false,
+            muted: false,
+            discarded: false,
+          },
         ],
         groups: [
           {
@@ -467,7 +479,9 @@ describe('OptionsApp', () => {
     const renameInput = screen.getByRole('textbox', { name: /rename folder/i });
     fireEvent.change(renameInput, { target: { value: 'Temp' } });
     fireEvent.keyDown(renameInput, { key: 'Escape' });
-    expect(mock.sendCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'renameFolder' }));
+    expect(mock.sendCommand).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'renameFolder' }),
+    );
 
     // Inline rename folder: Enter commits renameFolder
     fireEvent.click(screen.getByRole('button', { name: /rename lit review/i }));
@@ -518,8 +532,22 @@ describe('OptionsApp', () => {
   it('disables recovery Restore button while in-flight, displays (1 of 2), and uses distinct Options labels', async () => {
     const state = makeSampleState();
     state.recoverySnapshots = [
-      { id: 's-1', createdAt: 1700000002000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 4, folderCount: 1 },
-      { id: 's-2', createdAt: 1700000001000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 2, folderCount: 0 },
+      {
+        id: 's-1',
+        createdAt: 1700000002000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 4,
+        folderCount: 1,
+      },
+      {
+        id: 's-2',
+        createdAt: 1700000001000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 2,
+        folderCount: 0,
+      },
     ];
     let resolveCmd!: () => void;
     const mock = createMockStore(state);
@@ -629,7 +657,12 @@ describe('OptionsApp', () => {
     unmount();
 
     const enabledState = makeSampleState();
-    enabledState.undoSummary = { canUndo: true, canRedo: true, undoLabel: 'Move item', redoLabel: 'Move item' };
+    enabledState.undoSummary = {
+      canUndo: true,
+      canRedo: true,
+      undoLabel: 'Move item',
+      redoLabel: 'Move item',
+    };
     const enabledMock = createMockStore(enabledState);
     render(<PopupApp store={enabledMock.store} currentWindowId={1} />);
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true, altKey: true });
@@ -956,8 +989,24 @@ describe('OptionsApp', () => {
       ungrouped: [],
     });
     state.recoverySnapshots = [
-      { id: 'man-1', createdAt: 100, reason: 'manual', label: 'My Save', windowCount: 1, tabCount: 3, folderCount: 1 },
-      { id: 'imp-1', createdAt: 90, reason: 'imported', label: 'Imported', windowCount: 1, tabCount: 2, folderCount: 0 },
+      {
+        id: 'man-1',
+        createdAt: 100,
+        reason: 'manual',
+        label: 'My Save',
+        windowCount: 1,
+        tabCount: 3,
+        folderCount: 1,
+      },
+      {
+        id: 'imp-1',
+        createdAt: 90,
+        reason: 'imported',
+        label: 'Imported',
+        windowCount: 1,
+        tabCount: 2,
+        folderCount: 0,
+      },
     ];
     const mock = createMockStore(state);
     const { rerender } = render(<PopupApp store={mock.store} currentWindowId={1} />);
@@ -970,7 +1019,14 @@ describe('OptionsApp', () => {
       ...state,
       recoverySnapshots: [
         ...state.recoverySnapshots,
-        { id: 'auto-1', createdAt: 80, reason: 'ambiguous_restart' as const, windowCount: 1, tabCount: 4, folderCount: 1 },
+        {
+          id: 'auto-1',
+          createdAt: 80,
+          reason: 'ambiguous_restart' as const,
+          windowCount: 1,
+          tabCount: 4,
+          folderCount: 1,
+        },
       ],
     };
     const mock2 = createMockStore(withAuto);
@@ -1019,14 +1075,42 @@ describe('OptionsApp', () => {
   it('renders live Decision Studio Snapshots panel with skip link, scrubbing toggle, export/import, and reusable snapshot actions', async () => {
     const state = makeSampleState();
     state.recoverySnapshots = [
-      { id: 'm-1', createdAt: 1700000000000, reason: 'manual', label: 'Release v1', scrubbedQueryParams: true, windowCount: 1, tabCount: 4, folderCount: 1 },
-      { id: 'i-1', createdAt: 1699999990000, reason: 'imported', label: 'Shared Setup', windowCount: 1, tabCount: 2, folderCount: 0 },
-      { id: 'a-1', createdAt: 1699999980000, reason: 'ambiguous_restart', windowCount: 1, tabCount: 3, folderCount: 1 },
+      {
+        id: 'm-1',
+        createdAt: 1700000000000,
+        reason: 'manual',
+        label: 'Release v1',
+        scrubbedQueryParams: true,
+        windowCount: 1,
+        tabCount: 4,
+        folderCount: 1,
+      },
+      {
+        id: 'i-1',
+        createdAt: 1699999990000,
+        reason: 'imported',
+        label: 'Shared Setup',
+        windowCount: 1,
+        tabCount: 2,
+        folderCount: 0,
+      },
+      {
+        id: 'a-1',
+        createdAt: 1699999980000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 3,
+        folderCount: 1,
+      },
     ];
     const mock = createMockStore(state);
     mock.sendCommand.mockImplementation(async (cmd) => {
       if (cmd.type === 'exportSnapshotJson') {
-        return { ok: true, revision: 3, exportedJson: '{"format":"nested-tabs-snapshot","version":1}' };
+        return {
+          ok: true,
+          revision: 3,
+          exportedJson: '{"format":"nested-tabs-snapshot","version":1}',
+        };
       }
       return { ok: true, revision: 3, snapshotId: 'new-1' };
     });
@@ -1040,7 +1124,9 @@ describe('OptionsApp', () => {
     fireEvent.click(screen.getByRole('tab', { name: /tree/i }));
     const treePanel = document.getElementById('studio-panel-tree')!;
     expect(treePanel).toHaveAttribute('tabindex', '-1');
-    expect(within(treePanel).getAllByRole('button', { name: /^Dismiss snapshot/i })).toHaveLength(1);
+    expect(within(treePanel).getAllByRole('button', { name: /^Dismiss snapshot/i })).toHaveLength(
+      1,
+    );
     expect(within(treePanel).getByText(/3 tabs/i)).toBeInTheDocument();
     expect(within(treePanel).queryByText(/4 tabs/i)).not.toBeInTheDocument();
     expect(within(treePanel).queryByText(/2 tabs/i)).not.toBeInTheDocument();
@@ -1189,8 +1275,12 @@ describe('OptionsApp', () => {
     });
 
     // Hides when searching
-    fireEvent.change(screen.getByLabelText(/search tabs or groups/i), { target: { value: 'valibot' } });
-    expect(screen.queryByRole('region', { name: /assisted grouping suggestions/i })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/search tabs or groups/i), {
+      target: { value: 'valibot' },
+    });
+    expect(
+      screen.queryByRole('region', { name: /assisted grouping suggestions/i }),
+    ).not.toBeInTheDocument();
 
     // Hides when grouping mode is manual
     fireEvent.change(screen.getByLabelText(/search tabs or groups/i), { target: { value: '' } });
@@ -1203,7 +1293,9 @@ describe('OptionsApp', () => {
     };
     const mockManual = createMockStore(manualState);
     rerender(<PopupApp store={mockManual.store} currentWindowId={1} />);
-    expect(screen.queryByRole('region', { name: /assisted grouping suggestions/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: /assisted grouping suggestions/i }),
+    ).not.toBeInTheDocument();
   });
 
   it('renders graduated Decision Studio Decision Control panel with mode switch, sliders, signal table, and pending suggestions', async () => {
@@ -1249,7 +1341,9 @@ describe('OptionsApp', () => {
     });
 
     // Updating auto threshold below suggest threshold clamps suggestThreshold
-    fireEvent.change(within(panel).getByLabelText(/auto-assign score gate/i), { target: { value: '55' } });
+    fireEvent.change(within(panel).getByLabelText(/auto-assign score gate/i), {
+      target: { value: '55' },
+    });
     expect(mock.sendCommand).toHaveBeenCalledWith({
       type: 'updatePreferences',
       patch: { grouping: { autoThreshold: 55 } },
@@ -1267,7 +1361,10 @@ describe('OptionsApp', () => {
     // Accept / Dismiss buttons disable while command is in flight
     let resolveAccept!: (v: { ok: true; revision: number }) => void;
     mock.sendCommand.mockImplementationOnce(
-      () => new Promise((resolve) => { resolveAccept = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolveAccept = resolve;
+        }),
     );
     const acceptBtn = within(panel).getByRole('button', { name: /^Accept Issue #51/i });
     const dismissBtn = within(panel).getByRole('button', { name: /^Dismiss Issue #51/i });
@@ -1371,8 +1468,12 @@ describe('OptionsApp', () => {
       patch: { grouping: { mode: 'auto' } },
     });
     expect(within(controlPanel).getByLabelText(/navigation settle debounce/i)).toBeInTheDocument();
-    expect(within(controlPanel).getByRole('switch', { name: /enable idle tab discard/i })).toBeInTheDocument();
-    expect(within(controlPanel).getByRole('switch', { name: /show duplicate url badges/i })).toBeInTheDocument();
+    expect(
+      within(controlPanel).getByRole('switch', { name: /enable idle tab discard/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(controlPanel).getByRole('switch', { name: /show duplicate url badges/i }),
+    ).toBeInTheDocument();
 
     // Simulator panel graduated (zero Planned for v1.2)
     fireEvent.click(screen.getByRole('tab', { name: /simulator/i }));
@@ -1394,13 +1495,31 @@ describe('OptionsApp', () => {
     await act(async () => {
       fireEvent.click(within(simPanel).getByRole('button', { name: /evaluate url/i }));
     });
-    expect(within(simPanel).queryByRole('region', { name: /simulation result/i })).not.toBeInTheDocument();
+    expect(
+      within(simPanel).queryByRole('region', { name: /simulation result/i }),
+    ).not.toBeInTheDocument();
 
     // Multiple Rule Promotions rows expose unique accessible names
     const promoState = makeSampleState();
     promoState.rulePromotions = [
-      { id: 'promo:1', pattern: 'figma.com/*', groupTitle: 'Design', color: 'pink', accepted: 5, rejected: 0, ratio: 0.78 },
-      { id: 'promo:2', pattern: 'linear.app/*', groupTitle: 'Product', color: 'purple', accepted: 6, rejected: 0, ratio: 0.8 },
+      {
+        id: 'promo:1',
+        pattern: 'figma.com/*',
+        groupTitle: 'Design',
+        color: 'pink',
+        accepted: 5,
+        rejected: 0,
+        ratio: 0.78,
+      },
+      {
+        id: 'promo:2',
+        pattern: 'linear.app/*',
+        groupTitle: 'Product',
+        color: 'purple',
+        accepted: 6,
+        rejected: 0,
+        ratio: 0.8,
+      },
     ];
     const promoMock = createMockStore(promoState);
     const { container: promoContainer } = render(<OptionsApp store={promoMock.store} />);
@@ -1409,13 +1528,19 @@ describe('OptionsApp', () => {
       within(promoContainer).getByRole('button', { name: 'Promote to Rule: figma.com/* → Design' }),
     ).toBeInTheDocument();
     expect(
-      within(promoContainer).getByRole('button', { name: 'Promote to Rule: linear.app/* → Product' }),
+      within(promoContainer).getByRole('button', {
+        name: 'Promote to Rule: linear.app/* → Product',
+      }),
     ).toBeInTheDocument();
     expect(
-      within(promoContainer).getByRole('button', { name: 'Dismiss promotion figma.com/* → Design' }),
+      within(promoContainer).getByRole('button', {
+        name: 'Dismiss promotion figma.com/* → Design',
+      }),
     ).toBeInTheDocument();
     expect(
-      within(promoContainer).getByRole('button', { name: 'Dismiss promotion linear.app/* → Product' }),
+      within(promoContainer).getByRole('button', {
+        name: 'Dismiss promotion linear.app/* → Product',
+      }),
     ).toBeInTheDocument();
   });
 
@@ -1584,5 +1709,203 @@ describe('OptionsApp', () => {
     });
     expect(within(badSection).getByText('unknown')).toBeInTheDocument();
     expect(within(badSection).queryByText(/bad\.example/i)).not.toBeInTheDocument();
+  });
+
+  it('preserves rule, simulator, and snapshot drafts across tab switches', () => {
+    const mock = createMockStore(makeSampleState());
+    const { container } = render(<OptionsApp store={mock.store} />);
+
+    // Grouping Rules drafts
+    fireEvent.click(within(container).getByRole('tab', { name: /grouping rules/i }));
+    fireEvent.change(within(container).getByLabelText(/rule url pattern/i), {
+      target: { value: 'docs.example/*' },
+    });
+    fireEvent.change(within(container).getByLabelText(/target group or folder/i), {
+      target: { value: 'Docs › Spec' },
+    });
+    fireEvent.change(within(container).getByLabelText(/test url against rules/i), {
+      target: { value: 'https://docs.example/guide' },
+    });
+
+    // Simulator draft
+    fireEvent.click(within(container).getByRole('tab', { name: /simulator/i }));
+    fireEvent.change(within(container).getByLabelText(/candidate url/i), {
+      target: { value: 'https://custom.example/work/42' },
+    });
+
+    // Snapshots drafts & switch toggles
+    fireEvent.click(within(container).getByRole('tab', { name: /snapshots/i }));
+    fireEvent.change(within(container).getByLabelText(/snapshot label/i), {
+      target: { value: 'Before Refactor' },
+    });
+    fireEvent.change(within(container).getByLabelText(/snapshot json payload/i), {
+      target: { value: '{"format":"nested-tabs-snapshot","version":1}' },
+    });
+    fireEvent.click(within(container).getByRole('switch', { name: /scrub url query parameters/i }));
+    fireEvent.click(
+      within(container).getByRole('switch', { name: /include grouping rules on export/i }),
+    );
+
+    // Switch away to Appearance and verify every draft survived unmount/remount
+    fireEvent.click(within(container).getByRole('tab', { name: /appearance/i }));
+
+    fireEvent.click(within(container).getByRole('tab', { name: /grouping rules/i }));
+    expect(within(container).getByLabelText(/rule url pattern/i)).toHaveValue('docs.example/*');
+    expect(within(container).getByLabelText(/target group or folder/i)).toHaveValue('Docs › Spec');
+    expect(within(container).getByLabelText(/test url against rules/i)).toHaveValue(
+      'https://docs.example/guide',
+    );
+
+    fireEvent.click(within(container).getByRole('tab', { name: /simulator/i }));
+    expect(within(container).getByLabelText(/candidate url/i)).toHaveValue(
+      'https://custom.example/work/42',
+    );
+
+    fireEvent.click(within(container).getByRole('tab', { name: /snapshots/i }));
+    expect(within(container).getByLabelText(/snapshot label/i)).toHaveValue('Before Refactor');
+    expect(within(container).getByLabelText(/snapshot json payload/i)).toHaveValue(
+      '{"format":"nested-tabs-snapshot","version":1}',
+    );
+    expect(
+      within(container).getByRole('switch', { name: /scrub url query parameters/i }),
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      within(container).getByRole('switch', { name: /include grouping rules on export/i }),
+    ).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('ignores stale out-of-order diagnostics responses under StrictMode', async () => {
+    const deferred: Array<(records: DiagnosticRecord[]) => void> = [];
+    const mock = createMockStore(makeSampleState());
+    mock.getDiagnostics.mockImplementation(
+      () =>
+        new Promise<DiagnosticRecord[]>((resolve) => {
+          deferred.push(resolve);
+        }),
+    );
+
+    const { container } = render(
+      <StrictMode>
+        <OptionsApp store={mock.store} />
+      </StrictMode>,
+    );
+
+    // 1. Exercise effect cleanup (`cancelled = true`) while reqId is still current
+    fireEvent.click(within(container).getByRole('tab', { name: /tree & worker/i }));
+    expect(deferred).toHaveLength(1);
+    const initialCancelled = deferred.shift()!;
+
+    fireEvent.click(within(container).getByRole('tab', { name: /appearance/i }));
+    await act(async () => {
+      initialCancelled([{ seq: 5, tsSec: 1_798_539_050, kind: 'sw.hydrate', outcome: 'warm' }]);
+    });
+
+    fireEvent.click(within(container).getByRole('tab', { name: /tree & worker/i }));
+    const section = within(container).getByRole('region', { name: /session diagnostics/i });
+    expect(within(section).queryByText('5')).not.toBeInTheDocument();
+    expect(deferred).toHaveLength(1);
+    const secondInitial = deferred.shift()!;
+
+    // 2. Exercise sequence race (`reqId !== diagReqSeqRef.current`): Refresh (seq 20) beats seq 10
+    fireEvent.click(within(section).getByRole('button', { name: /^refresh$/i }));
+    expect(deferred).toHaveLength(1);
+    const refreshResolver = deferred.shift()!;
+
+    await act(async () => {
+      refreshResolver([
+        { seq: 20, tsSec: 1_798_539_200, kind: 'sw.command', outcome: 'ok', command: 'resync' },
+      ]);
+    });
+    expect(within(section).getByText('20')).toBeInTheDocument();
+
+    await act(async () => {
+      secondInitial([
+        { seq: 10, tsSec: 1_798_539_100, kind: 'sw.hydrate', outcome: 'cold_recovery' },
+      ]);
+    });
+    expect(within(section).getByText('20')).toBeInTheDocument();
+    expect(within(section).queryByText('10')).not.toBeInTheDocument();
+  });
+
+  it('shares one recovery busy guard across Tree & Worker and Snapshots panels', async () => {
+    let resolveRestore!: (result: CommandResult) => void;
+    const sample = makeSampleState();
+    sample.recoverySnapshots = [
+      {
+        id: 'rec-shared-1',
+        createdAt: 1_700_000_000_000,
+        reason: 'ambiguous_restart',
+        windowCount: 1,
+        tabCount: 3,
+        folderCount: 1,
+        label: 'Restart Backup',
+      },
+    ];
+    const mock = createMockStore(sample);
+    mock.sendCommand.mockImplementation((cmd) => {
+      if (cmd.type === 'restoreRecoverySnapshot') {
+        return new Promise<CommandResult>((resolve) => {
+          resolveRestore = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, revision: 2 });
+    });
+
+    const { container } = render(<OptionsApp store={mock.store} />);
+    await act(async () => {
+      fireEvent.click(within(container).getByRole('tab', { name: /tree & worker/i }));
+    });
+    fireEvent.click(within(container).getByRole('button', { name: /restore snapshot 1/i }));
+
+    fireEvent.click(within(container).getByRole('tab', { name: /snapshots/i }));
+    const restoreBtn = within(container).getByRole('button', { name: 'Restore Restart Backup' });
+    const deleteBtn = within(container).getByRole('button', { name: 'Delete Restart Backup' });
+    expect(restoreBtn).toBeDisabled();
+    expect(deleteBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveRestore({ ok: true, revision: 2 });
+    });
+    expect(restoreBtn).not.toBeDisabled();
+    expect(deleteBtn).not.toBeDisabled();
+  });
+
+  it('retains snapshot import completion status after switching tabs while in flight', async () => {
+    let resolveImport!: (result: CommandResult) => void;
+    const mock = createMockStore(makeSampleState());
+    mock.sendCommand.mockImplementation((cmd) => {
+      if (cmd.type === 'importSnapshotJson') {
+        return new Promise<CommandResult>((resolve) => {
+          resolveImport = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, revision: 2 });
+    });
+
+    const { container } = render(<OptionsApp store={mock.store} />);
+    fireEvent.click(within(container).getByRole('tab', { name: /snapshots/i }));
+    fireEvent.change(within(container).getByLabelText(/snapshot json payload/i), {
+      target: { value: '{"format":"nested-tabs-snapshot","version":1,"windows":[]}' },
+    });
+    fireEvent.click(within(container).getByRole('button', { name: /import snapshot/i }));
+
+    // Leave Snapshots while import command is still in flight
+    fireEvent.click(within(container).getByRole('tab', { name: /appearance/i }));
+    await act(async () => {
+      resolveImport({ ok: true, revision: 2 });
+    });
+
+    fireEvent.click(within(container).getByRole('tab', { name: /snapshots/i }));
+    expect(within(container).getByRole('status')).toHaveTextContent(
+      'Imported snapshot into IndexedDB.',
+    );
+    expect(within(container).getByLabelText(/snapshot json payload/i)).toHaveValue('');
+    expect(mock.sendCommand).toHaveBeenCalledTimes(1);
+    expect(mock.sendCommand).toHaveBeenCalledWith({
+      type: 'importSnapshotJson',
+      json: '{"format":"nested-tabs-snapshot","version":1,"windows":[]}',
+      scrubQueryParams: false,
+      importRules: true,
+    });
   });
 });
