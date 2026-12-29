@@ -3616,7 +3616,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     });
     // Add parent tab 20 + child tab 21 (audible!) nested inside 20 via opener link
     fake4.tabs.push(
-      { id: 20, windowId: 1, index: 1, title: 'Parent Issue', url: 'https://github.com/acme/repo/issues/20', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      { id: 20, windowId: 1, index: 1, title: 'Dev Parent Issue', url: 'https://github.com/acme/repo/issues/20', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
       { id: 21, windowId: 1, index: 2, title: 'Audio Child', url: 'https://example.com/audio', pinned: false, active: false, groupId: -1, audible: true, muted: false, discarded: false },
     );
     c4.handleExternalEvent({ type: 'tabs.created' });
@@ -3633,7 +3633,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
       id: 30,
       windowId: 1,
       index: 3,
-      title: 'Issue 30',
+      title: 'Dev Issue 30',
       url: 'https://github.com/acme/repo/issues/30',
       pinned: false,
       active: false,

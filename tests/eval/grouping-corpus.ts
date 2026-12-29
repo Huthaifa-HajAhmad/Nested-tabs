@@ -567,7 +567,7 @@ const ASSISTED_SUGGEST_CASES: EvalSessionCase[] = [
   {
     id: 'sug-01',
     category: 'assisted-suggest',
-    description: 'Independent GitHub repo match without opener lands in suggest band (65)',
+    description: 'Independent GitHub repo match without opener lands in suggest band (55)',
     window: makeWindow(
       [
         makeGroup(10, 'Frontend', 'blue', [
@@ -595,7 +595,7 @@ const ASSISTED_SUGGEST_CASES: EvalSessionCase[] = [
   {
     id: 'sug-03',
     category: 'assisted-suggest',
-    description: 'Independent Jira ticket key without opener lands in suggest band (60)',
+    description: 'Independent Jira ticket key without opener lands in suggest band (50)',
     window: makeWindow(
       [
         makeGroup(10, 'Sprint', 'green', [
@@ -738,7 +738,7 @@ const ASSISTED_SUGGEST_CASES: EvalSessionCase[] = [
   {
     id: 'sug-11',
     category: 'assisted-suggest',
-    description: 'Multi-purpose domain (docs.google.com) + opener + lexical + strong affinity (50)',
+    description: 'Multi-purpose domain (docs.google.com) + opener + lexical + strong affinity (45)',
     window: makeWindow(
       [
         makeGroup(10, 'Planning', 'blue', [
@@ -775,7 +775,7 @@ const ASSISTED_SUGGEST_CASES: EvalSessionCase[] = [
     id: 'sug-13',
     category: 'assisted-suggest',
     description:
-      'Competing near-tie groups: workspace+opener+domain+lex (90) vs workspace+domain+lex+affinity (75) -> margin 15 < 20 downgrades to suggest',
+      'Competing near-tie groups: workspace+opener+domain (75) vs workspace+domain+lex+affinity (75) -> margin 0 < 20 downgrades to suggest',
     window: makeWindow(
       [
         makeGroup(10, 'Core Main', 'blue', [

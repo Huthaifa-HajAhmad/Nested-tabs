@@ -193,6 +193,30 @@ const STOPWORDS = new Set([
   'https',
 ]);
 
+const GIT_PATH_STOPWORDS = new Set([
+  'issue',
+  'issues',
+  'pull',
+  'pulls',
+  'blob',
+  'tree',
+  'commit',
+  'commits',
+  'src',
+]);
+
+const GITLAB_EXTRA_PATH_STOPWORDS = new Set(['merge', 'requests']);
+
+const DOCS_GOOGLE_PATH_STOPWORDS = new Set([
+  'document',
+  'spreadsheets',
+  'presentation',
+  'edit',
+  'view',
+]);
+
+const TICKET_PATH_STOPWORDS = new Set(['browse', 'issue', 'issues']);
+
 const TICKET_RE = /\b([A-Z]{2,10})-(\d{1,6})\b/g;
 
 interface CachedUrlFeature {
@@ -262,10 +286,26 @@ function isTransitPathOrQuery(parsed: URL): boolean {
   return false;
 }
 
+function stripExtractedTickets(raw: string): string {
+  TICKET_RE.lastIndex = 0;
+  return raw.replace(TICKET_RE, (full, prefix: string) =>
+    IGNORED_TICKET_PREFIXES.has(prefix) ? full : ' ',
+  );
+}
+
 function getTitleFeature(raw: string): CachedTitleFeature {
   const cached = titleFeatureCache.get(raw);
   if (cached) return cached;
-  const parts = raw.toLowerCase().split(/[^a-z0-9]+/);
+  const ticketKeys: string[] = [];
+  let lexicalSource = raw;
+  if (raw.includes('-')) {
+    const tSeen = new Set<string>();
+    extractTickets(raw, ticketKeys, tSeen);
+    if (ticketKeys.length > 0) {
+      lexicalSource = stripExtractedTickets(raw);
+    }
+  }
+  const parts = lexicalSource.toLowerCase().split(/[^a-z0-9]+/);
   const seen = new Set<string>();
   const tokens: string[] = [];
   for (let i = 0; i < parts.length; i++) {
@@ -276,11 +316,6 @@ function getTitleFeature(raw: string): CachedTitleFeature {
       seen.add(part);
       tokens.push(part);
     }
-  }
-  const ticketKeys: string[] = [];
-  if (raw.includes('-')) {
-    const tSeen = new Set<string>();
-    extractTickets(raw, ticketKeys, tSeen);
   }
   const feat: CachedTitleFeature = { tokens, ticketKeys };
   cacheSet(titleFeatureCache, raw, feat, MAX_TITLE_CACHE);
@@ -327,6 +362,34 @@ function extractUrlWorkspaceKeys(parsed: URL, hostname: string): string[] {
 
   extractTickets(parsed.pathname, out, seen);
   return out;
+}
+
+function extractPathTokens(
+  parsed: URL,
+  hostname: string,
+  workspaceKeys: readonly string[],
+): string[] {
+  const segs = parsed.pathname.split('/').filter(Boolean);
+  const bareHost = hostname.startsWith('www.') ? hostname.slice(4) : hostname;
+  const isGitHost = GIT_HOSTS.has(bareHost);
+  const hasRepoWs = workspaceKeys.some((k) => k.startsWith('repo:'));
+  const hasTicketWs = workspaceKeys.some((k) => k.startsWith('ticket:'));
+  let remaining = segs;
+  if (isGitHost && hasRepoWs) {
+    remaining = segs.slice(2);
+  } else if (bareHost === 'linear.app' && segs[1]?.toLowerCase() === 'issue' && hasTicketWs) {
+    remaining = segs.slice(2);
+  }
+  if (remaining.length === 0) return [];
+  const rawRemaining = remaining.join('/');
+  const cleaned = rawRemaining.includes('-') ? stripExtractedTickets(rawRemaining) : rawRemaining;
+  return tokenizeText(cleaned).filter((tok) => {
+    if (isGitHost && GIT_PATH_STOPWORDS.has(tok)) return false;
+    if (bareHost === 'gitlab.com' && GITLAB_EXTRA_PATH_STOPWORDS.has(tok)) return false;
+    if (bareHost === 'docs.google.com' && DOCS_GOOGLE_PATH_STOPWORDS.has(tok)) return false;
+    if (hasTicketWs && TICKET_PATH_STOPWORDS.has(tok)) return false;
+    return true;
+  });
 }
 
 function analyzeUrl(
@@ -423,7 +486,7 @@ function analyzeUrl(
     const kind = keyKind(workspaceKeys[i]!);
     if (!workspaceKinds.includes(kind)) workspaceKinds.push(kind);
   }
-  const pathTokens = tokenizeText(parsed.pathname);
+  const pathTokens = extractPathTokens(parsed, hostname, workspaceKeys);
 
   const res: CachedUrlFeature = {
     status: 'ready',

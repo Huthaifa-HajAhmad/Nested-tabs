@@ -609,4 +609,370 @@ describe('v1.1 Zero-AI Grouping Intelligence', () => {
     });
     expect(conflictSim.signals.some((s) => s.id === 'conflict' && s.points === -25)).toBe(true);
   });
+
+  it('does not double-count consumed URL workspace-path segments or extracted ticket prefixes as lexical points', () => {
+    const makeNegAffinity = (
+      source: 'workspace' | 'domain',
+      pattern: string,
+      groupTitle: string,
+      color: 'grey' | 'yellow' | 'green',
+    ) => ({
+      key: `${source}|${pattern}|${groupTitle.toLowerCase()}`,
+      source,
+      pattern,
+      groupTitle,
+      color,
+      accepted: 0,
+      rejected: 20,
+      updatedAt: 1,
+    });
+
+    // 1. GitHub owner/repo + /issues + opener with -10 negative affinity -> 35+25+15-10 = 65 (suggest)
+    const ghWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-exp',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Experiments',
+          color: 'grey',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'Sandbox', 'https://github.com/acme/sandbox')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'Draft', 'https://github.com/acme/sandbox/issues/5')],
+    };
+    const ghAffinity = [makeNegAffinity('workspace', 'github.com/acme/sandbox/*', 'Experiments', 'grey')];
+    const ghSug = evaluateWindowSuggestions({
+      window: ghWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: new Map([[100, 11]]),
+      affinityRecords: ghAffinity,
+    });
+    expect(ghSug).toHaveLength(1);
+    expect(ghSug[0]!.score).toBe(65);
+    expect(ghSug[0]!.band).toBe('suggest');
+    expect(ghSug[0]!.signals.some((s) => s.id === 'lexical')).toBe(false);
+    const ghSim = simulateUrlDecision({
+      url: 'https://github.com/acme/sandbox/issues/5',
+      title: 'Draft',
+      openerTabId: 11,
+      window: ghWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      affinityRecords: ghAffinity,
+    });
+    expect(ghSim.verdict).toBe('suggest');
+    expect(ghSim.score).toBe(65);
+
+    // 2. Linear /<org>/issue/<TICKET> + opener with -10 negative affinity -> 35+25+15-10 = 65 (suggest)
+    const linWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-tri',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Triage',
+          color: 'yellow',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'TRI-1 Inbox', 'https://linear.app/acme/issue/TRI-1')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'Followup', 'https://linear.app/acme/issue/TRI-2')],
+    };
+    const linAffinity = [makeNegAffinity('domain', 'linear.app/*', 'Triage', 'yellow')];
+    const linSug = evaluateWindowSuggestions({
+      window: linWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: new Map([[100, 11]]),
+      affinityRecords: linAffinity,
+    });
+    expect(linSug).toHaveLength(1);
+    expect(linSug[0]!.score).toBe(65);
+    expect(linSug[0]!.band).toBe('suggest');
+    expect(linSug[0]!.signals.some((s) => s.id === 'lexical')).toBe(false);
+    const linSim = simulateUrlDecision({
+      url: 'https://linear.app/acme/issue/TRI-2',
+      title: 'Followup',
+      openerTabId: 11,
+      window: linWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      affinityRecords: linAffinity,
+    });
+    expect(linSim.verdict).toBe('suggest');
+    expect(linSim.score).toBe(65);
+
+    // 3. GitHub repo without opener + -10 negative affinity -> 35+15-10 = 40 < 45 (abstain / no-action)
+    const legacyWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-old',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Old Repo',
+          color: 'grey',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'Code', 'https://github.com/acme/legacy')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'Issues', 'https://github.com/acme/legacy/issues')],
+    };
+    const legacyAffinity = [makeNegAffinity('workspace', 'github.com/acme/legacy/*', 'Old Repo', 'grey')];
+    expect(
+      evaluateWindowSuggestions({
+        window: legacyWin,
+        settings: DEFAULT_GROUPING,
+        extractDomain: extractRegistrableDomainWithTldts,
+        domainExtractorTag: 'tldts',
+        affinityRecords: legacyAffinity,
+      }),
+    ).toEqual([]);
+    const legacySim = simulateUrlDecision({
+      url: 'https://github.com/acme/legacy/issues',
+      title: 'Issues',
+      window: legacyWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      affinityRecords: legacyAffinity,
+    });
+    expect(legacySim.verdict).toBe('no-action');
+    expect(legacySim.score).toBe(40);
+
+    // 4. Jira /browse/<TICKET> and non-ignored title tickets (PAY-104, BILL-19) do not add lexical points
+    const jiraWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-jira',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Sprint',
+          color: 'green',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'PAY-104 Alpha', 'https://acme.atlassian.net/browse/PAY-104')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'PAY-209 Beta', 'https://acme.atlassian.net/browse/PAY-209')],
+    };
+    const jiraSug = evaluateWindowSuggestions({
+      window: jiraWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(jiraSug).toHaveLength(1);
+    expect(jiraSug[0]!.score).toBe(50);
+    expect(jiraSug[0]!.signals.some((s) => s.id === 'lexical')).toBe(false);
+
+    const titleTicketWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-bill',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Finance',
+          color: 'red',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'BILL-19 Alpha', 'https://tracker.acme.test/item/1')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'BILL-88 Beta', 'https://tracker.acme.test/entry/2')],
+    };
+    const titleTicketSug = evaluateWindowSuggestions({
+      window: titleTicketWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(titleTicketSug).toHaveLength(1);
+    expect(titleTicketSug[0]!.score).toBe(50);
+    expect(titleTicketSug[0]!.signals.some((s) => s.id === 'lexical')).toBe(false);
+
+    // 5. Genuine subpath tokens (crawler) and ignored acronym tokens (UTF-8) remain intact
+    const folderWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-search',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Search',
+          color: 'cyan',
+          collapsed: false,
+          shared: false,
+          children: [
+            makeTab(13, 'Overview', 'https://github.com/acme/search'),
+            {
+              nodeId: 'fld-idx',
+              kind: 'folder',
+              title: 'Indexing',
+              collapsed: false,
+              children: [
+                makeTab(11, 'Schema', 'https://github.com/acme/search/blob/main/crawler/schema.ts'),
+              ],
+            },
+            {
+              nodeId: 'fld-ui',
+              kind: 'folder',
+              title: 'Query UI',
+              collapsed: false,
+              children: [
+                makeTab(12, 'Box', 'https://github.com/acme/search/blob/main/ui/box.tsx'),
+              ],
+            },
+          ],
+        },
+      ],
+      ungrouped: [
+        makeTab(100, 'Pipeline', 'https://github.com/acme/search/blob/main/crawler/pipeline.ts'),
+      ],
+    };
+    const folderSug = evaluateWindowSuggestions({
+      window: folderWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: new Map([[100, 13]]),
+    });
+    expect(folderSug).toHaveLength(1);
+    expect(folderSug[0]!.targetFolderTitle).toBe('Indexing');
+
+    const utfWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-enc',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Encoding',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(1, 'UTF-8 Specification', 'https://docs.acme.test/a')],
+        },
+      ],
+      ungrouped: [makeTab(2, 'UTF-8 Reference', 'https://docs.acme.test/b')],
+    };
+    const utfSug = evaluateWindowSuggestions({
+      window: utfWin,
+      settings: { ...DEFAULT_GROUPING, suggestThreshold: 0 },
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(utfSug).toHaveLength(1);
+    expect(utfSug[0]!.signals.some((s) => s.id === 'lexical' && s.points === 5)).toBe(true);
+
+    // 6. GitLab /-/merge_requests/ with -10 negative affinity stays in suggest (65), not would-auto (75)
+    const glWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-infra',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Infra',
+          color: 'green',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(11, 'Setup', 'https://gitlab.com/acme/infra/-/merge_requests/1')],
+        },
+      ],
+      ungrouped: [makeTab(100, 'Followup', 'https://gitlab.com/acme/infra/-/merge_requests/2')],
+    };
+    const glAffinity = [makeNegAffinity('workspace', 'gitlab.com/acme/infra/*', 'Infra', 'green')];
+    const glSug = evaluateWindowSuggestions({
+      window: glWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: new Map([[100, 11]]),
+      affinityRecords: glAffinity,
+    });
+    expect(glSug).toHaveLength(1);
+    expect(glSug[0]!.score).toBe(65);
+    expect(glSug[0]!.band).toBe('suggest');
+    expect(glSug[0]!.signals.some((s) => s.id === 'lexical')).toBe(false);
+    const glSim = simulateUrlDecision({
+      url: 'https://gitlab.com/acme/infra/-/merge_requests/2',
+      title: 'Followup',
+      openerTabId: 11,
+      window: glWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      affinityRecords: glAffinity,
+    });
+    expect(glSim.verdict).toBe('suggest');
+    expect(glSim.score).toBe(65);
+
+    // 7. Non-Docs / non-Git hosts preserve document, spreadsheets, and src path tokens (+5 lexical)
+    for (const [grpUrl, candUrl] of [
+      ['https://wiki.acme.test/document/onboarding', 'https://wiki.acme.test/document/checklist'],
+      ['https://files.acme.test/spreadsheets/q1', 'https://files.acme.test/spreadsheets/q2'],
+      ['https://code.acme.test/src/alpha', 'https://code.acme.test/src/beta'],
+    ] as const) {
+      const scopedWin: WindowTreeSnapshot = {
+        windowId: 1,
+        focused: true,
+        pinnedTabs: [],
+        groups: [
+          {
+            nodeId: 'g-docs',
+            kind: 'group',
+            chromeGroupId: 10,
+            title: 'Reference',
+            color: 'blue',
+            collapsed: false,
+            shared: false,
+            children: [makeTab(1, 'Alpha', grpUrl)],
+          },
+        ],
+        ungrouped: [makeTab(2, 'Beta', candUrl)],
+      };
+      const scopedSug = evaluateWindowSuggestions({
+        window: scopedWin,
+        settings: { ...DEFAULT_GROUPING, suggestThreshold: 0 },
+        extractDomain: extractRegistrableDomainWithTldts,
+        domainExtractorTag: 'tldts',
+      });
+      expect(scopedSug, `${grpUrl} vs ${candUrl}`).toHaveLength(1);
+      expect(
+        scopedSug[0]!.signals.some((s) => s.id === 'lexical' && s.points === 5),
+        `${grpUrl} vs ${candUrl} should preserve +5 lexical`,
+      ).toBe(true);
+    }
+  });
 });

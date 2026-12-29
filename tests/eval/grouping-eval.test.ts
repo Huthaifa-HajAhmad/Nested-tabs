@@ -148,16 +148,16 @@ describe('Offline Zero-AI Grouping Eval harness', () => {
     expect(report.sharedGroupTargetViolationCount).toBe(0);
     expect(report.simulateParityMismatches).toBe(0);
 
-    // Monotonic v1.2 baseline floors. Three known gaps remain documented rather than hidden:
-    // sug-09 (score 75), sug-10 (score 80), and amb-12 (score 50) show URL workspace-path tokens
-    // double-counting as +10..+15 lexical points, neutralizing -10 explicit negative affinity.
-    expect(report.autoPrecision).toBeGreaterThanOrEqual(24 / 26);
+    // v1.2.1: consumed URL workspace-path tokens and extracted ticket prefixes no longer double-count
+    // as lexical points on top of +35 structured workspace, resolving sug-09, sug-10, and amb-12.
+    expect(report.autoPrecision).toBe(1);
     expect(report.autoRecall).toBe(1);
     expect(report.autoCoverage).toBeGreaterThanOrEqual(24 / 38);
-    expect(report.falseAutoCount).toBeLessThanOrEqual(2);
-    expect(report.actionablePrecision).toBeGreaterThanOrEqual(38 / 39);
+    expect(report.falseAutoCount).toBe(0);
+    expect(report.actionablePrecision).toBe(1);
     expect(report.actionableRecall).toBe(1);
-    expect(report.abstainAccuracy).toBeGreaterThanOrEqual(33 / 34);
+    expect(report.abstainAccuracy).toBe(1);
+    expect(report.mismatches).toEqual([]);
   });
 
   it('produces deeply identical reports across consecutive runs (deterministic)', () => {
