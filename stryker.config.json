@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "vitest.mutation.config.ts",
+    "related": true
+  },
+  "mutate": ["src/core/lis.ts", "src/core/dnd.ts", "src/core/focus.ts", "src/core/url-policy.ts"],
+  "concurrency": 2,
+  "ignoreStatic": false,
+  "timeoutMS": 5000,
+  "reporters": ["progress", "clear-text", "html", "json"],
+  "thresholds": {
+    "break": null
+  }
+}

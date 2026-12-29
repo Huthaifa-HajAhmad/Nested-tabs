@@ -382,6 +382,8 @@ describe('url-policy helpers', () => {
     expect(isProtectedOrNonHttpProtocol('about:')).toBe(true);
     expect(isProtectedOrNonHttpProtocol('file:')).toBe(true);
     expect(isProtectedOrNonHttpProtocol('data:')).toBe(true);
+    expect(isProtectedOrNonHttpProtocol('ftp:')).toBe(true);
+    expect(isProtectedOrNonHttpProtocol('javascript:')).toBe(true);
     expect(isProtectedOrNonHttpProtocol('http:')).toBe(false);
     expect(isProtectedOrNonHttpProtocol('https:')).toBe(false);
   });
@@ -400,7 +402,10 @@ describe('url-policy helpers', () => {
     expect(DEFERRED_OAUTH_HOSTS).toHaveLength(7);
     expect(isDeferredOAuthHost('sso.example.com')).toBe(true);
     expect(isDeferredOAuthHost('login.live.com')).toBe(true);
+    expect(isDeferredOAuthHost('sub.login.live.com')).toBe(true);
     expect(isDeferredOAuthHost('accounts.google.com')).toBe(true);
+    expect(isDeferredOAuthHost('accounts.google.com.evil.com')).toBe(false);
+    expect(isDeferredOAuthHost('.accounts.google.com.evil.com')).toBe(false);
     expect(isDeferredOAuthHost('github.com')).toBe(false);
   });
 

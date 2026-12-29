@@ -12,6 +12,7 @@ npm run knip            # unused files, dependencies, and exports check
 npm run format:check -- <paths>  # Prettier check (target specific files for incremental checks)
 npm run eval            # offline zero-AI grouping eval suite (72 anonymized sessions)
 npm run bench           # isolated 500-tab warm scoring benchmark (p95 < 2 ms)
+npm run mutation        # Stryker mutation testing baseline (src/core/{lis,dnd,focus,url-policy}.ts)
 npm run test:e2e        # Playwright unpacked MV3 Chromium persistent-context tests
 npm run generate:icons  # regenerate deterministic public/icons/*.png (use --check to verify)
 ```

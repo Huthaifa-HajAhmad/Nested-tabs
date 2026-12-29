@@ -17,6 +17,8 @@ export default tseslint.config(
       'mockups/**',
       'public/**',
       'coverage/**',
+      'reports/**',
+      '.stryker-tmp/**',
     ],
   },
   {

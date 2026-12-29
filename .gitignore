@@ -4,4 +4,6 @@ test-results/
 playwright-report/
 .vite/
 coverage/
+reports/
+.stryker-tmp/
 *.tsbuildinfo

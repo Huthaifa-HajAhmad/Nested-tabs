@@ -70,7 +70,9 @@ describe('Focus Mode pure planning', () => {
         kind: 'folder',
         title: 'Papers',
         collapsed: false,
-        children: [makeTab('t-p', 2, { children: [makeTab('t-c', 3, { children: [deepActive] })] })],
+        children: [
+          makeTab('t-p', 2, { children: [makeTab('t-c', 3, { children: [deepActive] })] }),
+        ],
       },
     ]);
     const winGroup: WindowTreeSnapshot = {
@@ -125,9 +127,7 @@ describe('Focus Mode pure planning', () => {
   });
 
   it('detects splitViewId tabs recursively at any depth and ignores -1', () => {
-    const clean = makeGroup('g-clean', 1, 'Clean', [
-      makeTab('t-1', 1, { splitViewId: -1 }),
-    ]);
+    const clean = makeGroup('g-clean', 1, 'Clean', [makeTab('t-1', 1, { splitViewId: -1 })]);
     expect(groupHasSplitViewTab(clean)).toBe(false);
 
     const nestedSplit = makeGroup('g-split', 2, 'Split', [
@@ -157,15 +157,21 @@ describe('Focus Mode pure planning', () => {
           collapsed: false,
           shared: true,
         }),
-        makeGroup('g-split', 50, 'Split', [
-          {
-            nodeId: 'f-s',
-            kind: 'folder',
-            title: 'F',
-            collapsed: false,
-            children: [makeTab('t-5', 5, { splitViewId: 99 })],
-          },
-        ], { collapsed: false }),
+        makeGroup(
+          'g-split',
+          50,
+          'Split',
+          [
+            {
+              nodeId: 'f-s',
+              kind: 'folder',
+              title: 'F',
+              collapsed: false,
+              children: [makeTab('t-5', 5, { splitViewId: 99 })],
+            },
+          ],
+          { collapsed: false },
+        ),
       ],
       ungrouped: [],
     };
@@ -196,6 +202,25 @@ describe('Focus Mode pure planning', () => {
       })),
     };
     expect(planFocusModeGroupUpdates(pinnedWin, focusOn)).toEqual([]);
+
+    // No active tab anywhere pauses Focus Mode without collapsing/uncollapsing groups
+    const noActiveWin: WindowTreeSnapshot = {
+      ...win,
+      groups: win.groups.map((g) => ({
+        ...g,
+        children: g.children.map((c) => (c.kind === 'tab' ? { ...c, active: false } : c)),
+      })),
+    };
+    expect(planFocusModeGroupUpdates(noActiveWin, focusOn)).toEqual([]);
+
+    // Active ungrouped tab collapses open mutable groups without uncollapsing a collapsed one
+    const ungroupedActiveWin: WindowTreeSnapshot = {
+      ...noActiveWin,
+      ungrouped: [makeTab('t-u-act', 99, { active: true })],
+    };
+    expect(planFocusModeGroupUpdates(ungroupedActiveWin, focusOn)).toEqual([
+      { chromeGroupId: 20, groupNodeId: 'g-other', collapsed: true },
+    ]);
   });
 
   it('satisfies Focus Mode safety invariants across random group configurations (150 runs)', () => {
@@ -278,15 +303,92 @@ describe('Focus Mode pure planning', () => {
     const focused = findFocusedRootContainer(win);
     const focusOn: FocusSettings = { enabled: true, keepOpenGroupIds: ['g-keep'] };
 
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-1')!, focused, focusOn)).toBe(false);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 'g-dev')!, focused, focusOn)).toBe(true);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-2')!, focused, focusOn)).toBe(true);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 'g-keep')!, focused, focusOn)).toBe(false);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-u')!, focused, focusOn)).toBe(true);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-1')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 'g-dev')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(true);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-2')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(true);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 'g-keep')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-u')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(true);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 'sec-ungrouped-1')!,
+        focused,
+        focusOn,
+      ),
+    ).toBe(true);
+    // When focused on an ungrouped tab, section and ungrouped rows stay undimmed while groups dim
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 'sec-ungrouped-1')!,
+        { kind: 'ungrouped' },
+        focusOn,
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-u')!,
+        { kind: 'ungrouped' },
+        focusOn,
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 'g-dev')!,
+        { kind: 'ungrouped' },
+        focusOn,
+      ),
+    ).toBe(true);
 
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-2')!, focused, { enabled: false, keepOpenGroupIds: [] })).toBe(false);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-2')!, { kind: 'pinned' }, focusOn)).toBe(false);
-    expect(isRowDimmedByFocus(rows.find((r) => r.nodeId === 't-2')!, { kind: 'none' }, focusOn)).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-2')!,
+        focused,
+        { enabled: false, keepOpenGroupIds: [] },
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-2')!,
+        { kind: 'pinned' },
+        focusOn,
+      ),
+    ).toBe(false);
+    expect(
+      isRowDimmedByFocus(
+        rows.find((r) => r.nodeId === 't-2')!,
+        { kind: 'none' },
+        focusOn,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -362,14 +464,19 @@ describe('Command Palette pure helpers', () => {
     };
 
     const all = buildPaletteCommands(ctx, '');
-    expect(all.some((c) => c.id === 'new-tab-in-new-group' && c.label === 'New tab in new group')).toBe(true);
+    expect(
+      all.some((c) => c.id === 'new-tab-in-new-group' && c.label === 'New tab in new group'),
+    ).toBe(true);
     expect(all.some((c) => c.id === 'apply-rules')).toBe(true);
     expect(all.some((c) => c.id === 'toggle-focus')).toBe(true);
     expect(all.some((c) => c.id === 'keep-open-g-res')).toBe(true);
     expect(all.some((c) => c.id === 'undo')).toBe(true);
     expect(all.some((c) => c.id === 'redo')).toBe(false);
 
-    const dynamic = filterPaletteCommands(buildPaletteCommands(ctx, 'new group: Sprint 14'), 'new group: Sprint 14');
+    const dynamic = filterPaletteCommands(
+      buildPaletteCommands(ctx, 'new group: Sprint 14'),
+      'new group: Sprint 14',
+    );
     expect(dynamic[0]).toMatchObject({
       id: 'new-tab-in-new-group',
       label: 'New tab in new group "Sprint 14"',

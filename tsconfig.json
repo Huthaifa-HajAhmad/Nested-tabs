@@ -20,5 +20,5 @@
     "noEmit": true,
     "types": ["chrome", "vite/client", "node"]
   },
-  "include": ["src", "tests", "vite.config.ts", "vite.sw.config.ts", "vitest.config.ts", "vitest.eval.config.ts", "vitest.bench.config.ts", "playwright.config.ts"]
+  "include": ["src", "tests", "vite.config.ts", "vite.sw.config.ts", "vitest.config.ts", "vitest.eval.config.ts", "vitest.bench.config.ts", "vitest.mutation.config.ts", "playwright.config.ts"]
 }
