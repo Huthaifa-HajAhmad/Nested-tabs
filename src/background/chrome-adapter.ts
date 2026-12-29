@@ -31,6 +31,9 @@ export interface ChromePlatformAdapter {
     groupId: number,
     props: { title?: string; color?: TabGroupColor; collapsed?: boolean },
   ): Promise<void>;
+  discardTab?(tabId: number): Promise<void>;
+  setPeriodicAlarm?(name: string, periodMinutes: number): Promise<void>;
+  clearAlarm?(name: string): Promise<void>;
   now(): number;
 }
 
@@ -77,6 +80,13 @@ function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
   }
   if (typeof tab.pendingUrl === 'string' && tab.pendingUrl.length > 0) {
     snapshot.pendingUrl = tab.pendingUrl;
+  }
+  if (typeof tab.autoDiscardable === 'boolean') {
+    snapshot.autoDiscardable = tab.autoDiscardable;
+  }
+  const lastAccessed = (tab as chrome.tabs.Tab & { lastAccessed?: number }).lastAccessed;
+  if (typeof lastAccessed === 'number' && Number.isFinite(lastAccessed)) {
+    snapshot.lastAccessed = lastAccessed;
   }
   return snapshot;
 }
@@ -184,6 +194,24 @@ export function createChromePlatformAdapter(): ChromePlatformAdapter {
     },
     async updateTabGroupMeta(groupId, props) {
       await chrome.tabGroups.update(groupId, props);
+    },
+    async discardTab(tabId) {
+      await chrome.tabs.discard(tabId);
+    },
+    async setPeriodicAlarm(name, periodMinutes) {
+      const targetPeriod = Math.max(1, periodMinutes);
+      if (chrome.alarms?.get) {
+        const existing = await chrome.alarms.get(name);
+        if (existing && existing.periodInMinutes === targetPeriod) return;
+      }
+      if (chrome.alarms?.create) {
+        await chrome.alarms.create(name, { periodInMinutes: targetPeriod });
+      }
+    },
+    async clearAlarm(name) {
+      if (chrome.alarms?.clear) {
+        await chrome.alarms.clear(name);
+      }
     },
     now: () => Date.now(),
   };

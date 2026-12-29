@@ -45,7 +45,9 @@ import {
   resolveTreeDrop,
   type DropZone,
 } from '../core/dnd';
+import { countWindowExtraDuplicates } from '../core/duplicates';
 import { findFocusedRootContainer, isRowDimmedByFocus } from '../core/focus';
+import { DEFAULT_GROUPING_SETTINGS, DEFAULT_LIFECYCLE_SETTINGS } from '../core/schemas';
 import { countTabsInWindow, flattenVisibleTree } from '../core/tree';
 import type {
   ActiveRowStyle,
@@ -175,6 +177,7 @@ interface VirtualTreeRowProps {
   onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>, row: FlatTreeRow, idx: number) => void;
   onToggleExpand: (row: FlatTreeRow) => void;
   onToggleKeepOpen: (groupNodeId: string, keepOpen: boolean) => void;
+  onToggleLock: (nodeId: string, locked: boolean) => void;
   onStartRename: (row: FlatTreeRow) => void;
   onEditingTitleChange: (value: string) => void;
   onCommitRename: (nodeId: string) => void;
@@ -209,6 +212,7 @@ function VirtualTreeRow({
   onRowKeyDown,
   onToggleExpand,
   onToggleKeepOpen,
+  onToggleLock,
   onStartRename,
   onEditingTitleChange,
   onCommitRename,
@@ -389,6 +393,29 @@ function VirtualTreeRow({
         </span>
       )}
 
+      {row.kind === 'tab' && row.duplicateCount !== undefined && row.duplicateCount >= 2 && (
+        <span className={styles.dupBadge} title="Duplicate canonical URL">
+          dup ×{row.duplicateCount}
+        </span>
+      )}
+
+      {row.kind === 'tab' && row.manuallyLocked && (
+        <button
+          type="button"
+          tabIndex={-1}
+          className={styles.lockBadge}
+          aria-label={`Unlock ${row.label}`}
+          title="Manual override lock — click to unlock for Smart Auto"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleLock(row.nodeId, false);
+          }}
+        >
+          <Lock size={9} aria-hidden="true" />
+          Locked
+        </button>
+      )}
+
       {row.kind !== 'tab' && !isEditing && <span className={styles.pill}>{row.tabCount}</span>}
 
       {row.kind === 'group' && !row.shared && !isEditing && (
@@ -491,6 +518,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   const [editingTitle, setEditingTitle] = useState('');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
   const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
+  const [busyPromotionId, setBusyPromotionId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [activePaletteIdx, setActivePaletteIdx] = useState(0);
   const [dropState, setDropState] = useState<
@@ -543,12 +571,12 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   };
   const closeParentPolicy = preferences?.behavior.closeParentPolicy ?? 'promote';
   const focusSettings = preferences?.focus ?? { enabled: false, keepOpenGroupIds: [] };
-  const groupingSettings = preferences?.grouping ?? {
-    mode: 'assisted' as const,
-    autoThreshold: 75,
-    minMargin: 20,
-    suggestThreshold: 45,
-  };
+  const groupingSettings = preferences?.grouping ?? DEFAULT_GROUPING_SETTINGS;
+  const lifecycleSettings = preferences?.lifecycle ?? DEFAULT_LIFECYCLE_SETTINGS;
+  const lockedTabNodeIdsSet = useMemo(
+    () => new Set(state?.lockedTabNodeIds ?? []),
+    [state?.lockedTabNodeIds],
+  );
   const densityCfg = DENSITY_CONFIG[appearance.density];
   const undoSummary = state?.undoSummary;
   const isPaletteOpen = searchQuery.trimStart().startsWith('>');
@@ -642,8 +670,17 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
 
   const rows = useMemo(() => {
     if (!activeWindow) return [];
-    return flattenVisibleTree(activeWindow, { searchQuery: effectiveSearchQuery });
-  }, [activeWindow, effectiveSearchQuery]);
+    return flattenVisibleTree(activeWindow, {
+      searchQuery: effectiveSearchQuery,
+      showDuplicateBadges: lifecycleSettings.showDuplicateBadges,
+      lockedTabNodeIds: lockedTabNodeIdsSet,
+    });
+  }, [activeWindow, effectiveSearchQuery, lifecycleSettings.showDuplicateBadges, lockedTabNodeIdsSet]);
+
+  const duplicateExtraCount = useMemo(
+    () => (activeWindow ? countWindowExtraDuplicates(activeWindow) : 0),
+    [activeWindow],
+  );
 
   const focusedRoot = useMemo(
     () => (activeWindow ? findFocusedRootContainer(activeWindow) : { kind: 'none' as const }),
@@ -658,7 +695,9 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   }, [focusedNodeId, rows]);
 
   const windowSuggestions = useMemo(() => {
-    if (!activeWindow || groupingSettings.mode !== 'assisted') return [];
+    if (!activeWindow || (groupingSettings.mode !== 'assisted' && groupingSettings.mode !== 'auto')) {
+      return [];
+    }
     return (state?.suggestions ?? []).filter((s) => s.windowId === activeWindow.windowId);
   }, [activeWindow, groupingSettings.mode, state?.suggestions]);
 
@@ -676,11 +715,12 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         focusedParentId,
         ...(windowSuggestions[0] ? { topSuggestion: windowSuggestions[0] } : {}),
         windowSuggestionCount: windowSuggestions.length,
+        duplicateExtraCount,
       },
       paletteQuery,
     );
     return filterPaletteCommands(built, paletteQuery);
-  }, [isPaletteOpen, activeWindow, preferences, undoSummary, state?.groupingRules?.length, rows, effectiveFocusedId, paletteQuery, windowSuggestions]);
+  }, [isPaletteOpen, activeWindow, preferences, undoSummary, state?.groupingRules?.length, rows, effectiveFocusedId, paletteQuery, windowSuggestions, duplicateExtraCount]);
 
   useEffect(() => {
     setActivePaletteIdx((prev) =>
@@ -1463,6 +1503,13 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                       keepOpen,
                     })
                   }
+                  onToggleLock={(nodeId, locked) =>
+                    void store.sendCommand({
+                      type: 'toggleTabManualLock',
+                      nodeId,
+                      locked,
+                    })
+                  }
                   onStartRename={startRenameFolder}
                   onEditingTitleChange={setEditingTitle}
                   onCommitRename={commitRenameFolder}
@@ -1488,7 +1535,62 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         )}
       </div>
 
-      {groupingSettings.mode === 'assisted' &&
+      {groupingSettings.rulePromotionPrompts &&
+        (state?.rulePromotions?.length ?? 0) > 0 &&
+        !isSearching &&
+        !isPaletteOpen && (() => {
+          const promo = state!.rulePromotions![0]!;
+          const isBusy = busyPromotionId !== null;
+          return (
+            <section
+              className={styles.promoTray}
+              role="region"
+              aria-label="Rule promotion suggestion"
+            >
+              <div className={styles.promoMeta}>
+                <span
+                  className={styles.groupDot}
+                  style={{ background: GROUP_COLOR_VARS[promo.color] }}
+                  aria-hidden="true"
+                />
+                <span className={styles.promoText}>
+                  Promote <code className={styles.promoCode}>{promo.pattern}</code> →{' '}
+                  <strong>{promo.groupTitle}</strong> ({promo.accepted} accepted)
+                </span>
+              </div>
+              <div className={styles.suggestionBtns}>
+                <button
+                  type="button"
+                  className={styles.suggestionAcceptBtn}
+                  disabled={isBusy}
+                  onClick={() => {
+                    setBusyPromotionId(promo.id);
+                    void store
+                      .sendCommand({ type: 'promoteAffinityToRule', promotionId: promo.id })
+                      .finally(() => setBusyPromotionId(null));
+                  }}
+                >
+                  Promote to Rule
+                </button>
+                <button
+                  type="button"
+                  className={styles.suggestionDismissBtn}
+                  disabled={isBusy}
+                  onClick={() => {
+                    setBusyPromotionId(promo.id);
+                    void store
+                      .sendCommand({ type: 'dismissRulePromotion', promotionId: promo.id })
+                      .finally(() => setBusyPromotionId(null));
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </section>
+          );
+        })()}
+
+      {(groupingSettings.mode === 'assisted' || groupingSettings.mode === 'auto') &&
         windowSuggestions.length > 0 &&
         !isSearching &&
         !isPaletteOpen && (() => {
@@ -1589,7 +1691,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
         })()}
 
       <footer className={styles.footer}>
-        <span>v1.1 · Zero content scripts</span>
+        <span>v1.2 · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

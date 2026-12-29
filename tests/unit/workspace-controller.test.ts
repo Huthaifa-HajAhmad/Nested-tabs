@@ -3,11 +3,15 @@ import type { ChromePlatformAdapter, ChromePortLike } from '../../src/background
 import { createWorkspaceController, hasRelevantTabUpdate } from '../../src/background/store';
 import { createWorkspacePersistence, type WorkspacePersistenceDriver } from '../../src/background/persistence';
 import {
+  IDLE_DISCARD_ALARM_NAME,
+  LOCAL_AFFINITY_KEY,
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
   SESSION_BINDINGS_KEY,
   SESSION_DISMISSED_SUGGESTIONS_KEY,
+  SESSION_MANUAL_LOCKS_KEY,
   SESSION_SUMMARY_KEY,
+  SESSION_TAB_ACTIVITY_KEY,
   type ServerMessage,
 } from '../../src/core/protocol';
 import type { PersistedWorkspaceSnapshot, StoredRecoverySnapshot } from '../../src/core/recovery';
@@ -3085,5 +3089,818 @@ describe('WorkspaceController v1.1 Assisted Grouping, OAuth settlement, dismissa
     });
     const orderSug = c5.getState().suggestions?.find((s) => s.tabId === 2);
     expect(orderSug?.targetFolderNodeId).toBe(firstNestedSpecsId);
+  });
+});
+
+describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule promotions, Simulator, idle discard, and duplicate closure', () => {
+  it('auto-groups ONLY new background ungrouped tabs after settle debounce, skips protected tabs, never increments affinity, and locks on Undo', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'PR #42 nested-tabs', url: 'https://github.com/acme/nested-tabs/pull/42', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Pre-existing Issue', url: 'https://github.com/acme/nested-tabs/issues/10', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Development', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+
+    const controller = createWorkspaceController(fake.adapter, {
+      coalesceMs: 5,
+      autoSettleMsOverride: 25,
+    } as never);
+    await controller.hydrate();
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'auto', autoThreshold: 60, minMargin: 20, suggestThreshold: 40 } },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Pre-existing ungrouped tab 2 must NOT be auto-moved
+    expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(-1);
+
+    // Add protected NEW tabs (active, audible, autoDiscardable:false, splitViewId) + eligible background tab 20
+    fake.tabs.push(
+      { id: 11, windowId: 1, index: 2, title: 'Active new', url: 'https://github.com/acme/nested-tabs/issues/11', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      { id: 12, windowId: 1, index: 3, title: 'Audible new', url: 'https://github.com/acme/nested-tabs/issues/12', pinned: false, active: false, groupId: -1, audible: true, muted: false, discarded: false },
+      { id: 13, windowId: 1, index: 4, title: 'NoDiscard new', url: 'https://github.com/acme/nested-tabs/issues/13', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, autoDiscardable: false } as never,
+      { id: 14, windowId: 1, index: 5, title: 'Split new', url: 'https://github.com/acme/nested-tabs/issues/14', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, splitViewId: 9 },
+      { id: 20, windowId: 1, index: 6, title: 'Issue #20 nested-tabs', url: 'https://github.com/acme/nested-tabs/issues/20', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+    );
+    fake.tabs[0]!.active = false;
+    controller.handleExternalEvent({ type: 'tabs.created' });
+    await controller.flushPendingReconcile();
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.flushPendingReconcile();
+
+    expect(fake.tabs.find((t) => t.id === 11)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 12)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 13)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 14)?.groupId).toBe(-1);
+    expect(fake.tabs.find((t) => t.id === 20)?.groupId).toBe(10);
+    expect(controller.getState().undoSummary?.undoLabel).toMatch(/Smart Auto: Development/i);
+    // Smart Auto must NOT record explicit user affinity
+    expect(fake.local.get(LOCAL_AFFINITY_KEY)).toBeUndefined();
+
+    // Undo Smart Auto -> moves tab 20 back to ungrouped AND acquires manual-override lock
+    const undoRes = await controller.executeCommand({ type: 'undo' });
+    expect(undoRes.ok).toBe(true);
+    expect(fake.tabs.find((t) => t.id === 20)?.groupId).toBe(-1);
+    const lockedIds = controller.getState().lockedTabNodeIds ?? [];
+    expect(lockedIds.length).toBe(1);
+    expect((fake.session.get(SESSION_MANUAL_LOCKS_KEY) as string[] | undefined)?.length).toBe(1);
+
+    // Updating URL on locked tab 20 must NOT re-group it
+    fake.tabs.find((t) => t.id === 20)!.url = 'https://github.com/acme/nested-tabs/issues/21';
+    controller.handleExternalEvent({ type: 'tabs.updated', changeInfo: { url: 'https://github.com/acme/nested-tabs/issues/21' } });
+    await controller.flushPendingReconcile();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fake.tabs.find((t) => t.id === 20)?.groupId).toBe(-1);
+
+    // Unlocking via toggleTabManualLock clears lock
+    await controller.executeCommand({
+      type: 'toggleTabManualLock',
+      nodeId: lockedIds[0]!,
+      locked: false,
+    } as never);
+    expect(controller.getState().lockedTabNodeIds ?? []).toEqual([]);
+  });
+
+  it('tracks explicit affinity -> rule promotion, runs simulateUrlDecision, discards only idle background tabs via alarms, and safely closes duplicates', async () => {
+    const discardedIds: number[] = [];
+    const alarmsSet: Array<{ name: string; periodMinutes: number }> = [];
+    const alarmsCleared: string[] = [];
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://design.home.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Figma 1', url: 'https://figma.com/file/1/a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Figma 2', url: 'https://figma.com/file/2/a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 4, windowId: 1, index: 3, title: 'Figma 3', url: 'https://figma.com/file/3/a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 5, windowId: 1, index: 4, title: 'Figma 4', url: 'https://figma.com/file/4/a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 6, windowId: 1, index: 5, title: 'Figma 5', url: 'https://figma.com/file/5/a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 7, windowId: 1, index: 6, title: 'Dup A', url: 'https://example.com/guide?utm_source=a', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 8, windowId: 1, index: 7, title: 'Dup B', url: 'https://example.com/guide?utm_source=b#top', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 9, windowId: 1, index: 8, title: 'NoDiscard Idle', url: 'https://nodiscard.example', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false, autoDiscardable: false } as never,
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake.adapter.getTabGroup = async (gid) => fake.groups.find((g) => g.id === gid) ?? null;
+    (fake.adapter as { discardTab?: (id: number) => Promise<void> }).discardTab = async (id) => {
+      discardedIds.push(id);
+      const t = fake.tabs.find((x) => x.id === id);
+      if (t) t.discarded = true;
+    };
+    (fake.adapter as { setPeriodicAlarm?: (name: string, m: number) => Promise<void> }).setPeriodicAlarm = async (name, periodMinutes) => {
+      alarmsSet.push({ name, periodMinutes });
+    };
+    (fake.adapter as { clearAlarm?: (name: string) => Promise<void> }).clearAlarm = async (name) => {
+      alarmsCleared.push(name);
+    };
+    // Backdate tabs 7, 8, 9 lastAccessed by 60 min (tab 1 is active)
+    const nowRef = 1700004000000;
+    fake.adapter.now = () => nowRef;
+    for (const id of [7, 8, 9]) {
+      (fake.tabs.find((t) => t.id === id)! as { lastAccessed?: number }).lastAccessed = nowRef - 60 * 60_000;
+    }
+
+    const controller = createWorkspaceController(fake.adapter);
+    await controller.hydrate();
+    const designNodeId = controller.getState().windows[0]!.groups[0]!.nodeId;
+    for (const tid of [2, 3, 4, 5, 6]) {
+      const node = controller.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === tid)!;
+      await controller.executeCommand({ type: 'moveNodeToParent', nodeId: node.nodeId, targetParentId: designNodeId });
+    }
+
+    const promos = controller.getState().rulePromotions ?? [];
+    expect(promos).toHaveLength(1);
+    expect(promos[0]!.groupTitle).toBe('Design');
+    const promoRes = await controller.executeCommand({
+      type: 'promoteAffinityToRule',
+      promotionId: promos[0]!.id,
+    } as never);
+    expect(promoRes.ok).toBe(true);
+    expect(controller.getState().groupingRules).toHaveLength(1);
+    expect(controller.getState().rulePromotions ?? []).toEqual([]);
+
+    // Live URL Decision Simulator returns ack.simulation
+    const simRes = await controller.executeCommand({
+      type: 'simulateUrlDecision',
+      url: 'https://figma.com/file/999/spec',
+      windowId: 1,
+    } as never) as { ok: boolean; simulation?: { verdict: string; targetGroupTitle?: string } };
+    expect(simRes.ok).toBe(true);
+    expect(simRes.simulation?.verdict).toBe('rule-match');
+    expect(simRes.simulation?.targetGroupTitle).toBe('Design');
+
+    // Opt-in idle discard alarm registration + execution skips active(1) and autoDiscardable:false(9)
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { lifecycle: { idleDiscardEnabled: true, idleDiscardMinutes: 30 } } as never,
+    });
+    expect(alarmsSet.some((a) => a.name === IDLE_DISCARD_ALARM_NAME)).toBe(true);
+    controller.handleExternalEvent({ type: 'alarm.fired', name: IDLE_DISCARD_ALARM_NAME } as never);
+    await controller.flushPendingReconcile();
+    expect(discardedIds).toContain(7);
+    expect(discardedIds).toContain(8);
+    expect(discardedIds).not.toContain(1);
+    expect(discardedIds).not.toContain(9);
+
+    await controller.executeCommand({
+      type: 'updatePreferences',
+      patch: { lifecycle: { idleDiscardEnabled: false } } as never,
+    });
+    expect(alarmsCleared).toContain(IDLE_DISCARD_ALARM_NAME);
+
+    // Safe duplicate closure closes exactly 1 duplicate tab (7 or 8)
+    const dupRes = await controller.executeCommand({
+      type: 'closeDuplicateTabs',
+      windowId: 1,
+    } as never);
+    expect(dupRes.ok).toBe(true);
+    expect(dupRes.affectedCount).toBe(1);
+    const remainingDupes = fake.tabs.filter((t) => t.id === 7 || t.id === 8);
+    expect(remainingDupes).toHaveLength(1);
+  });
+
+  it('hardens Smart Auto new-group folderTitle, nested/folder moveNodeToParent locks & affinity, toggleTabManualLock validation, and closeDuplicateTabs errors', async () => {
+    // 1. Smart Auto rule-backed new-group match with folderTitle creates the subfolder
+    const fake1 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Home', url: 'https://example.com', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    fake1.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 700;
+      if (!fake1.groups.some((g) => g.id === target)) {
+        fake1.groups.push({ id: target, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake1.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake1.adapter.updateTabGroupMeta = async (gid, patch) => {
+      const g = fake1.groups.find((x) => x.id === gid);
+      if (g && patch.title !== undefined) g.title = patch.title;
+      if (g && patch.color !== undefined) g.color = patch.color;
+    };
+    fake1.adapter.getTabGroup = async (gid) => fake1.groups.find((g) => g.id === gid) ?? null;
+    const c1 = createWorkspaceController(fake1.adapter, { autoSettleMsOverride: 5 });
+    await c1.hydrate();
+    await c1.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'auto', settleDebounceMs: 250 } },
+    });
+    await c1.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      folderTitle: 'Specs',
+      color: 'pink',
+    });
+    fake1.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Wireframes',
+      url: 'https://figma.com/file/abc/wireframes',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    c1.handleExternalEvent({ type: 'tabs.created' });
+    await c1.flushPendingReconcile();
+    await new Promise((r) => setTimeout(r, 50));
+    await c1.flushPendingReconcile();
+    const designGrp = c1.getState().windows[0]!.groups.find((g) => g.title === 'Design');
+    expect(designGrp).toBeDefined();
+    const specsFolder = designGrp!.children.find((n) => n.kind === 'folder' && n.title === 'Specs');
+    expect(specsFolder).toBeDefined();
+    expect(specsFolder!.children.some((n) => n.kind === 'tab' && n.tabId === 2)).toBe(true);
+
+    // 2. Moving a nested tab / folder subtree to Ungrouped locks TabNodes only (never folderId),
+    // clears pending suggestions for locked tabs, and moving nested tab into a group unlocks + records affinity
+    const fake2 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Repo PR', url: 'https://github.com/acme/repo/pull/1', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Repo Issue', url: 'https://github.com/acme/repo/issues/2', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Figma A', url: 'https://figma.com/file/a/spec', pinned: false, active: false, groupId: 20, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Dev', color: 'blue', collapsed: false, shared: false },
+        { id: 20, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    fake2.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake2.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake2.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake2.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake2.adapter.getTabGroup = async (gid) => fake2.groups.find((g) => g.id === gid) ?? null;
+    const c2 = createWorkspaceController(fake2.adapter);
+    await c2.hydrate();
+    const devGrpId = c2.getState().windows[0]!.groups.find((g) => g.title === 'Dev')!.nodeId;
+    const designGrpId = c2.getState().windows[0]!.groups.find((g) => g.title === 'Design')!.nodeId;
+    await c2.executeCommand({
+      type: 'createFolder',
+      windowId: 1,
+      parentId: devGrpId,
+      title: 'Sub',
+    });
+    const subFolderId = c2
+      .getState()
+      .windows[0]!.groups.find((g) => g.nodeId === devGrpId)!
+      .children.find((n) => n.kind === 'folder' && n.title === 'Sub')!.nodeId;
+    const tab2NodeId = c2.getState().windows[0]!.groups[0]!.children.find((n) => n.kind === 'tab' && n.tabId === 2)!.nodeId;
+    await c2.executeCommand({ type: 'moveNodeToParent', nodeId: tab2NodeId, targetParentId: subFolderId });
+    await c2.executeCommand({ type: 'moveNodeToParent', nodeId: subFolderId, targetParentId: null, moveMode: 'subtree' });
+    const locksAfterFolder = c2.getState().lockedTabNodeIds ?? [];
+    expect(locksAfterFolder).toContain(tab2NodeId);
+    expect(locksAfterFolder).not.toContain(subFolderId);
+    expect((c2.getState().suggestions ?? []).some((s) => s.tabNodeId === tab2NodeId)).toBe(false);
+
+    // Move nested tab (inside folder in Ungrouped) into Design group -> unlocks it & records affinity
+    await c2.executeCommand({ type: 'moveNodeToParent', nodeId: tab2NodeId, targetParentId: designGrpId });
+    expect(c2.getState().lockedTabNodeIds ?? []).not.toContain(tab2NodeId);
+
+    // 3. toggleTabManualLock rejects unknown/non-tab nodeId when locking, idempotent when unlocking
+    const badLockUnknown = await c2.executeCommand({
+      type: 'toggleTabManualLock',
+      nodeId: 'no-such-node',
+      locked: true,
+    } as never);
+    expect(badLockUnknown.ok).toBe(false);
+    expect(badLockUnknown.error?.code).toBe('NODE_NOT_FOUND');
+
+    const badLockFolder = await c2.executeCommand({
+      type: 'toggleTabManualLock',
+      nodeId: subFolderId,
+      locked: true,
+    } as never);
+    expect(badLockFolder.ok).toBe(false);
+    expect(badLockFolder.error?.code).toBe('NODE_NOT_FOUND');
+
+    const okUnlockMissing = await c2.executeCommand({
+      type: 'toggleTabManualLock',
+      nodeId: 'no-such-node',
+      locked: false,
+    } as never);
+    expect(okUnlockMissing.ok).toBe(true);
+
+    // 4. closeDuplicateTabs surfaces failure when closeTabs / closeTab fails
+    const fake4 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Guide 1', url: 'https://example.com/guide?utm_source=a', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Guide 2', url: 'https://example.com/guide?utm_source=b', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    fake4.adapter.closeTabs = async () => {
+      throw new Error('tab close denied');
+    };
+    const c4 = createWorkspaceController(fake4.adapter);
+    await c4.hydrate();
+    const failBatchRes = await c4.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
+    expect(failBatchRes.ok).toBe(false);
+    expect(failBatchRes.error?.code).toBe('CHROME_TAB_OP_FAILED');
+
+    const fake5 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Guide 1', url: 'https://example.com/guide?utm_source=a', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Guide 2', url: 'https://example.com/guide?utm_source=b', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    fake5.adapter.closeTabs = undefined;
+    fake5.adapter.closeTab = async () => {
+      throw new Error('single close denied');
+    };
+    const c5 = createWorkspaceController(fake5.adapter);
+    await c5.hydrate();
+    const failSingleRes = await c5.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
+    expect(failSingleRes.ok).toBe(false);
+    expect(failSingleRes.error?.code).toBe('CHROME_TAB_OP_FAILED');
+  });
+
+  it('addresses all 15 v1.2 Helium review findings (nested locks, intra-group affinity, alarm hydration, auto suggest cards, pre-opt-in eligibility, debounce reset, child protections, new-group affinity, tab activity persistence, rule priority & import promotions, live dup check, affinity bounds)', async () => {
+    // 1. Major #1 & Minor #3: nested folder inside Ungrouped locks (never unlocks);
+    //    nesting onto sibling TabNode in mutable group unlocks + records affinity;
+    //    intra-group move/reorder does NOT inflate affinity counters.
+    const fake1 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://figma.com/file/1/home', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Design Two', url: 'https://figma.com/file/2/two', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Loose Spec', url: 'https://figma.com/file/3/spec', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    fake1.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake1.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake1.adapter.ungroupTabs = async (tabIds) => {
+      for (const tid of tabIds) {
+        const t = fake1.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      }
+    };
+    fake1.adapter.getTabGroup = async (gid) => fake1.groups.find((g) => g.id === gid) ?? null;
+    const c1 = createWorkspaceController(fake1.adapter);
+    await c1.hydrate();
+    const gDesign = c1.getState().windows[0]!.groups[0]!;
+    const tab1NodeId = gDesign.children.find((n) => n.kind === 'tab' && n.tabId === 1)!.nodeId;
+    const tab2NodeId = gDesign.children.find((n) => n.kind === 'tab' && n.tabId === 2)!.nodeId;
+    const tab3NodeId = c1.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 3)!.nodeId;
+
+    // Intra-group move of tab2 onto tab1 must NOT record affinity
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: tab2NodeId, targetParentId: tab1NodeId });
+    expect(fake1.local.get(LOCAL_AFFINITY_KEY)).toBeUndefined();
+
+    // Create folder inside Ungrouped, lock tab3, move tab2 from Design into Ungrouped folder -> locks tab2,
+    // move locked tab3 into Ungrouped folder -> tab3 stays locked
+    await c1.executeCommand({ type: 'createFolder', windowId: 1, parentId: null, title: 'Loose Folder' });
+    const looseFolderId = c1.getState().windows[0]!.ungrouped.find((n) => n.kind === 'folder' && n.title === 'Loose Folder')!.nodeId;
+    await c1.executeCommand({ type: 'toggleTabManualLock', nodeId: tab3NodeId, locked: true } as never);
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: tab2NodeId, targetParentId: looseFolderId });
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: tab3NodeId, targetParentId: looseFolderId });
+    expect(c1.getState().lockedTabNodeIds).toContain(tab2NodeId);
+    expect(c1.getState().lockedTabNodeIds).toContain(tab3NodeId);
+
+    // Move locked tab3 onto sibling TabNode tab1 inside Design -> unlocks tab3 AND records positive affinity
+    await c1.executeCommand({ type: 'moveNodeToParent', nodeId: tab3NodeId, targetParentId: tab1NodeId });
+    expect(c1.getState().lockedTabNodeIds).not.toContain(tab3NodeId);
+    const aff1 = fake1.local.get(LOCAL_AFFINITY_KEY) as Array<{ accepted: number }> | undefined;
+    expect(aff1?.length).toBeGreaterThanOrEqual(1);
+    expect(aff1![0]!.accepted).toBe(1);
+
+    // 2. Major #2 & Minor #8: ensureHydrated syncs idle discard alarm when enabled, and reconcile persists SESSION_TAB_ACTIVITY_KEY
+    const alarmsSet2: Array<{ name: string; periodMinutes: number }> = [];
+    const fake2 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Active', url: 'https://example.com', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      local: {
+        [LOCAL_PREFERENCES_KEY]: {
+          lifecycle: { idleDiscardEnabled: true, idleDiscardMinutes: 10, showDuplicateBadges: true },
+        },
+      },
+    });
+    fake2.adapter.setPeriodicAlarm = async (name, periodMinutes) => {
+      alarmsSet2.push({ name, periodMinutes });
+    };
+    const c2 = createWorkspaceController(fake2.adapter);
+    await c2.hydrate();
+    expect(alarmsSet2).toEqual([{ name: IDLE_DISCARD_ALARM_NAME, periodMinutes: 10 }]);
+    expect(fake2.session.get(SESSION_TAB_ACTIVITY_KEY)).toBeDefined();
+
+    // 3. Minor #4 & Minor #5: pre-opt-in tab created in assisted mode does NOT auto-group when switching to auto;
+    //    auto mode still surfaces borderline suggest-band cards (and suppresses would-auto pending new tab cards)
+    const fake3 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Repo PR', url: 'https://github.com/acme/repo/pull/1', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Dev', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake3.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake3.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake3.adapter.getTabGroup = async (gid) => fake3.groups.find((g) => g.id === gid) ?? null;
+    const c3 = createWorkspaceController(fake3.adapter, { coalesceMs: 5, autoSettleMsOverride: 30 } as never);
+    await c3.hydrate();
+    // Create tab 2 while in 'assisted' mode
+    fake3.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Pre-opt-in Issue',
+      url: 'https://github.com/acme/repo/issues/2',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    c3.handleExternalEvent({ type: 'tabs.created' });
+    await c3.flushPendingReconcile();
+    // Switch to 'auto' with low threshold
+    await c3.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'auto', autoThreshold: 55, minMargin: 20, suggestThreshold: 30 } },
+    });
+    await new Promise((r) => setTimeout(r, 70));
+    await c3.flushPendingReconcile();
+    expect(fake3.tabs.find((t) => t.id === 2)?.groupId).toBe(-1);
+    // Borderline/pre-existing suggestion card still surfaces in 'auto' mode
+    expect((c3.getState().suggestions ?? []).some((s) => s.tabId === 2)).toBe(true);
+
+    // 4. Minor #6: navigation.committed resets debounce timer; protected nested child blocks Smart Auto subtree move
+    const fake4 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Dev PR', url: 'https://github.com/acme/repo/pull/1', pinned: false, active: false, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Dev', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake4.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake4.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake4.adapter.getTabGroup = async (gid) => fake4.groups.find((g) => g.id === gid) ?? null;
+    const c4 = createWorkspaceController(fake4.adapter, { coalesceMs: 5, autoSettleMsOverride: 70 } as never);
+    await c4.hydrate();
+    await c4.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'auto', autoThreshold: 55, minMargin: 20, suggestThreshold: 30 } },
+    });
+    // Add parent tab 20 + child tab 21 (audible!) nested inside 20 via opener link
+    fake4.tabs.push(
+      { id: 20, windowId: 1, index: 1, title: 'Parent Issue', url: 'https://github.com/acme/repo/issues/20', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      { id: 21, windowId: 1, index: 2, title: 'Audio Child', url: 'https://example.com/audio', pinned: false, active: false, groupId: -1, audible: true, muted: false, discarded: false },
+    );
+    c4.handleExternalEvent({ type: 'tabs.created' });
+    await c4.flushPendingReconcile();
+    const p20Node = c4.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 20)!.nodeId;
+    const c21Node = c4.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 21)!.nodeId;
+    await c4.executeCommand({ type: 'moveNodeToParent', nodeId: c21Node, targetParentId: p20Node });
+    await new Promise((r) => setTimeout(r, 110));
+    await c4.flushPendingReconcile();
+    expect(fake4.tabs.find((t) => t.id === 20)?.groupId).toBe(-1);
+
+    // Debounce reset test with new ungrouped tab 30
+    fake4.tabs.push({
+      id: 30,
+      windowId: 1,
+      index: 3,
+      title: 'Issue 30',
+      url: 'https://github.com/acme/repo/issues/30',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    c4.handleExternalEvent({ type: 'tabs.created' });
+    await c4.flushPendingReconcile();
+    await new Promise((r) => setTimeout(r, 40));
+    c4.handleExternalEvent({ type: 'navigation.committed', tabId: 30 } as never);
+    await new Promise((r) => setTimeout(r, 45));
+    // Must NOT have fired yet because navigation.committed reset the 70ms debounce
+    expect(fake4.tabs.find((t) => t.id === 30)?.groupId).toBe(-1);
+    await new Promise((r) => setTimeout(r, 55));
+    expect(fake4.tabs.find((t) => t.id === 30)?.groupId).toBe(10);
+
+    // 5. Minor #7: acceptSuggestion rule-backed new-group branch records positive explicit affinity
+    const fake5 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Figma Z', url: 'https://figma.com/file/z/ui', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [],
+    });
+    fake5.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 800;
+      if (!fake5.groups.some((g) => g.id === target)) {
+        fake5.groups.push({ id: target, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
+      }
+      for (const tid of tabIds) {
+        const t = fake5.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake5.adapter.updateTabGroupMeta = async (gid, patch) => {
+      const g = fake5.groups.find((x) => x.id === gid);
+      if (g && patch.title !== undefined) g.title = patch.title;
+      if (g && patch.color !== undefined) g.color = patch.color;
+    };
+    fake5.adapter.getTabGroup = async (gid) => fake5.groups.find((g) => g.id === gid) ?? null;
+    const c5 = createWorkspaceController(fake5.adapter);
+    await c5.hydrate();
+    await c5.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/file/*',
+      groupTitle: 'Design',
+      color: 'pink',
+    });
+    const sug5 = c5.getState().suggestions![0]!;
+    await c5.executeCommand({ type: 'acceptSuggestion', suggestionId: sug5.id });
+    const aff5 = fake5.local.get(LOCAL_AFFINITY_KEY) as Array<{ accepted: number; groupTitle: string }> | undefined;
+    expect(aff5?.some((r) => r.groupTitle === 'Design' && r.accepted === 1)).toBe(true);
+
+    // 6. Minor #10: promoteAffinityToRule uses maxPriority + 1, and importSnapshotJson refreshes rulePromotions
+    const fake6 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://design.example', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+      local: {
+        [LOCAL_RULES_KEY]: [
+          { id: 'r-gap', pattern: 'notion.so/*', groupTitle: 'Notes', color: 'grey', priority: 10, enabled: true },
+        ],
+        [LOCAL_AFFINITY_KEY]: [
+          { key: 'domain:figma.com|design', source: 'domain', pattern: 'figma.com/*', groupTitle: 'Design', color: 'pink', accepted: 5, rejected: 0, updatedAt: 1 },
+          { key: 'bad-neg', source: 'domain', pattern: 'bad.com/*', groupTitle: 'Bad', color: 'blue', accepted: -3, rejected: 1.5, updatedAt: 1 },
+        ],
+      },
+    });
+    const c6 = createWorkspaceController(fake6.adapter);
+    await c6.hydrate();
+    // Invalid negative affinity record was dropped by parseAffinityRecords (Nit #13)
+    expect(c6.getState().rulePromotions).toHaveLength(1);
+    const promoId = c6.getState().rulePromotions![0]!.id;
+    await c6.executeCommand({ type: 'promoteAffinityToRule', promotionId: promoId } as never);
+    const promoted = c6.getState().groupingRules!.find((r) => r.pattern === 'figma.com/*');
+    expect(promoted?.priority).toBe(11);
+
+    // importSnapshotJson refreshes rulePromotions
+    const fake6b = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Home', url: 'https://example.com', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      local: {
+        [LOCAL_AFFINITY_KEY]: [
+          { key: 'domain:figma.com|design', source: 'domain', pattern: 'figma.com/*', groupTitle: 'Design', color: 'pink', accepted: 5, rejected: 0, updatedAt: 1 },
+        ],
+      },
+    });
+    const memStore = new Map<string, StoredRecoverySnapshot>();
+    const fakePersist = createWorkspacePersistence({
+      getLatest: async () => null,
+      putLatest: async () => {},
+      listRecovery: async () => Array.from(memStore.values()),
+      getRecoveryById: async (id) => memStore.get(id) ?? null,
+      putRecovery: async (rec) => { memStore.set(rec.meta.id, rec); },
+      deleteRecovery: async (id) => { memStore.delete(id); },
+      getUndoJournal: async () => ({ version: 1, undo: [], redo: [] }),
+      putUndoJournal: async () => {},
+    });
+    const c6b = createWorkspaceController(fake6b.adapter, { persistence: fakePersist });
+    await c6b.hydrate();
+    expect(c6b.getState().rulePromotions).toHaveLength(1);
+    const bundle = JSON.stringify({
+      format: 'nested-tabs-snapshot',
+      version: 1,
+      exportedAt: 1700000000000,
+      scrubbedQueryParams: true,
+      snapshot: {
+        version: 1,
+        savedAt: 1700000000000,
+        collapsedNodeIds: [],
+        windows: [
+          {
+            pinnedUrls: [],
+            groups: [],
+            ungrouped: [
+              {
+                nodeId: 'n1',
+                kind: 'tab',
+                title: 'Home',
+                rawUrl: 'https://example.com',
+                normalizedUrl: 'https://example.com/',
+                collapsed: false,
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+      groupingRules: [
+        { id: 'imp-r1', pattern: 'figma.com/*', groupTitle: 'Design', color: 'pink', priority: 1, enabled: true },
+      ],
+    });
+    const impRes = await c6b.executeCommand({ type: 'importSnapshotJson', json: bundle, importRules: true });
+    expect(impRes.ok).toBe(true);
+    expect(c6b.getState().rulePromotions ?? []).toEqual([]);
+
+    // 7. Nit #13: closeDuplicateTabs re-checks live tab protections (just became audible)
+    const closedDupIds: number[] = [];
+    const fake7 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Guide 1', url: 'https://example.com/guide?utm_source=a', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Guide 2', url: 'https://example.com/guide?utm_source=b', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    fake7.adapter.closeTabs = async (ids) => { closedDupIds.push(...ids); };
+    const c7 = createWorkspaceController(fake7.adapter);
+    await c7.hydrate();
+    // Tab 2 turns audible before closeDuplicateTabs runs (stale cached state still has audible=false)
+    fake7.tabs[1]!.audible = true;
+    const dupLiveRes = await c7.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
+    expect(dupLiveRes.ok).toBe(true);
+    expect(dupLiveRes.affectedCount).toBe(0);
+    expect(closedDupIds).toEqual([]);
+  });
+
+  it('fixes v1.2 re-review residual Nits: live duplicate survivor guard, immediate suggestion refresh on positive affinity, recency-ordered affinity cap, and addGroupingRule priority clamp', async () => {
+    // 1. Nit 1: survivor tab closes/navigates away before closeDuplicateTabs runs -> keep last live copy alive
+    const closedIds: number[] = [];
+    const fake1 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Guide 1', url: 'https://example.com/guide?utm_source=a', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Guide 2', url: 'https://example.com/guide?utm_source=b', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+    });
+    fake1.adapter.closeTabs = async (ids) => { closedIds.push(...ids); };
+    const c1 = createWorkspaceController(fake1.adapter);
+    await c1.hydrate();
+    // Planned survivor (tab 1) navigates to a unique URL before closeDuplicateTabs fetches live tabs
+    fake1.tabs[0]!.url = 'https://example.com/other';
+    const dupRes = await c1.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
+    expect(dupRes.ok).toBe(true);
+    expect(dupRes.affectedCount).toBe(0);
+    expect(closedIds).toEqual([]);
+
+    // 2. Nit 2: positive affinity updates recompute state.suggestions immediately
+    const fake2 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://designkit.example/home', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Kit 2', url: 'https://designkit.example/item/2', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 1, index: 2, title: 'Kit 3', url: 'https://designkit.example/item/3', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 4, windowId: 1, index: 3, title: 'Kit 4', url: 'https://designkit.example/item/4', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 5, windowId: 1, index: 4, title: 'Kit 5', url: 'https://designkit.example/item/5', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 6, windowId: 1, index: 5, title: 'Kit 6', url: 'https://designkit.example/item/6', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 7, windowId: 1, index: 6, title: 'Kit 7', url: 'https://designkit.example/item/7', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+    });
+    fake2.adapter.groupTabs = async (tabIds, gid) => {
+      const target = gid ?? 10;
+      for (const tid of tabIds) {
+        const t = fake2.tabs.find((x) => x.id === tid);
+        if (t) t.groupId = target;
+      }
+      return target;
+    };
+    fake2.adapter.getTabGroup = async (gid) => fake2.groups.find((g) => g.id === gid) ?? null;
+    const c2 = createWorkspaceController(fake2.adapter);
+    await c2.hydrate();
+    await c2.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { suggestThreshold: 20 } },
+    });
+    const designId = c2.getState().windows[0]!.groups[0]!.nodeId;
+    for (const tid of [2, 3, 4, 5]) {
+      const node = c2.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === tid)!;
+      await c2.executeCommand({ type: 'moveNodeToParent', nodeId: node.nodeId, targetParentId: designId });
+    }
+    const beforeBoostScore = c2.getState().suggestions?.find((s) => s.tabId === 7)?.score ?? 0;
+    const tab6Node = c2.getState().windows[0]!.ungrouped.find((n) => n.kind === 'tab' && n.tabId === 6)!;
+    await c2.executeCommand({ type: 'moveNodeToParent', nodeId: tab6Node.nodeId, targetParentId: designId });
+    const afterBoostSug = c2.getState().suggestions?.find((s) => s.tabId === 7);
+    expect(afterBoostSug?.signals.some((sig) => sig.id === 'affinity' && sig.points > 0)).toBe(true);
+    expect((afterBoostSug?.score ?? 0)).toBeGreaterThan(beforeBoostScore);
+
+    // 3. Nit 3: parseAffinityRecords preserves newest records by updatedAt when >500 entries are out of order
+    const manyAffinity = Array.from({ length: 505 }, (_, i) => ({
+      key: `domain:site${i}.example|design`,
+      source: 'domain' as const,
+      pattern: `site${i}.example/*`,
+      groupTitle: 'Design',
+      color: 'pink' as const,
+      accepted: 5,
+      rejected: 0,
+      updatedAt: i === 0 ? 999_999 : i + 1,
+    }));
+    const fake3 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Design Home', url: 'https://site0.example/home', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 2, windowId: 1, index: 1, title: 'Site0', url: 'https://site0.example/page', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Design', color: 'pink', collapsed: false, shared: false },
+      ],
+      local: { [LOCAL_AFFINITY_KEY]: manyAffinity },
+    });
+    const c3 = createWorkspaceController(fake3.adapter);
+    await c3.hydrate();
+    await c3.executeCommand({
+      type: 'updatePreferences',
+      patch: { grouping: { suggestThreshold: 20 } },
+    });
+    const site0Sug = c3.getState().suggestions?.find((s) => s.tabId === 2);
+    expect(site0Sug?.signals.some((sig) => sig.id === 'affinity' && sig.points > 0)).toBe(true);
+
+    // 4. Adjacent note: addGroupingRule clamps default maxPriority + 1 to 9999
+    const fake4 = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Home', url: 'https://example.com', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      local: {
+        [LOCAL_RULES_KEY]: [
+          { id: 'r-max', pattern: 'notion.so/*', groupTitle: 'Notes', color: 'grey', priority: 9999, enabled: true },
+        ],
+      },
+    });
+    const c4 = createWorkspaceController(fake4.adapter);
+    await c4.hydrate();
+    const addRes = await c4.executeCommand({
+      type: 'addGroupingRule',
+      pattern: 'figma.com/*',
+      groupTitle: 'Design',
+      color: 'pink',
+    });
+    expect(addRes.ok).toBe(true);
+    expect(c4.getState().groupingRules?.find((r) => r.pattern === 'figma.com/*')?.priority).toBe(9999);
   });
 });

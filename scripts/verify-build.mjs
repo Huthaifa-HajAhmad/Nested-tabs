@@ -106,26 +106,26 @@ if (Array.isArray(manifest.host_permissions) && manifest.host_permissions.length
   fail('host_permissions must be empty/absent');
 }
 if (Array.isArray(manifest.optional_permissions) && manifest.optional_permissions.length > 0) {
-  fail('optional_permissions must be empty/absent in v1.0');
+  fail('optional_permissions must be empty/absent in v1.2');
 }
 if (
   Array.isArray(manifest.optional_host_permissions) &&
   manifest.optional_host_permissions.length > 0
 ) {
-  fail('optional_host_permissions must be empty/absent in v1.0');
+  fail('optional_host_permissions must be empty/absent in v1.2');
 }
 if (manifest.externally_connectable !== undefined) {
-  fail('externally_connectable must be absent in v1.0');
+  fail('externally_connectable must be absent in v1.2');
 }
 
-const allowedPerms = new Set(['tabs', 'tabGroups', 'storage', 'webNavigation']);
+const allowedPerms = new Set(['tabs', 'tabGroups', 'storage', 'webNavigation', 'alarms']);
 const perms = manifest.permissions ?? [];
 if (!Array.isArray(perms) || perms.length !== allowedPerms.size || new Set(perms).size !== allowedPerms.size) {
-  fail(`permissions must match v1.0 allowlist exactly, got ${JSON.stringify(perms)}`);
+  fail(`permissions must match v1.2 allowlist exactly, got ${JSON.stringify(perms)}`);
 }
 for (const perm of perms) {
   if (!allowedPerms.has(perm)) {
-    fail(`Unexpected permission in v1.1 manifest.json: ${perm}`);
+    fail(`Unexpected permission in v1.2 manifest.json: ${perm}`);
   }
 }
 

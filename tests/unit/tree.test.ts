@@ -1142,4 +1142,28 @@ describe('v0.3 non-fighting native drag reconcile, node-only moves, split-view g
     expect(rows.find((r) => r.nodeId === 'sec-ungrouped-1')?.rootGroupNodeId).toBeUndefined();
     expect(rows.find((r) => r.nodeId === 't-u')?.rootGroupNodeId).toBeUndefined();
   });
+
+  it('annotates duplicateCount and manuallyLocked only when enabled via options', () => {
+    const win: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [
+        { nodeId: 't-1', kind: 'tab', tabId: 1, title: 'Guide', url: 'https://example.com/guide?utm_source=a', active: true, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+        { nodeId: 't-2', kind: 'tab', tabId: 2, title: 'Guide', url: 'https://example.com/guide?utm_medium=b', active: false, audible: false, muted: false, discarded: false, collapsed: false, children: [] },
+      ],
+    };
+    const plain = flattenVisibleTree(win);
+    expect(plain.find((r) => r.nodeId === 't-1')?.duplicateCount).toBeUndefined();
+    expect(plain.find((r) => r.nodeId === 't-2')?.manuallyLocked).toBeUndefined();
+
+    const decorated = flattenVisibleTree(win, {
+      showDuplicateBadges: true,
+      lockedTabNodeIds: new Set(['t-2']),
+    });
+    expect(decorated.find((r) => r.nodeId === 't-1')?.duplicateCount).toBe(2);
+    expect(decorated.find((r) => r.nodeId === 't-2')?.duplicateCount).toBe(2);
+    expect(decorated.find((r) => r.nodeId === 't-2')?.manuallyLocked).toBe(true);
+  });
 });

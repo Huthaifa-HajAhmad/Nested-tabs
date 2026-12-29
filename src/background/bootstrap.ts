@@ -53,6 +53,9 @@ export interface ChromeRuntimeLike {
     onCreatedNavigationTarget: SimpleEvent<(details: { sourceTabId: number; tabId: number }) => void>;
     onCommitted?: SimpleEvent<(details: { tabId: number; frameId: number; url: string }) => void>;
   };
+  alarms?: {
+    onAlarm: SimpleEvent<(alarm: { name: string }) => void>;
+  };
 }
 
 export function registerServiceWorkerRuntime(
@@ -126,6 +129,7 @@ export function registerServiceWorkerRuntime(
           ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
           ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
           ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
+          ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
         };
         sendResponse(ack);
@@ -207,6 +211,11 @@ export function registerServiceWorkerRuntime(
         tabId: details.tabId,
         url: details.url,
       });
+    }
+  });
+  runtime.alarms?.onAlarm.addListener((alarm) => {
+    if (typeof alarm?.name === 'string') {
+      pushEvent({ type: 'alarm.fired', name: alarm.name });
     }
   });
 }

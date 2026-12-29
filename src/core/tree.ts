@@ -1,3 +1,4 @@
+import { computeDuplicateBadgeCountByNodeId } from './duplicates';
 import { computeLisKeepSet } from './lis';
 import type {
   ChromeGroupSnapshot,
@@ -566,10 +567,18 @@ function selfMatchesQuery(
 
 export function flattenVisibleTree(
   windowSnapshot: WindowTreeSnapshot,
-  options: { searchQuery?: string } = {},
+  options: {
+    searchQuery?: string;
+    showDuplicateBadges?: boolean;
+    lockedTabNodeIds?: ReadonlySet<string>;
+  } = {},
 ): FlatTreeRow[] {
   const query = (options.searchQuery ?? '').trim().toLowerCase();
   const isSearching = query.length > 0;
+  const dupCounts = options.showDuplicateBadges
+    ? computeDuplicateBadgeCountByNodeId(windowSnapshot)
+    : null;
+  const lockedIds = options.lockedTabNodeIds;
   const rows: FlatTreeRow[] = [];
 
   type RootItem =
@@ -657,6 +666,9 @@ export function flattenVisibleTree(
         row.discarded = node.discarded;
         if (node.favIconUrl !== undefined) row.favIconUrl = node.favIconUrl;
         if (node.splitViewId !== undefined) row.splitViewId = node.splitViewId;
+        const dup = dupCounts?.get(node.nodeId);
+        if (dup !== undefined && dup >= 2) row.duplicateCount = dup;
+        if (lockedIds?.has(node.nodeId)) row.manuallyLocked = true;
       }
 
       rows.push(row);

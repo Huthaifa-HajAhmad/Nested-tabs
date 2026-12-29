@@ -323,10 +323,23 @@ describe('Command Palette pure helpers', () => {
         },
         behavior: { closeParentPolicy: 'promote' as const, nestUnderOpener: true },
         focus: { enabled: false, keepOpenGroupIds: [] },
-        grouping: { mode: 'assisted' as const, autoThreshold: 75, minMargin: 20, suggestThreshold: 45 },
+        grouping: {
+          mode: 'assisted' as const,
+          autoThreshold: 75,
+          minMargin: 20,
+          suggestThreshold: 45,
+          settleDebounceMs: 750,
+          rulePromotionPrompts: true,
+        },
+        lifecycle: {
+          idleDiscardEnabled: false,
+          idleDiscardMinutes: 30,
+          showDuplicateBadges: true,
+        },
       },
       undoSummary: { canUndo: true, canRedo: false, undoLabel: 'Move item' },
       ruleCount: 2,
+      duplicateExtraCount: 2,
       topSuggestion: {
         id: 'sug-1',
         windowId: 1,
@@ -386,5 +399,28 @@ describe('Command Palette pure helpers', () => {
     expect(all.some((c) => c.id === 'accept-top-suggestion')).toBe(true);
     expect(all.some((c) => c.id === 'dismiss-window-suggestions')).toBe(true);
     expect(all.some((c) => c.id === 'toggle-assisted-grouping')).toBe(true);
+    expect(all.some((c) => c.id === 'set-smart-auto-grouping')).toBe(true);
+    expect(all.some((c) => c.id === 'discard-idle-tabs')).toBe(true);
+    expect(all.some((c) => c.id === 'close-duplicate-tabs')).toBe(true);
+
+    // When mode is 'auto', toggle-assisted-grouping targets 'manual' and set-smart-auto-grouping targets 'assisted'
+    const autoCtx = {
+      ...ctx,
+      preferences: {
+        ...ctx.preferences,
+        grouping: { ...ctx.preferences.grouping, mode: 'auto' as const },
+      },
+    };
+    const autoCmds = buildPaletteCommands(autoCtx, '');
+    const toggleAssisted = autoCmds.find((c) => c.id === 'toggle-assisted-grouping')!;
+    const toggleAuto = autoCmds.find((c) => c.id === 'set-smart-auto-grouping')!;
+    expect(toggleAssisted.action).toMatchObject({
+      type: 'command',
+      command: { type: 'updatePreferences', patch: { grouping: { mode: 'manual' } } },
+    });
+    expect(toggleAuto.action).toMatchObject({
+      type: 'command',
+      command: { type: 'updatePreferences', patch: { grouping: { mode: 'assisted' } } },
+    });
   });
 });

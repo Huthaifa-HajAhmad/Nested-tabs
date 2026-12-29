@@ -21,6 +21,7 @@ export interface PaletteContext {
   focusedParentId?: string | null;
   topSuggestion?: AssistedSuggestion;
   windowSuggestionCount?: number;
+  duplicateExtraCount?: number;
 }
 
 const INLINE_GROUP_TITLE_RE = /^(?:new\s+tab\s+in\s+new\s+group|new\s+group|group)\s*:\s*(.*)$/i;
@@ -54,6 +55,7 @@ export function buildPaletteCommands(
     focusedParentId,
     topSuggestion,
     windowSuggestionCount = 0,
+    duplicateExtraCount = 0,
   } = ctx;
   const trimmed = rawQuery.trim();
   const hasInlineTitle = INLINE_GROUP_TITLE_RE.test(trimmed);
@@ -143,12 +145,12 @@ export function buildPaletteCommands(
     {
       id: 'toggle-assisted-grouping',
       label:
-        preferences.grouping.mode === 'assisted'
+        preferences.grouping.mode !== 'manual'
           ? 'Switch Grouping to Manual Only'
           : 'Enable Assisted Grouping',
       subtitle:
-        preferences.grouping.mode === 'assisted'
-          ? 'Hide explainable suggestion cards'
+        preferences.grouping.mode !== 'manual'
+          ? 'Disable automatic grouping and suggestion cards'
           : 'Show zero-AI suggestion cards for ungrouped tabs',
       keywords: 'assisted manual grouping suggestions decision control',
       action: {
@@ -157,12 +159,65 @@ export function buildPaletteCommands(
           type: 'updatePreferences',
           patch: {
             grouping: {
-              mode: preferences.grouping.mode === 'assisted' ? 'manual' : 'assisted',
+              mode: preferences.grouping.mode !== 'manual' ? 'manual' : 'assisted',
             },
           },
         },
       },
     },
+    {
+      id: 'set-smart-auto-grouping',
+      label:
+        preferences.grouping.mode === 'auto'
+          ? 'Disable Smart Auto Grouping'
+          : 'Switch Grouping to Smart Auto',
+      subtitle:
+        preferences.grouping.mode === 'auto'
+          ? 'Return to Assisted Grouping cards'
+          : 'Auto-group new ungrouped background tabs above score gate',
+      keywords: 'smart auto grouping automatic background tabs',
+      action: {
+        type: 'command',
+        command: {
+          type: 'updatePreferences',
+          patch: {
+            grouping: {
+              mode: preferences.grouping.mode === 'auto' ? 'assisted' : 'auto',
+            },
+          },
+        },
+      },
+    },
+    {
+      id: 'discard-idle-tabs',
+      label: 'Discard idle background tabs now',
+      subtitle: `Skips active, pinned, audible, locked, shared, & split-view tabs`,
+      keywords: 'discard idle memory sleep background tabs',
+      action: {
+        type: 'command',
+        command: {
+          type: 'discardIdleTabs',
+          windowId: activeWindow.windowId,
+        },
+      },
+    },
+    ...(duplicateExtraCount > 0
+      ? [
+          {
+            id: 'close-duplicate-tabs',
+            label: `Close duplicate tabs (${duplicateExtraCount} extra)`,
+            subtitle: 'Keeps primary survivor and skips protected tabs',
+            keywords: 'duplicate dup close clean dedupe tabs',
+            action: {
+              type: 'command' as const,
+              command: {
+                type: 'closeDuplicateTabs' as const,
+                windowId: activeWindow.windowId,
+              },
+            },
+          },
+        ]
+      : []),
     {
       id: 'toggle-focus',
       label: preferences.focus.enabled ? 'Disable Focus Mode' : 'Enable Focus Mode',

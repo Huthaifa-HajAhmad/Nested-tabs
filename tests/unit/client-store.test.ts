@@ -429,4 +429,76 @@ describe('createWorkspaceClientStore', () => {
     expect(store.getSnapshot().state?.suggestions).toEqual([]);
     store.dispose();
   });
+
+  it('preserves and replaces rulePromotions/lockedTabNodeIds on patch and forwards simulation on ack', async () => {
+    const promo = {
+      id: 'promo:1',
+      pattern: 'figma.com/*',
+      groupTitle: 'Design',
+      color: 'pink' as const,
+      accepted: 5,
+      rejected: 0,
+      ratio: 0.78,
+    };
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge);
+    store.start();
+    fake.ports[0]?.emitMessage({
+      type: 'snapshot',
+      state: { ...makeState(1, 'v1'), rulePromotions: [promo], lockedTabNodeIds: ['t-1'] },
+    });
+    expect(store.getSnapshot().state?.rulePromotions).toEqual([promo]);
+    expect(store.getSnapshot().state?.lockedTabNodeIds).toEqual(['t-1']);
+
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 1,
+      revision: 2,
+      windows: makeState(2, 'v2').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 2,
+    });
+    expect(store.getSnapshot().state?.rulePromotions).toEqual([promo]);
+    expect(store.getSnapshot().state?.lockedTabNodeIds).toEqual(['t-1']);
+
+    fake.ports[0]?.emitMessage({
+      type: 'patch',
+      baseRevision: 2,
+      revision: 3,
+      windows: makeState(3, 'v3').windows,
+      preferences: DEFAULT_PREFERENCES,
+      lastUpdatedAt: 3,
+      rulePromotions: [],
+      lockedTabNodeIds: [],
+    });
+    expect(store.getSnapshot().state?.rulePromotions).toEqual([]);
+    expect(store.getSnapshot().state?.lockedTabNodeIds).toEqual([]);
+
+    const pSim = store.sendCommand({
+      type: 'simulateUrlDecision',
+      url: 'https://example.com',
+      windowId: 1,
+    });
+    const sent = fake.ports[0]!.sent[fake.ports[0]!.sent.length - 1];
+    const simPayload = {
+      url: 'https://example.com',
+      verdict: 'no-action' as const,
+      score: 0,
+      runnerUpScore: 0,
+      margin: 0,
+      reasons: ['No match'],
+      signals: [],
+    };
+    if (sent?.type === 'command') {
+      fake.ports[0]?.emitMessage({
+        type: 'ack',
+        commandId: sent.commandId,
+        ok: true,
+        revision: 3,
+        simulation: simPayload,
+      });
+    }
+    expect(await pSim).toEqual({ ok: true, revision: 3, simulation: simPayload });
+    store.dispose();
+  });
 });

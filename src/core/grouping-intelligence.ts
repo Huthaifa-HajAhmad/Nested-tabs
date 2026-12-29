@@ -5,10 +5,15 @@ import {
   type CompiledGroupingRule,
 } from './rules';
 import type {
+  AffinityRecord,
   AssistedSuggestion,
   DecisionSignalContribution,
+  GroupingRule,
   GroupingSettings,
   GroupNode,
+  RulePromotionCandidate,
+  SimulatedUrlDecision,
+  TabGroupColor,
   TabNode,
   TreeNode,
   WindowTreeSnapshot,
@@ -23,13 +28,27 @@ export interface TabRuntimeHint {
 
 export interface EvaluateWindowSuggestionsInput {
   window: WindowTreeSnapshot;
-  settings: GroupingSettings;
+  settings: Pick<GroupingSettings, 'mode' | 'autoThreshold' | 'minMargin' | 'suggestThreshold'>;
   compiledRules?: CompiledGroupingRule[];
   extractDomain: RegistrableDomainExtractor;
   domainExtractorTag?: string;
   openerByTabId?: ReadonlyMap<number, number>;
   tabRuntimeById?: ReadonlyMap<number, TabRuntimeHint>;
   dismissedKeys?: ReadonlySet<string>;
+  affinityRecords?: readonly AffinityRecord[];
+  lockedTabNodeIds?: ReadonlySet<string>;
+}
+
+export interface SimulateUrlDecisionInput {
+  url: string;
+  title?: string;
+  openerTabId?: number;
+  window: WindowTreeSnapshot;
+  settings: Pick<GroupingSettings, 'mode' | 'autoThreshold' | 'minMargin' | 'suggestThreshold'>;
+  compiledRules?: CompiledGroupingRule[];
+  extractDomain: RegistrableDomainExtractor;
+  domainExtractorTag?: string;
+  affinityRecords?: readonly AffinityRecord[];
 }
 
 export const MAX_WINDOW_SUGGESTIONS = 25;
@@ -657,7 +676,6 @@ function findBestFolder(
 export function evaluateWindowSuggestions(
   input: EvaluateWindowSuggestionsInput,
 ): AssistedSuggestion[] {
-  if (input.settings.mode !== 'assisted') return [];
   const {
     window: win,
     settings,
@@ -667,7 +685,23 @@ export function evaluateWindowSuggestions(
     openerByTabId,
     tabRuntimeById,
     dismissedKeys,
+    affinityRecords = [],
+    lockedTabNodeIds,
   } = input;
+  if (settings.mode === 'manual') return [];
+
+  const affinityByGroupTitle = new Map<string, AffinityRecord[]>();
+  for (let i = 0; i < affinityRecords.length; i++) {
+    const rec = affinityRecords[i]!;
+    const key = rec.groupTitle.trim().toLowerCase();
+    let arr = affinityByGroupTitle.get(key);
+    if (!arr) {
+      arr = [rec];
+      affinityByGroupTitle.set(key, arr);
+    } else {
+      arr.push(rec);
+    }
+  }
 
   const indexed = buildGroupProfiles(win.groups, extractDomain, domainExtractorTag);
   const groupByTitleLower = new Map<string, GroupProfile>();
@@ -706,6 +740,7 @@ export function evaluateWindowSuggestions(
   const touched = new Set<number>();
 
   for (const tab of candidateTabs) {
+    if (lockedTabNodeIds?.has(tab.nodeId)) continue;
     if (hasSplitViewTab(tab)) continue;
     const runtime = tabRuntimeById?.get(tab.tabId);
     if (runtime?.status === 'loading' && runtime.pendingUrl) {
@@ -818,6 +853,7 @@ export function evaluateWindowSuggestions(
     let bestOpenerPts = 0;
     let bestDomainPts = 0;
     let bestLexPts = 0;
+    let bestAffinityPts = 0;
     let bestConflictPts = 0;
 
     for (const gIdx of touched) {
@@ -843,6 +879,12 @@ export function evaluateWindowSuggestions(
       }
       const lexPts = lexOverlap > 0 ? Math.min(15, lexOverlap * 5) : 0;
 
+      const affinityPts = matchAffinityPointsForGroup(
+        affinityByGroupTitle.get(profile.group.title.trim().toLowerCase()),
+        feat,
+        candidateWs,
+      );
+
       let conflictPts = 0;
       if (!matchedWs) {
         for (let i = 0; i < feat.workspaceKinds.length; i++) {
@@ -856,7 +898,7 @@ export function evaluateWindowSuggestions(
         }
       }
 
-      const rawScore = wsPts + openerPts + domainPts + lexPts + conflictPts;
+      const rawScore = wsPts + openerPts + domainPts + lexPts + affinityPts + conflictPts;
       const net = rawScore < 0 ? 0 : rawScore > 100 ? 100 : rawScore;
       if (net > bestScore || (net === bestScore && gIdx < bestIdx)) {
         if (bestScore > 0) runnerScore = bestScore;
@@ -867,6 +909,7 @@ export function evaluateWindowSuggestions(
         bestOpenerPts = openerPts;
         bestDomainPts = domainPts;
         bestLexPts = lexPts;
+        bestAffinityPts = affinityPts;
         bestConflictPts = conflictPts;
       } else if (net > runnerScore) {
         runnerScore = net;
@@ -902,6 +945,10 @@ export function evaluateWindowSuggestions(
     if (bestLexPts > 0) {
       signals.push({ id: 'lexical', label: 'Path / Title Lexical', points: bestLexPts, max: 15 });
       reasons.push('Title/path keyword match');
+    }
+    if (bestAffinityPts !== 0) {
+      signals.push({ id: 'affinity', label: 'Feedback Affinity', points: bestAffinityPts, max: 10 });
+      reasons.push(bestAffinityPts > 0 ? 'Positive user affinity' : 'Prior user rejections');
     }
     if (bestConflictPts < 0) {
       signals.push({ id: 'conflict', label: 'Conflicting Workspace', points: bestConflictPts, max: 25 });
@@ -943,4 +990,343 @@ export function evaluateWindowSuggestions(
   return results.length > MAX_WINDOW_SUGGESTIONS
     ? results.slice(0, MAX_WINDOW_SUGGESTIONS)
     : results;
+}
+
+const MAX_AFFINITY_RECORDS = 500;
+
+export function computeAffinityPoints(rec: AffinityRecord): number {
+  const total = rec.accepted + rec.rejected;
+  if (total < 5) return 0;
+  const smoothed = (rec.accepted + 2) / (total + 4);
+  const raw = Math.round((smoothed - 0.5) * 24);
+  return raw > 10 ? 10 : raw < -10 ? -10 : raw;
+}
+
+export function deriveAffinitySourceAndPattern(
+  rawUrl: string,
+): { source: 'workspace' | 'domain'; pattern: string } | null {
+  const feat = analyzeUrl(rawUrl, () => null, 'affinity');
+  if (feat.status !== 'ready' || !feat.hostname) return null;
+  for (const wk of feat.workspaceKeys) {
+    if (wk.startsWith('repo:')) {
+      return { source: 'workspace', pattern: `${wk.slice(5)}/*` };
+    }
+    if (wk.startsWith('local:')) {
+      return { source: 'workspace', pattern: `${wk.slice(6)}/*` };
+    }
+  }
+  const bareHost = feat.hostname.startsWith('www.') ? feat.hostname.slice(4) : feat.hostname;
+  return { source: 'domain', pattern: `${bareHost}/*` };
+}
+
+function matchAffinityPointsForGroup(
+  records: AffinityRecord[] | undefined,
+  feat: CachedUrlFeature,
+  candidateWs: string[],
+): number {
+  if (!records || records.length === 0) return 0;
+  const bareHost = feat.hostname.startsWith('www.') ? feat.hostname.slice(4) : feat.hostname;
+  let best = 0;
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i]!;
+    const patHostPath = rec.pattern.replace(/\/\*$/, '').toLowerCase();
+    let matched = false;
+    if (rec.source === 'workspace') {
+      for (const wk of candidateWs) {
+        if (wk.slice(wk.indexOf(':') + 1).toLowerCase() === patHostPath) {
+          matched = true;
+          break;
+        }
+      }
+    } else if (bareHost === patHostPath || feat.hostname === patHostPath) {
+      matched = true;
+    }
+    if (!matched) continue;
+    const pts = computeAffinityPoints(rec);
+    if (Math.abs(pts) > Math.abs(best)) best = pts;
+  }
+  return best;
+}
+
+export function recordExplicitUserAffinity(
+  records: readonly AffinityRecord[],
+  input: {
+    url: string;
+    groupTitle: string;
+    color: TabGroupColor;
+    accepted: boolean;
+    now: number;
+  },
+): AffinityRecord[] {
+  const cleanTitle = input.groupTitle.trim();
+  if (!cleanTitle) return [...records];
+  const derived = deriveAffinitySourceAndPattern(input.url);
+  if (!derived) return [...records];
+  const key = `${derived.source}|${derived.pattern.toLowerCase()}|${cleanTitle.toLowerCase()}`;
+  const next = records.map((r) => ({ ...r }));
+  const existing = next.find((r) => r.key === key);
+  if (existing) {
+    if (input.accepted) existing.accepted += 1;
+    else existing.rejected += 1;
+    existing.color = input.color;
+    existing.updatedAt = input.now;
+  } else {
+    next.push({
+      key,
+      source: derived.source,
+      pattern: derived.pattern,
+      groupTitle: cleanTitle,
+      color: input.color,
+      accepted: input.accepted ? 1 : 0,
+      rejected: input.accepted ? 0 : 1,
+      updatedAt: input.now,
+    });
+  }
+  if (next.length > MAX_AFFINITY_RECORDS) {
+    next.sort((a, b) => b.updatedAt - a.updatedAt);
+    return next.slice(0, MAX_AFFINITY_RECORDS);
+  }
+  return next;
+}
+
+export function computeRulePromotions(
+  records: readonly AffinityRecord[],
+  existingRules: readonly GroupingRule[],
+  dismissedPromotionIds: ReadonlySet<string>,
+): RulePromotionCandidate[] {
+  const covered = new Set(
+    existingRules.map(
+      (r) => `${r.pattern.trim().toLowerCase()}|${r.groupTitle.trim().toLowerCase()}`,
+    ),
+  );
+  const out: RulePromotionCandidate[] = [];
+  for (const rec of records) {
+    if (rec.accepted < 5) continue;
+    const total = rec.accepted + rec.rejected;
+    const ratio = (rec.accepted + 2) / (total + 4);
+    if (ratio < 0.75) continue;
+    const id = `promo:${rec.key}`;
+    if (dismissedPromotionIds.has(id)) continue;
+    if (covered.has(`${rec.pattern.toLowerCase()}|${rec.groupTitle.toLowerCase()}`)) continue;
+    out.push({
+      id,
+      pattern: rec.pattern,
+      groupTitle: rec.groupTitle,
+      color: rec.color,
+      accepted: rec.accepted,
+      rejected: rec.rejected,
+      ratio: Number(ratio.toFixed(2)),
+    });
+  }
+  out.sort((a, b) => b.accepted - a.accepted || b.ratio - a.ratio || a.id.localeCompare(b.id));
+  return out.slice(0, 10);
+}
+
+export function simulateUrlDecision(input: SimulateUrlDecisionInput): SimulatedUrlDecision {
+  const {
+    url,
+    title = '',
+    openerTabId,
+    window: win,
+    settings,
+    compiledRules = [],
+    extractDomain,
+    domainExtractorTag = 'default',
+    affinityRecords = [],
+  } = input;
+
+  const trimmed = url.trim();
+  const feat = analyzeUrl(trimmed, extractDomain, domainExtractorTag);
+  const zeroSignals: SimulatedUrlDecision['signals'] = [
+    { id: 'workspace', label: 'Structured Workspace', points: 0, max: 35 },
+    { id: 'opener', label: 'Opener Lineage', points: 0, max: 25 },
+    { id: 'domain', label: 'eTLD+1 Domain', points: 0, max: 15 },
+    { id: 'lexical', label: 'Path / Title Lexical', points: 0, max: 15 },
+    { id: 'affinity', label: 'Feedback Affinity', points: 0, max: 10 },
+    { id: 'conflict', label: 'Conflicting Workspace', points: 0, max: 25 },
+  ];
+
+  if (feat.status === 'excluded') {
+    return {
+      url: trimmed,
+      verdict: 'excluded',
+      score: 0,
+      runnerUpScore: 0,
+      margin: 0,
+      reasons: ['Protected or invalid URL scheme'],
+      signals: zeroSignals,
+      note: 'Protected browser URLs are never grouped.',
+    };
+  }
+  if (feat.status === 'deferred-transit') {
+    return {
+      url: trimmed,
+      verdict: 'deferred-transit',
+      score: 0,
+      runnerUpScore: 0,
+      margin: 0,
+      reasons: ['OAuth / SSO redirect host'],
+      signals: zeroSignals,
+      note: 'Held until navigation commits to its final destination URL.',
+    };
+  }
+
+  if (compiledRules.length > 0) {
+    const ruleEval = evaluateUrlAgainstRules(trimmed, compiledRules);
+    if (ruleEval.kind === 'match') {
+      const rule = ruleEval.rule;
+      const existing = win.groups.find(
+        (g) => !g.shared && g.title.trim().toLowerCase() === rule.groupTitle.trim().toLowerCase(),
+      );
+      return {
+        url: trimmed,
+        verdict: 'rule-match',
+        ...(existing ? { targetGroupNodeId: existing.nodeId } : {}),
+        targetGroupTitle: existing ? existing.title || rule.groupTitle : rule.groupTitle,
+        ...(rule.folderTitle ? { targetFolderTitle: rule.folderTitle } : {}),
+        score: 95,
+        runnerUpScore: 0,
+        margin: 95,
+        reasons: [`Rule match: ${rule.pattern}`],
+        signals: [{ id: 'rule', label: 'Explicit Rule', points: 95, max: 95 }],
+        note: `Matched active rule: ${rule.pattern}`,
+      };
+    }
+  }
+
+  const indexed = buildGroupProfiles(win.groups, extractDomain, domainExtractorTag);
+  const titleFeat = title ? getTitleFeature(title) : null;
+  const candidateWs =
+    titleFeat && titleFeat.ticketKeys.length > 0
+      ? [...feat.workspaceKeys, ...titleFeat.ticketKeys]
+      : feat.workspaceKeys;
+  const candidateTokens =
+    !titleFeat || titleFeat.tokens.length === 0
+      ? feat.pathTokens
+      : feat.pathTokens.length === 0
+        ? titleFeat.tokens
+        : [...new Set([...titleFeat.tokens, ...feat.pathTokens])];
+  const openerGroupIdx =
+    openerTabId !== undefined ? indexed.tabIdToGroupIdx.get(openerTabId) : undefined;
+
+  const affinityByGroupTitle = new Map<string, AffinityRecord[]>();
+  for (const rec of affinityRecords) {
+    const key = rec.groupTitle.trim().toLowerCase();
+    const arr = affinityByGroupTitle.get(key) ?? [];
+    arr.push(rec);
+    affinityByGroupTitle.set(key, arr);
+  }
+
+  let bestIdx = -1;
+  let bestScore = -1;
+  let runnerScore = 0;
+  let bestParts = { ws: 0, opener: 0, domain: 0, lex: 0, affinity: 0, conflict: 0, wsKey: '' };
+
+  for (const profile of indexed.profiles) {
+    let matchedWs: string | undefined;
+    for (const wk of candidateWs) {
+      if (profile.workspaceKeys.has(wk)) {
+        matchedWs = wk;
+        break;
+      }
+    }
+    const ws = matchedWs ? 35 : 0;
+    const opener = openerGroupIdx === profile.index ? 25 : 0;
+    const domain =
+      matchedWs !== undefined ||
+      (feat.domain !== null && !feat.isMultiPurposeDomain && profile.domains.has(feat.domain))
+        ? 15
+        : 0;
+    let lexOverlap = 0;
+    for (const tok of candidateTokens) {
+      if (profile.tokens.has(tok)) lexOverlap += 1;
+    }
+    const lex = lexOverlap > 0 ? Math.min(15, lexOverlap * 5) : 0;
+    const affinity = matchAffinityPointsForGroup(
+      affinityByGroupTitle.get(profile.group.title.trim().toLowerCase()),
+      feat,
+      candidateWs,
+    );
+    let conflict = 0;
+    if (!matchedWs) {
+      for (const kind of feat.workspaceKinds) {
+        if (profile.workspaceKinds.has(kind)) {
+          conflict = -25;
+          break;
+        }
+      }
+      if (conflict === 0 && titleFeat && titleFeat.ticketKeys.length > 0 && profile.workspaceKinds.has('ticket')) {
+        conflict = -25;
+      }
+    }
+    const raw = ws + opener + domain + lex + affinity + conflict;
+    const net = raw < 0 ? 0 : raw > 100 ? 100 : raw;
+    if (net > bestScore || (net === bestScore && profile.index < bestIdx)) {
+      if (bestScore > 0) runnerScore = bestScore;
+      bestScore = net;
+      bestIdx = profile.index;
+      bestParts = { ws, opener, domain, lex, affinity, conflict, wsKey: matchedWs ?? '' };
+    } else if (net > runnerScore) {
+      runnerScore = net;
+    }
+  }
+
+  if (bestIdx === -1 || bestScore <= 0) {
+    return {
+      url: trimmed,
+      verdict: 'no-action',
+      score: 0,
+      runnerUpScore: 0,
+      margin: 0,
+      reasons: ['No matching workspace, domain, or opener signal'],
+      signals: zeroSignals,
+      note: `Gate: score >= ${settings.autoThreshold} and margin >= ${settings.minMargin}`,
+    };
+  }
+
+  const bestProfile = indexed.profiles[bestIdx]!;
+  const margin = bestScore - runnerScore;
+  const verdict: SimulatedUrlDecision['verdict'] =
+    settings.mode !== 'manual' && bestScore >= settings.autoThreshold && margin >= settings.minMargin
+      ? settings.mode === 'auto'
+        ? 'auto-assign'
+        : 'would-auto'
+      : settings.mode !== 'manual' && bestScore >= settings.suggestThreshold
+        ? 'suggest'
+        : 'no-action';
+
+  const reasons: string[] = [];
+  if (bestParts.ws > 0 && bestParts.wsKey) reasons.push(formatWorkspaceReason(bestParts.wsKey));
+  if (bestParts.opener > 0) reasons.push('Opened from tab in group');
+  if (bestParts.domain > 0 && feat.domain) reasons.push(`Domain ${feat.domain}`);
+  if (bestParts.lex > 0) reasons.push('Title/path keyword match');
+  if (bestParts.affinity !== 0) {
+    reasons.push(bestParts.affinity > 0 ? 'Positive user affinity' : 'Prior user rejections');
+  }
+  const openerFolder =
+    openerGroupIdx === bestIdx && openerTabId !== undefined
+      ? indexed.tabIdToFolder.get(openerTabId)
+      : undefined;
+  const folder = findBestFolder(bestProfile, candidateWs, candidateTokens, openerFolder);
+
+  return {
+    url: trimmed,
+    verdict,
+    targetGroupNodeId: bestProfile.group.nodeId,
+    targetGroupTitle: bestProfile.group.title || 'Untitled group',
+    ...(folder ? { targetFolderTitle: folder.folderTitle } : {}),
+    score: bestScore,
+    runnerUpScore: runnerScore,
+    margin,
+    reasons: reasons.length > 0 ? reasons : ['Weak match below gate'],
+    signals: [
+      { id: 'workspace', label: 'Structured Workspace', points: bestParts.ws, max: 35 },
+      { id: 'opener', label: 'Opener Lineage', points: bestParts.opener, max: 25 },
+      { id: 'domain', label: 'eTLD+1 Domain', points: bestParts.domain, max: 15 },
+      { id: 'lexical', label: 'Path / Title Lexical', points: bestParts.lex, max: 15 },
+      { id: 'affinity', label: 'Feedback Affinity', points: bestParts.affinity, max: 10 },
+      { id: 'conflict', label: 'Conflicting Workspace', points: bestParts.conflict, max: 25 },
+    ],
+    note: `Gate: score >= ${settings.autoThreshold} and margin >= ${settings.minMargin}`,
+  };
 }

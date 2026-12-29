@@ -24,8 +24,11 @@ import type {
   CloseParentPolicy,
   PartialPreferences,
   RowActionMode,
+  SimulatedUrlDecision,
   TabGroupColor,
+  TabNode,
   ThemePreference,
+  TreeNode,
 } from '../core/types';
 import { useWorkspaceStore, type WorkspaceClientStore } from '../ui/client-store';
 import { DENSITY_CONFIG, DENSITY_OPTIONS } from '../ui/density';
@@ -80,9 +83,6 @@ const STUDIO_TABS: Array<{ id: StudioTabId; label: string; phase?: string; descr
   {
     id: 'simulator',
     label: 'Simulator',
-    phase: 'v1.2',
-    description:
-      'Paste any URL and opener context to inspect rule hits, signal weights, OAuth transit filtering, and final placement.',
   },
   {
     id: 'snapshots',
@@ -107,11 +107,27 @@ function triggerJsonDownload(filename: string, content: string) {
   }
 }
 
+function collectTabsInNodes(nodes: TreeNode[], out: TabNode[]): void {
+  for (const node of nodes) {
+    if (node.kind === 'tab') {
+      out.push(node);
+    }
+    collectTabsInNodes(node.children, out);
+  }
+}
+
 export function OptionsApp({ store }: OptionsAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
   const [activeTab, setActiveTab] = useState<StudioTabId>('appearance');
   const [busySnapshotId, setBusySnapshotId] = useState<string | null>(null);
   const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
+  const [busyPromotionId, setBusyPromotionId] = useState<string | null>(null);
+  const [lifecycleStatus, setLifecycleStatus] = useState<string | null>(null);
+  const [simUrl, setSimUrl] = useState('https://github.com/acme/nested-tabs/issues/77');
+  const [simWindowId, setSimWindowId] = useState<number | null>(null);
+  const [simOpenerTabId, setSimOpenerTabId] = useState('');
+  const [simResult, setSimResult] = useState<SimulatedUrlDecision | null>(null);
+  const [simBusy, setSimBusy] = useState(false);
   const [rulePattern, setRulePattern] = useState('');
   const [ruleTarget, setRuleTarget] = useState('');
   const [ruleColor, setRuleColor] = useState<TabGroupColor>('blue');
@@ -129,10 +145,38 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const tabRefs = useRef(new Map<StudioTabId, HTMLButtonElement>());
 
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
-  const { appearance, behavior, focus, grouping } = preferences;
+  const { appearance, behavior, focus, grouping, lifecycle } = preferences;
   const densityMeta = DENSITY_CONFIG[appearance.density];
   const groupingRules = state?.groupingRules ?? [];
   const pendingSuggestions = state?.suggestions ?? [];
+  const rulePromotions = state?.rulePromotions ?? [];
+  const lockedTabNodeIds = state?.lockedTabNodeIds ?? [];
+  const allTabsByNodeId = useMemo(() => {
+    const map = new Map<string, TabNode>();
+    for (const win of state?.windows ?? []) {
+      const list: TabNode[] = [];
+      for (const grp of win.groups) collectTabsInNodes(grp.children, list);
+      collectTabsInNodes(win.ungrouped, list);
+      for (const tab of list) map.set(tab.nodeId, tab);
+    }
+    return map;
+  }, [state?.windows]);
+  const simTargetWindow = useMemo(() => {
+    const wins = state?.windows ?? [];
+    if (wins.length === 0) return null;
+    if (simWindowId !== null) {
+      const found = wins.find((w) => w.windowId === simWindowId);
+      if (found) return found;
+    }
+    return wins.find((w) => w.focused) ?? wins[0] ?? null;
+  }, [state?.windows, simWindowId]);
+  const simWindowTabs = useMemo(() => {
+    if (!simTargetWindow) return [];
+    const list: TabNode[] = [];
+    for (const grp of simTargetWindow.groups) collectTabsInNodes(grp.children, list);
+    collectTabsInNodes(simTargetWindow.ungrouped, list);
+    return list;
+  }, [simTargetWindow]);
   const autoRecoverySnapshots = useMemo(
     () => (state?.recoverySnapshots ?? []).filter((s) => s.reason === 'ambiguous_restart'),
     [state?.recoverySnapshots],
@@ -361,7 +405,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v1.1 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v1.2 · {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -1107,12 +1151,17 @@ export function OptionsApp({ store }: OptionsAppProps) {
                   <strong>Assisted (Recommended)</strong>
                   <span>Shows explainable suggestion cards; never moves tabs silently.</span>
                 </button>
-                <button type="button" className={styles.modeCard} disabled aria-pressed={false}>
-                  <strong>
-                    Smart Auto (New Only){' '}
-                    <span className={styles.phaseTag}>v1.2</span>
-                  </strong>
-                  <span>Opt-in auto-grouping for new ungrouped tabs arrives in v1.2.</span>
+                <button
+                  type="button"
+                  className={`${styles.modeCard} ${grouping.mode === 'auto' ? styles.modeCardActive : ''}`}
+                  aria-pressed={grouping.mode === 'auto'}
+                  onClick={() => updatePrefs({ grouping: { mode: 'auto' } })}
+                >
+                  <strong>Smart Auto (New Only)</strong>
+                  <span>
+                    Opt-in auto-grouping for new ungrouped background tabs only. Undo or manual
+                    drag locks the tab out.
+                  </span>
                 </button>
               </div>
 
@@ -1171,6 +1220,42 @@ export function OptionsApp({ store }: OptionsAppProps) {
                     }
                   />
                 </div>
+                <div className={styles.sliderRow}>
+                  <div className={styles.sliderHead}>
+                    <label htmlFor="nt-settle-debounce">Navigation settle debounce</label>
+                    <span>{grouping.settleDebounceMs} ms</span>
+                  </div>
+                  <input
+                    id="nt-settle-debounce"
+                    type="range"
+                    min={250}
+                    max={2000}
+                    step={50}
+                    value={grouping.settleDebounceMs}
+                    onChange={(e) =>
+                      updatePrefs({ grouping: { settleDebounceMs: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+                <div className={styles.snapSwitchGroup}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={grouping.rulePromotionPrompts}
+                    aria-label="Enable rule promotion prompts"
+                    className={`${styles.switchBtn} ${grouping.rulePromotionPrompts ? styles.switchOn : ''}`}
+                    onClick={() =>
+                      updatePrefs({
+                        grouping: { rulePromotionPrompts: !grouping.rulePromotionPrompts },
+                      })
+                    }
+                  >
+                    <span className={styles.switchThumb} />
+                  </button>
+                  <span className={styles.snapSwitchLabel}>
+                    Suggest rule promotion after repeated explicit feedback
+                  </span>
+                </div>
                 <div>
                   <button
                     type="button"
@@ -1181,12 +1266,101 @@ export function OptionsApp({ store }: OptionsAppProps) {
                           autoThreshold: DEFAULT_PREFERENCES.grouping.autoThreshold,
                           minMargin: DEFAULT_PREFERENCES.grouping.minMargin,
                           suggestThreshold: DEFAULT_PREFERENCES.grouping.suggestThreshold,
+                          settleDebounceMs: DEFAULT_PREFERENCES.grouping.settleDebounceMs,
+                          rulePromotionPrompts: DEFAULT_PREFERENCES.grouping.rulePromotionPrompts,
                         },
                       })
                     }
                   >
                     Reset thresholds
                   </button>
+                </div>
+              </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>Tab Lifecycle &amp; Duplicate Hygiene</h2>
+                <div className={styles.lifecycleGrid}>
+                  <div className={styles.snapSwitchGroup}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={lifecycle.idleDiscardEnabled}
+                      aria-label="Enable idle tab discard"
+                      className={`${styles.switchBtn} ${lifecycle.idleDiscardEnabled ? styles.switchOn : ''}`}
+                      onClick={() =>
+                        updatePrefs({
+                          lifecycle: { idleDiscardEnabled: !lifecycle.idleDiscardEnabled },
+                        })
+                      }
+                    >
+                      <span className={styles.switchThumb} />
+                    </button>
+                    <span className={styles.snapSwitchLabel}>
+                      Opt-in periodic idle tabs.discard() (never discards active, pinned, audible,
+                      shared, or Split View tabs)
+                    </span>
+                  </div>
+                  <div className={styles.sliderRow}>
+                    <div className={styles.sliderHead}>
+                      <label htmlFor="nt-idle-minutes">Idle discard threshold</label>
+                      <span>{lifecycle.idleDiscardMinutes} min</span>
+                    </div>
+                    <input
+                      id="nt-idle-minutes"
+                      type="range"
+                      min={5}
+                      max={240}
+                      step={5}
+                      value={lifecycle.idleDiscardMinutes}
+                      onChange={(e) =>
+                        updatePrefs({
+                          lifecycle: { idleDiscardMinutes: Number(e.target.value) },
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.rowBtnGroup}>
+                    <button
+                      type="button"
+                      className={styles.smallBtn}
+                      onClick={() => {
+                        setLifecycleStatus(null);
+                        void store.sendCommand({ type: 'discardIdleTabs' }).then((res) => {
+                          if (res.ok) {
+                            setLifecycleStatus(
+                              `Discarded ${res.affectedCount ?? 0} idle tab(s).`,
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      Discard idle tabs now
+                    </button>
+                    {lifecycleStatus && (
+                      <span className={styles.subtitle} role="status">
+                        {lifecycleStatus}
+                      </span>
+                    )}
+                  </div>
+                  <div className={styles.snapSwitchGroup}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={lifecycle.showDuplicateBadges}
+                      aria-label="Show duplicate URL badges"
+                      className={`${styles.switchBtn} ${lifecycle.showDuplicateBadges ? styles.switchOn : ''}`}
+                      onClick={() =>
+                        updatePrefs({
+                          lifecycle: { showDuplicateBadges: !lifecycle.showDuplicateBadges },
+                        })
+                      }
+                    >
+                      <span className={styles.switchThumb} />
+                    </button>
+                    <span className={styles.snapSwitchLabel}>
+                      Show canonical duplicate URL badges (dup ×N) in Popup
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1225,6 +1399,11 @@ export function OptionsApp({ store }: OptionsAppProps) {
                       <td>Path / Title Lexical</td>
                       <td>+15</td>
                       <td>Shared non-stopword tokens across title and path</td>
+                    </tr>
+                    <tr>
+                      <td>Feedback Affinity</td>
+                      <td>-10..+10</td>
+                      <td>Beta-smoothed explicit accept/reject/move feedback (never trains on auto)</td>
                     </tr>
                     <tr>
                       <td>Conflicting Workspace</td>
@@ -1317,6 +1496,296 @@ export function OptionsApp({ store }: OptionsAppProps) {
                   </div>
                 )}
               </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>Rule Promotions ({rulePromotions.length})</h2>
+                {rulePromotions.length === 0 ? (
+                  <p className={styles.subtitle}>
+                    Repeated explicit accept/move actions surface promotion prompts here.
+                  </p>
+                ) : (
+                  <div className={styles.keepOpenList}>
+                    {rulePromotions.map((promo) => (
+                      <div key={promo.id} className={styles.keepOpenRow}>
+                        <div className={styles.keepOpenMeta}>
+                          <code className={styles.codeChip}>{promo.pattern}</code>
+                          <span>→ {promo.groupTitle}</span>
+                          <span className={styles.badgeOk}>
+                            {promo.accepted} accepted · {Math.round(promo.ratio * 100)}%
+                          </span>
+                        </div>
+                        <div className={styles.rowBtnGroup}>
+                          <button
+                            type="button"
+                            className={styles.smallBtn}
+                            aria-label={`Promote to Rule: ${promo.pattern} → ${promo.groupTitle}`}
+                            disabled={busyPromotionId !== null}
+                            onClick={() => {
+                              setBusyPromotionId(promo.id);
+                              void store
+                                .sendCommand({
+                                  type: 'promoteAffinityToRule',
+                                  promotionId: promo.id,
+                                })
+                                .finally(() => setBusyPromotionId(null));
+                            }}
+                          >
+                            Promote to Rule
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.smallBtn}
+                            aria-label={`Dismiss promotion ${promo.pattern} → ${promo.groupTitle}`}
+                            disabled={busyPromotionId !== null}
+                            onClick={() => {
+                              setBusyPromotionId(promo.id);
+                              void store
+                                .sendCommand({
+                                  type: 'dismissRulePromotion',
+                                  promotionId: promo.id,
+                                })
+                                .finally(() => setBusyPromotionId(null));
+                            }}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className={styles.subSection}>
+                <h2 className={styles.subTitle}>
+                  Manual Override Locks ({lockedTabNodeIds.length})
+                </h2>
+                {lockedTabNodeIds.length === 0 ? (
+                  <p className={styles.subtitle}>
+                    Tabs undone or dragged to Ungrouped are locked out of Smart Auto.
+                  </p>
+                ) : (
+                  <div className={styles.keepOpenList}>
+                    {lockedTabNodeIds.map((nodeId) => {
+                      const tab = allTabsByNodeId.get(nodeId);
+                      return (
+                        <div key={nodeId} className={styles.keepOpenRow}>
+                          <div className={styles.keepOpenMeta}>
+                            <strong>{tab?.title || nodeId}</strong>
+                            {tab?.url && <span className={styles.subtitle}>{tab.url}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            className={styles.smallBtn}
+                            aria-label={`Unlock ${tab?.title || nodeId}`}
+                            onClick={() =>
+                              void store.sendCommand({
+                                type: 'toggleTabManualLock',
+                                nodeId,
+                                locked: false,
+                              })
+                            }
+                          >
+                            Unlock
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'simulator' && (
+            <section
+              id="studio-panel-simulator"
+              tabIndex={-1}
+              className={styles.card}
+              role="tabpanel"
+              aria-labelledby="studio-tab-simulator"
+            >
+              <div>
+                <h1 className={styles.title}>Live URL Decision Simulator</h1>
+                <p className={styles.subtitle}>
+                  Dry-run any candidate URL against the live window state, compiled rules,
+                  opener lineage, OAuth/SSO transit exclusions, and explicit feedback affinity.
+                </p>
+              </div>
+
+              <div className={styles.simPresets} role="group" aria-label="Simulator presets">
+                <button
+                  type="button"
+                  className={styles.smallBtn}
+                  onClick={() => setSimUrl('https://github.com/acme/nested-tabs/issues/77')}
+                >
+                  GitHub issue link
+                </button>
+                <button
+                  type="button"
+                  className={styles.smallBtn}
+                  onClick={() =>
+                    setSimUrl('https://accounts.google.com/o/oauth2/v2/auth?client_id=demo')
+                  }
+                >
+                  OAuth redirect
+                </button>
+                <button
+                  type="button"
+                  className={styles.smallBtn}
+                  onClick={() => setSimUrl('https://docs.google.com/document/d/demo/edit')}
+                >
+                  Google Docs
+                </button>
+                <button
+                  type="button"
+                  className={styles.smallBtn}
+                  onClick={() => setSimUrl('http://localhost:5173/dashboard')}
+                >
+                  Localhost dev server
+                </button>
+              </div>
+
+              <form
+                className={styles.simForm}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const url = simUrl.trim();
+                  if (!url) return;
+                  setSimBusy(true);
+                  const openerTabId = simOpenerTabId ? Number(simOpenerTabId) : undefined;
+                  void store
+                    .sendCommand({
+                      type: 'simulateUrlDecision',
+                      url,
+                      ...(simTargetWindow ? { windowId: simTargetWindow.windowId } : {}),
+                      ...(openerTabId !== undefined && Number.isFinite(openerTabId)
+                        ? { openerTabId }
+                        : {}),
+                    })
+                    .then((res) => {
+                      if (res.ok && res.simulation) {
+                        setSimResult(res.simulation);
+                      } else {
+                        setSimResult(null);
+                      }
+                    })
+                    .catch(() => setSimResult(null))
+                    .finally(() => setSimBusy(false));
+                }}
+              >
+                <div className={styles.formField}>
+                  <label htmlFor="nt-sim-url">Candidate URL</label>
+                  <input
+                    id="nt-sim-url"
+                    type="text"
+                    className={styles.textInput}
+                    value={simUrl}
+                    onChange={(e) => setSimUrl(e.target.value)}
+                    placeholder="https://github.com/acme/repo/issues/1"
+                  />
+                </div>
+                <div className={styles.simMetaRow}>
+                  {(state?.windows.length ?? 0) > 1 && (
+                    <div className={styles.formField}>
+                      <label htmlFor="nt-sim-window">Window</label>
+                      <select
+                        id="nt-sim-window"
+                        className={styles.selectInput}
+                        value={simTargetWindow?.windowId ?? ''}
+                        onChange={(e) => setSimWindowId(Number(e.target.value))}
+                      >
+                        {(state?.windows ?? []).map((w, i) => (
+                          <option key={w.windowId} value={w.windowId}>
+                            Window {i + 1} ({countTabsInWindow(w)} tabs)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className={styles.formField} style={{ flex: 1 }}>
+                    <label htmlFor="nt-sim-opener">Opener tab (optional)</label>
+                    <select
+                      id="nt-sim-opener"
+                      className={styles.selectInput}
+                      value={simOpenerTabId}
+                      onChange={(e) => setSimOpenerTabId(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {simWindowTabs.map((t) => (
+                        <option key={t.nodeId} value={String(t.tabId)}>
+                          {t.title || t.url}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button type="submit" className={styles.primaryBtn} disabled={simBusy}>
+                    Evaluate URL
+                  </button>
+                </div>
+              </form>
+
+              {simResult && (
+                <div className={styles.simResultCard} role="region" aria-label="Simulation result">
+                  <div className={styles.simScoreRow}>
+                    <div className={styles.keepOpenMeta}>
+                      <span className={styles.verdictPill}>{simResult.verdict}</span>
+                      {simResult.targetGroupTitle && (
+                        <strong>
+                          →{' '}
+                          {simResult.targetFolderTitle
+                            ? `${simResult.targetGroupTitle} › ${simResult.targetFolderTitle}`
+                            : simResult.targetGroupTitle}
+                        </strong>
+                      )}
+                    </div>
+                    <div className={styles.simScoreReadout}>
+                      <span className={styles.simScoreValue}>{simResult.score}</span>
+                      <span className={styles.subtitle}>
+                        / 100 · runner-up {simResult.runnerUpScore} (margin +{simResult.margin})
+                      </span>
+                    </div>
+                  </div>
+                  <div className={styles.simBar} aria-hidden="true">
+                    <div
+                      className={styles.simBarFill}
+                      style={{ width: `${Math.max(0, Math.min(100, simResult.score))}%` }}
+                    />
+                  </div>
+                  {simResult.note && <p className={styles.subtitle}>{simResult.note}</p>}
+                  {simResult.reasons.length > 0 && (
+                    <div className={styles.exclusionsList}>
+                      {simResult.reasons.map((r) => (
+                        <span key={r} className={styles.codeChip}>
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {simResult.signals.length > 0 && (
+                    <table className={styles.rulesTable} aria-label="Simulated signal breakdown">
+                      <thead>
+                        <tr>
+                          <th scope="col">Signal</th>
+                          <th scope="col">Points</th>
+                          <th scope="col">Max</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {simResult.signals.map((sig) => (
+                          <tr key={`${sig.id}-${sig.label}`}>
+                            <td>{sig.label}</td>
+                            <td>
+                              {sig.points > 0 ? `+${sig.points}` : sig.points}
+                            </td>
+                            <td>{sig.max}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
             </section>
           )}
 

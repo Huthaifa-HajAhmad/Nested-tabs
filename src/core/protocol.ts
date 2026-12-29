@@ -7,6 +7,8 @@ import {
   PartialPreferencesSchema,
   PreferencesSchema,
   RecoverySnapshotMetaSchema,
+  RulePromotionCandidateSchema,
+  SimulatedUrlDecisionSchema,
   TabGroupColorSchema,
   UndoSummarySchema,
   WindowTreeSnapshotSchema,
@@ -19,6 +21,8 @@ import type {
   PartialPreferences,
   Preferences,
   RecoverySnapshotMeta,
+  RulePromotionCandidate,
+  SimulatedUrlDecision,
   TabGroupColor,
   UndoSummary,
   WindowTreeSnapshot,
@@ -33,6 +37,11 @@ export const SESSION_BINDINGS_KEY = 'nt_bindings_v1';
 export const SESSION_COLLAPSED_KEY = 'nt_collapsed_v1';
 export const SESSION_FOCUS_ROOTS_KEY = 'nt_focus_roots_v1';
 export const SESSION_DISMISSED_SUGGESTIONS_KEY = 'nt_dismissed_suggestions_v1';
+export const LOCAL_AFFINITY_KEY = 'nt_affinity_v1';
+export const SESSION_MANUAL_LOCKS_KEY = 'nt_manual_locks_v1';
+export const SESSION_TAB_ACTIVITY_KEY = 'nt_tab_activity_v1';
+export const SESSION_DISMISSED_PROMOTIONS_KEY = 'nt_dismissed_promotions_v1';
+export const IDLE_DISCARD_ALARM_NAME = 'nt-idle-discard-v1';
 
 export type WorkspaceCommand =
   | { type: 'activateTab'; tabId: number; windowId: number }
@@ -118,7 +127,13 @@ export type WorkspaceCommand =
     }
   | { type: 'acceptSuggestion'; suggestionId: string }
   | { type: 'dismissSuggestion'; suggestionId: string }
-  | { type: 'dismissAllSuggestions'; windowId?: number };
+  | { type: 'dismissAllSuggestions'; windowId?: number }
+  | { type: 'simulateUrlDecision'; url: string; windowId?: number; openerTabId?: number }
+  | { type: 'promoteAffinityToRule'; promotionId: string }
+  | { type: 'dismissRulePromotion'; promotionId: string }
+  | { type: 'toggleTabManualLock'; nodeId: string; locked?: boolean }
+  | { type: 'discardIdleTabs'; windowId?: number }
+  | { type: 'closeDuplicateTabs'; windowId?: number };
 
 export type ClientMessage =
   | { type: 'subscribe'; lastKnownRevision?: number }
@@ -142,6 +157,8 @@ export type ServerMessage =
       undoSummary?: UndoSummary;
       groupingRules?: GroupingRule[];
       suggestions?: AssistedSuggestion[];
+      rulePromotions?: RulePromotionCandidate[];
+      lockedTabNodeIds?: string[];
     }
   | {
       type: 'ack';
@@ -151,6 +168,7 @@ export type ServerMessage =
       affectedCount?: number;
       exportedJson?: string;
       snapshotId?: string;
+      simulation?: SimulatedUrlDecision;
       error?: CommandError;
     };
 
@@ -261,6 +279,21 @@ export const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('acceptSuggestion'), suggestionId: v.string() }),
   v.object({ type: v.literal('dismissSuggestion'), suggestionId: v.string() }),
   v.object({ type: v.literal('dismissAllSuggestions'), windowId: v.optional(v.number()) }),
+  v.object({
+    type: v.literal('simulateUrlDecision'),
+    url: v.string(),
+    windowId: v.optional(v.number()),
+    openerTabId: v.optional(v.number()),
+  }),
+  v.object({ type: v.literal('promoteAffinityToRule'), promotionId: v.string() }),
+  v.object({ type: v.literal('dismissRulePromotion'), promotionId: v.string() }),
+  v.object({
+    type: v.literal('toggleTabManualLock'),
+    nodeId: v.string(),
+    locked: v.optional(v.boolean()),
+  }),
+  v.object({ type: v.literal('discardIdleTabs'), windowId: v.optional(v.number()) }),
+  v.object({ type: v.literal('closeDuplicateTabs'), windowId: v.optional(v.number()) }),
 ]);
 
 export const ClientMessageSchema = v.variant('type', [
@@ -291,6 +324,8 @@ export const ServerMessageSchema = v.variant('type', [
     undoSummary: v.optional(UndoSummarySchema),
     groupingRules: v.optional(v.array(GroupingRuleSchema)),
     suggestions: v.optional(v.array(AssistedSuggestionSchema)),
+    rulePromotions: v.optional(v.array(RulePromotionCandidateSchema)),
+    lockedTabNodeIds: v.optional(v.array(v.string())),
   }),
   v.object({
     type: v.literal('ack'),
@@ -300,6 +335,7 @@ export const ServerMessageSchema = v.variant('type', [
     affectedCount: v.optional(v.number()),
     exportedJson: v.optional(v.string()),
     snapshotId: v.optional(v.string()),
+    simulation: v.optional(SimulatedUrlDecisionSchema),
     error: v.optional(
       v.object({
         code: v.string(),

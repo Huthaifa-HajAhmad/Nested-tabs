@@ -1,23 +1,32 @@
 import { hasSplitViewTab } from '../core/dnd';
+import { canonicalizeDuplicateUrl, planSafeDuplicateTabClosures } from '../core/duplicates';
 import {
   findFocusedRootContainer,
   groupHasSplitViewTab,
   planFocusModeGroupUpdates,
 } from '../core/focus';
 import {
+  computeRulePromotions,
   evaluateWindowSuggestions,
+  recordExplicitUserAffinity,
+  simulateUrlDecision,
   type TabRuntimeHint,
 } from '../core/grouping-intelligence';
 import {
+  IDLE_DISCARD_ALARM_NAME,
+  LOCAL_AFFINITY_KEY,
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
   parseClientMessage,
   PORT_NAME,
   SESSION_BINDINGS_KEY,
   SESSION_COLLAPSED_KEY,
+  SESSION_DISMISSED_PROMOTIONS_KEY,
   SESSION_DISMISSED_SUGGESTIONS_KEY,
   SESSION_FOCUS_ROOTS_KEY,
+  SESSION_MANUAL_LOCKS_KEY,
   SESSION_SUMMARY_KEY,
+  SESSION_TAB_ACTIVITY_KEY,
   type CommandError,
   type ServerMessage,
   type WorkspaceCommand,
@@ -71,6 +80,7 @@ import {
   type UndoWorkspaceCheckpoint,
 } from '../core/undo';
 import type {
+  AffinityRecord,
   AssistedSuggestion,
   ChromeGroupSnapshot,
   ChromeTabSnapshot,
@@ -80,7 +90,9 @@ import type {
   LiveBindingMap,
   Preferences,
   RecoverySnapshotMeta,
+  SimulatedUrlDecision,
   TabGroupColor,
+  TabNode,
   TreeMutationResult,
   TreeNode,
   WindowTreeSnapshot,
@@ -108,7 +120,8 @@ export type ChromeWorkspaceEvent =
   | { type: 'groups.changed' }
   | { type: 'windows.changed' }
   | { type: 'preferences.changed'; value: unknown }
-  | { type: 'rules.changed'; value: unknown };
+  | { type: 'rules.changed'; value: unknown }
+  | { type: 'alarm.fired'; name: string };
 
 export interface CommandOutcome {
   ok: boolean;
@@ -116,6 +129,7 @@ export interface CommandOutcome {
   affectedCount?: number;
   exportedJson?: string;
   snapshotId?: string;
+  simulation?: SimulatedUrlDecision;
   error?: CommandError;
 }
 
@@ -123,6 +137,7 @@ export interface WorkspaceControllerOptions {
   coalesceMs?: number;
   maxCoalesceMs?: number;
   durableSaveDebounceMs?: number;
+  autoSettleMsOverride?: number;
   persistence?: WorkspacePersistence;
 }
 
@@ -166,7 +181,78 @@ function preferencesSignature(prefs: Preferences): string {
     prefs.grouping.autoThreshold,
     prefs.grouping.minMargin,
     prefs.grouping.suggestThreshold,
+    prefs.grouping.settleDebounceMs,
+    prefs.grouping.rulePromotionPrompts,
+    prefs.lifecycle.idleDiscardEnabled,
+    prefs.lifecycle.idleDiscardMinutes,
+    prefs.lifecycle.showDuplicateBadges,
   ]);
+}
+
+const VALID_GROUP_COLORS = new Set<string>([
+  'grey',
+  'blue',
+  'red',
+  'yellow',
+  'green',
+  'pink',
+  'purple',
+  'cyan',
+  'orange',
+]);
+
+function parseAffinityRecords(raw: unknown): AffinityRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AffinityRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<AffinityRecord>;
+    if (
+      typeof rec.key === 'string' &&
+      (rec.source === 'workspace' || rec.source === 'domain') &&
+      typeof rec.pattern === 'string' &&
+      typeof rec.groupTitle === 'string' &&
+      typeof rec.color === 'string' &&
+      VALID_GROUP_COLORS.has(rec.color) &&
+      typeof rec.accepted === 'number' &&
+      Number.isFinite(rec.accepted) &&
+      rec.accepted >= 0 &&
+      typeof rec.rejected === 'number' &&
+      Number.isFinite(rec.rejected) &&
+      rec.rejected >= 0 &&
+      typeof rec.updatedAt === 'number' &&
+      Number.isFinite(rec.updatedAt) &&
+      rec.updatedAt >= 0
+    ) {
+      out.push({
+        key: rec.key,
+        source: rec.source,
+        pattern: rec.pattern,
+        groupTitle: rec.groupTitle,
+        color: rec.color as TabGroupColor,
+        accepted: Math.floor(rec.accepted),
+        rejected: Math.floor(rec.rejected),
+        updatedAt: Math.floor(rec.updatedAt),
+      });
+    }
+  }
+  if (out.length > 500) {
+    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return out.slice(0, 500);
+  }
+  return out;
+}
+
+function parseTabActivityMap(raw: unknown): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const tid = Number(k);
+    if (Number.isInteger(tid) && typeof v === 'number' && Number.isFinite(v)) {
+      out.set(tid, v);
+    }
+  }
+  return out;
 }
 
 function preferencesEqual(a: Preferences, b: Preferences): boolean {
@@ -472,6 +558,7 @@ export function createWorkspaceController(
   const coalesceMs = options.coalesceMs ?? 75;
   const maxCoalesceMs = options.maxCoalesceMs ?? 300;
   const durableSaveDebounceMs = options.durableSaveDebounceMs ?? 150;
+  const autoSettleMsOverride = options.autoSettleMsOverride;
   const persistence = options.persistence;
 
   let state: WorkspaceState = {
@@ -497,6 +584,14 @@ export function createWorkspaceController(
   const pendingFocusWindowIds = new Set<number>();
   let pendingFocusAllWindows = false;
   let dismissedSuggestions = new Set<string>();
+  let dismissedPromotions = new Set<string>();
+  let manualLockedNodeIds = new Set<string>();
+  let affinityRecords: AffinityRecord[] = [];
+  const tabLastActiveAt = new Map<number, number>();
+  const eligibleNewTabIds = new Map<number, number>();
+  const autoSettleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const lastAutoMovedAtByNodeId = new Map<string, number>();
+  const tabAutoDiscardableById = new Map<number, boolean>();
   const knownOpenerByTabId = new Map<number, number>();
   const tabRuntimeById = new Map<number, TabRuntimeHint>();
 
@@ -537,6 +632,8 @@ export function createWorkspaceController(
       ...(state.undoSummary ? { undoSummary: state.undoSummary } : {}),
       ...(state.groupingRules !== undefined ? { groupingRules: state.groupingRules } : {}),
       ...(state.suggestions !== undefined ? { suggestions: state.suggestions } : {}),
+      ...(state.rulePromotions !== undefined ? { rulePromotions: state.rulePromotions } : {}),
+      ...(state.lockedTabNodeIds !== undefined ? { lockedTabNodeIds: state.lockedTabNodeIds } : {}),
     });
   }
 
@@ -571,29 +668,293 @@ export function createWorkspaceController(
     await safeSetSession(SESSION_DISMISSED_SUGGESTIONS_KEY, Array.from(dismissedSuggestions));
   }
 
+  async function persistManualLocks(): Promise<void> {
+    await safeSetSession(SESSION_MANUAL_LOCKS_KEY, Array.from(manualLockedNodeIds));
+  }
+
+  async function persistDismissedPromotions(): Promise<void> {
+    await safeSetSession(SESSION_DISMISSED_PROMOTIONS_KEY, Array.from(dismissedPromotions));
+  }
+
+  async function persistTabActivity(): Promise<void> {
+    await safeSetSession(
+      SESSION_TAB_ACTIVITY_KEY,
+      Object.fromEntries(tabLastActiveAt.entries()),
+    );
+  }
+
+  async function persistAffinityRecords(): Promise<void> {
+    try {
+      await adapter.setLocalStorage(LOCAL_AFFINITY_KEY, affinityRecords);
+    } catch (err) {
+      console.warn('[nested-tabs] Failed to persist affinity records:', err);
+    }
+  }
+
+  async function syncIdleDiscardAlarm(): Promise<void> {
+    if (state.preferences.lifecycle.idleDiscardEnabled) {
+      if (adapter.setPeriodicAlarm) {
+        await adapter.setPeriodicAlarm(
+          IDLE_DISCARD_ALARM_NAME,
+          Math.max(1, Math.min(state.preferences.lifecycle.idleDiscardMinutes, 15)),
+        );
+      }
+    } else if (adapter.clearAlarm) {
+      await adapter.clearAlarm(IDLE_DISCARD_ALARM_NAME);
+    }
+  }
+
+  function computePromotions(rules: GroupingRule[], prefs: Preferences) {
+    if (!prefs.grouping.rulePromotionPrompts) return [];
+    return computeRulePromotions(affinityRecords, rules, dismissedPromotions);
+  }
+
   function computeWorkspaceSuggestions(
     windows: WindowTreeSnapshot[],
     preferences: Preferences,
     rules: GroupingRule[],
   ): AssistedSuggestion[] {
-    if (preferences.grouping.mode !== 'assisted') return [];
+    if (preferences.grouping.mode === 'manual') return [];
     const compiledRules = compileGroupingRules(rules, validateDomainWithTldts);
     const out: AssistedSuggestion[] = [];
     for (const win of windows) {
-      out.push(
-        ...evaluateWindowSuggestions({
-          window: win,
-          settings: preferences.grouping,
-          compiledRules,
-          extractDomain: extractRegistrableDomainWithTldts,
-          domainExtractorTag: 'tldts',
-          openerByTabId: knownOpenerByTabId,
-          tabRuntimeById,
-          dismissedKeys: dismissedSuggestions,
-        }),
-      );
+      const evaluated = evaluateWindowSuggestions({
+        window: win,
+        settings: preferences.grouping,
+        compiledRules,
+        extractDomain: extractRegistrableDomainWithTldts,
+        domainExtractorTag: 'tldts',
+        openerByTabId: knownOpenerByTabId,
+        tabRuntimeById,
+        dismissedKeys: dismissedSuggestions,
+        affinityRecords,
+        lockedTabNodeIds: manualLockedNodeIds,
+      });
+      if (preferences.grouping.mode === 'auto') {
+        for (const s of evaluated) {
+          if (
+            eligibleNewTabIds.has(s.tabId) &&
+            (s.band === 'would-auto' || s.band === 'rule-match')
+          ) {
+            continue;
+          }
+          out.push(s);
+        }
+      } else {
+        out.push(...evaluated);
+      }
     }
     return out;
+  }
+
+  function clearSmartAutoTimersAndEligibility(): void {
+    for (const timer of autoSettleTimers.values()) {
+      clearTimeout(timer);
+    }
+    autoSettleTimers.clear();
+    eligibleNewTabIds.clear();
+  }
+
+  function scheduleSmartAutoForTab(tabId: number, reset = false) {
+    if (state.preferences.grouping.mode !== 'auto') return;
+    const existing = autoSettleTimers.get(tabId);
+    if (existing !== undefined) {
+      if (!reset) return;
+      clearTimeout(existing);
+      autoSettleTimers.delete(tabId);
+    }
+    const delay = autoSettleMsOverride ?? state.preferences.grouping.settleDebounceMs;
+    const timer = setTimeout(() => {
+      autoSettleTimers.delete(tabId);
+      void enqueueMutation(() => runSmartAutoForTabLocked(tabId)).catch((err) => {
+        console.warn('[nested-tabs] Smart Auto failed:', err);
+      });
+    }, delay);
+    autoSettleTimers.set(tabId, timer);
+  }
+
+  async function runSmartAutoForTabLocked(tabId: number): Promise<void> {
+    if (state.preferences.grouping.mode !== 'auto') return;
+    const exp = eligibleNewTabIds.get(tabId);
+    if (exp === undefined || exp <= adapter.now()) {
+      eligibleNewTabIds.delete(tabId);
+      return;
+    }
+
+    const liveTabs = await adapter.getTabs();
+    const lt = liveTabs.find((t) => t.id === tabId);
+    if (
+      !lt ||
+      lt.pinned ||
+      lt.active ||
+      lt.audible ||
+      lt.groupId !== -1 ||
+      lt.autoDiscardable === false ||
+      (lt.splitViewId !== undefined && lt.splitViewId !== -1)
+    ) {
+      return;
+    }
+
+    const win = state.windows.find((w) => w.windowId === lt.windowId);
+    if (!win) return;
+    const tabNode = win.ungrouped.find((n) => n.kind === 'tab' && n.tabId === tabId);
+    if (!tabNode || tabNode.kind !== 'tab') return;
+    const subtreeTabNodes: TabNode[] = [];
+    collectTabNodesInSubtree(tabNode, subtreeTabNodes);
+    const liveTabById = new Map(liveTabs.map((t) => [t.id, t]));
+    if (hasSplitViewTab(tabNode)) return;
+    for (const tn of subtreeTabNodes) {
+      if (manualLockedNodeIds.has(tn.nodeId)) return;
+      const liveSub = liveTabById.get(tn.tabId);
+      if (
+        !liveSub ||
+        liveSub.pinned ||
+        liveSub.active ||
+        liveSub.audible ||
+        liveSub.groupId !== -1 ||
+        liveSub.autoDiscardable === false ||
+        (liveSub.splitViewId !== undefined && liveSub.splitViewId !== -1)
+      ) {
+        return;
+      }
+    }
+    const lastMoved = lastAutoMovedAtByNodeId.get(tabNode.nodeId) ?? 0;
+    if (adapter.now() - lastMoved < 30_000) return;
+
+    const compiledRules = compileGroupingRules(
+      state.groupingRules ?? [],
+      validateDomainWithTldts,
+    );
+    const candidates = evaluateWindowSuggestions({
+      window: win,
+      settings: { ...state.preferences.grouping, mode: 'auto' },
+      compiledRules,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: knownOpenerByTabId,
+      tabRuntimeById,
+      dismissedKeys: dismissedSuggestions,
+      affinityRecords,
+      lockedTabNodeIds: manualLockedNodeIds,
+    });
+    const pick = candidates.find(
+      (s) => s.tabId === tabId && (s.band === 'would-auto' || s.band === 'rule-match'),
+    );
+    if (!pick) return;
+
+    eligibleNewTabIds.delete(tabId);
+    lastAutoMovedAtByNodeId.set(tabNode.nodeId, adapter.now());
+    await runUndoable(`Smart Auto: ${pick.targetGroupTitle}`, async () => {
+      if (pick.targetGroupNodeId) {
+        const grp = win.groups.find((g) => g.nodeId === pick.targetGroupNodeId);
+        if (!grp || grp.shared) {
+          return { ok: false, revision: state.revision };
+        }
+        const mutability = await resolveGroupMutability(grp.chromeGroupId, grp);
+        if (mutability !== 'mutable') {
+          return { ok: false, revision: state.revision };
+        }
+        const targetFolder = pick.targetFolderNodeId
+          ? findFolderByIdInTree(grp.children, pick.targetFolderNodeId)
+          : undefined;
+        const moveRes = moveNodeInWindow(win, {
+          nodeId: tabNode.nodeId,
+          targetParentId: targetFolder ? targetFolder.nodeId : grp.nodeId,
+          moveMode: 'subtree',
+        });
+        return commitWindowMutation(moveRes, true);
+      }
+      if (!adapter.groupTabs) return { ok: false, revision: state.revision };
+      const subtreeTabIds = collectDfsTabIds([tabNode]);
+      const groupRes = await runChromeTabOpWithRetry(() => adapter.groupTabs!(subtreeTabIds));
+      if (!groupRes.ok || groupRes.value === -1) return { ok: false, revision: state.revision };
+      const newGroupId = groupRes.value;
+      const rollbackNewGroup = async () => {
+        if (adapter.ungroupTabs) {
+          await runChromeTabOpWithRetry(() => adapter.ungroupTabs!(subtreeTabIds));
+        }
+        await reconcileFromChromeLocked(undefined, false);
+      };
+      if (adapter.updateTabGroupMeta) {
+        const metaRes = await runChromeTabOpWithRetry(() =>
+          adapter.updateTabGroupMeta!(newGroupId, {
+            title: pick.targetGroupTitle,
+            color: pick.targetGroupColor,
+          }),
+        );
+        if (!metaRes.ok) {
+          await rollbackNewGroup();
+          return { ok: false, revision: state.revision };
+        }
+      }
+      await reconcileFromChromeLocked(undefined, false);
+      const updatedWin = state.windows.find((w) => w.windowId === win.windowId);
+      const newGrp = updatedWin?.groups.find((g) => g.chromeGroupId === newGroupId);
+      if (!updatedWin || !newGrp) {
+        await rollbackNewGroup();
+        return { ok: false, revision: state.revision };
+      }
+      if (pick.targetFolderTitle) {
+        const created = createFolderInWindow(updatedWin, {
+          parentId: newGrp.nodeId,
+          title: pick.targetFolderTitle.trim(),
+        });
+        if (!created.ok || !created.createdNodeId) {
+          await rollbackNewGroup();
+          return { ok: false, revision: state.revision };
+        }
+        const moved = moveNodeInWindow(created.window, {
+          nodeId: tabNode.nodeId,
+          targetParentId: created.createdNodeId,
+          moveMode: 'subtree',
+        });
+        const commitRes = await commitWindowMutation(moved, true);
+        if (!commitRes.ok) {
+          await rollbackNewGroup();
+          return commitRes;
+        }
+        return commitRes;
+      }
+      return { ok: true, revision: state.revision };
+    });
+  }
+
+  async function runIdleDiscardLocked(windowId?: number): Promise<number> {
+    if (!adapter.discardTab) return 0;
+    const now = adapter.now();
+    const minIdleMs = state.preferences.lifecycle.idleDiscardMinutes * 60_000;
+    const [liveTabs, liveGroups] = await Promise.all([
+      adapter.getTabs(),
+      adapter.getTabGroups(),
+    ]);
+    const sharedGroupIds = new Set(liveGroups.filter((g) => g.shared).map((g) => g.id));
+    let discardedCount = 0;
+
+    for (const t of liveTabs) {
+      if (windowId !== undefined && t.windowId !== windowId) continue;
+      if (
+        t.active ||
+        t.pinned ||
+        t.audible ||
+        t.discarded ||
+        t.autoDiscardable === false ||
+        (t.splitViewId !== undefined && t.splitViewId !== -1) ||
+        (t.groupId !== -1 && sharedGroupIds.has(t.groupId))
+      ) {
+        continue;
+      }
+      const nodeId = bindings.tabToNodeId[String(t.id)];
+      if (nodeId && manualLockedNodeIds.has(nodeId)) continue;
+      const lastSeen = t.lastAccessed ?? tabLastActiveAt.get(t.id) ?? now;
+      if (now - lastSeen < minIdleMs) continue;
+      const res = await runChromeTabOpWithRetry(() => adapter.discardTab!(t.id));
+      if (res.ok) discardedCount += 1;
+    }
+
+    if (discardedCount > 0) {
+      await reconcileFromChromeLocked(undefined, false);
+    }
+    return discardedCount;
   }
 
   async function saveDurableNow(): Promise<void> {
@@ -670,6 +1031,43 @@ export function createWorkspaceController(
           expiresAt: entry.expiresAt,
         });
       }
+    }
+  }
+
+  function findNodeInSubtreeList(nodes: TreeNode[], nodeId: string): TreeNode | undefined {
+    const stack: TreeNode[] = [];
+    for (let i = nodes.length - 1; i >= 0; i--) stack.push(nodes[i]!);
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.nodeId === nodeId) return node;
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+    return undefined;
+  }
+
+  function findEnclosingGroupInWindow(
+    win: WindowTreeSnapshot,
+    nodeId: string,
+  ): GroupNode | undefined {
+    return win.groups.find(
+      (g) => g.nodeId === nodeId || findNodeInSubtreeList(g.children, nodeId) !== undefined,
+    );
+  }
+
+  function findNodeInWindow(win: WindowTreeSnapshot, nodeId: string): TreeNode | undefined {
+    for (const grp of win.groups) {
+      const found = findNodeInSubtreeList(grp.children, nodeId);
+      if (found) return found;
+    }
+    return findNodeInSubtreeList(win.ungrouped, nodeId);
+  }
+
+  function collectTabNodesInSubtree(node: TreeNode, out: TabNode[]): void {
+    if (node.kind === 'tab') {
+      out.push(node);
+    }
+    for (const child of node.children) {
+      collectTabNodesInSubtree(child, out);
     }
   }
 
@@ -1173,8 +1571,12 @@ export function createWorkspaceController(
     }
 
     // Track live opener links & pendingUrl/status runtime hints for v1.1 Assisted Grouping
+    const nowTs = adapter.now();
     const liveNumericTabIds = new Set<number>();
     tabRuntimeById.clear();
+    tabAutoDiscardableById.clear();
+    let locksPruned = false;
+    let tabActivityChanged = false;
     for (const t of liveTabsForCleanup) {
       liveNumericTabIds.add(t.id);
       if (t.openerTabId !== undefined) knownOpenerByTabId.set(t.id, t.openerTabId);
@@ -1183,6 +1585,43 @@ export function createWorkspaceController(
           ...(t.status ? { status: t.status } : {}),
           ...(t.pendingUrl ? { pendingUrl: t.pendingUrl } : {}),
         });
+      }
+      if (t.autoDiscardable !== undefined) {
+        tabAutoDiscardableById.set(t.id, t.autoDiscardable);
+      }
+      if (t.active) {
+        const prev = tabLastActiveAt.get(t.id);
+        if (prev === undefined || nowTs - prev >= 30_000) {
+          tabLastActiveAt.set(t.id, nowTs);
+          tabActivityChanged = true;
+        }
+      } else if (!tabLastActiveAt.has(t.id)) {
+        tabLastActiveAt.set(t.id, t.lastAccessed ?? nowTs);
+        tabActivityChanged = true;
+      }
+      if (
+        hydrationState === 'ready' &&
+        state.preferences.grouping.mode === 'auto' &&
+        !prevTabIds.has(t.id) &&
+        !t.pinned &&
+        t.groupId === -1
+      ) {
+        eligibleNewTabIds.set(t.id, nowTs + 120_000);
+      }
+    }
+    for (const tabId of Array.from(tabLastActiveAt.keys())) {
+      if (!liveNumericTabIds.has(tabId)) {
+        tabLastActiveAt.delete(tabId);
+        tabActivityChanged = true;
+      }
+    }
+    for (const [tabId, exp] of Array.from(eligibleNewTabIds.entries())) {
+      if (!liveNumericTabIds.has(tabId) || exp <= nowTs) eligibleNewTabIds.delete(tabId);
+    }
+    for (const lockId of Array.from(manualLockedNodeIds)) {
+      if (!liveNodeIds.has(lockId)) {
+        manualLockedNodeIds.delete(lockId);
+        locksPruned = true;
       }
     }
     for (const [tabId, openerId] of Array.from(knownOpenerByTabId.entries())) {
@@ -1256,6 +1695,8 @@ export function createWorkspaceController(
       windows: nextWindows,
       preferences: state.preferences,
       suggestions: nextSuggestions,
+      rulePromotions: computePromotions(state.groupingRules ?? [], state.preferences),
+      lockedTabNodeIds: Array.from(manualLockedNodeIds),
       lastUpdatedAt,
     };
 
@@ -1269,11 +1710,23 @@ export function createWorkspaceController(
     if (dismissedPruned) {
       writes.push(persistDismissedSuggestions());
     }
+    if (locksPruned) {
+      writes.push(persistManualLocks());
+    }
+    if (tabActivityChanged) {
+      writes.push(persistTabActivity());
+    }
     await Promise.all(writes);
     scheduleDurableSave();
 
     if (baseRevision > 0) {
       broadcastPatch(baseRevision);
+    }
+
+    if (hydrationState === 'ready' && state.preferences.grouping.mode === 'auto') {
+      for (const tabId of eligibleNewTabIds.keys()) {
+        scheduleSmartAutoForTab(tabId);
+      }
     }
 
     return state;
@@ -1431,6 +1884,7 @@ export function createWorkspaceController(
       revision: baseRevision + 1,
       groupingRules: nextRules,
       suggestions: nextSuggestions,
+      rulePromotions: computePromotions(nextRules, state.preferences),
       lastUpdatedAt: adapter.now(),
     };
     await persistSessionSummary();
@@ -1498,6 +1952,10 @@ export function createWorkspaceController(
               ...state.preferences.grouping,
               ...((rawInput as { grouping?: Record<string, unknown> })?.grouping ?? {}),
             },
+            lifecycle: {
+              ...state.preferences.lifecycle,
+              ...((rawInput as { lifecycle?: Record<string, unknown> })?.lifecycle ?? {}),
+            },
           },
           state.preferences,
         )
@@ -1523,6 +1981,9 @@ export function createWorkspaceController(
     }
 
     const prevFocusEnabled = state.preferences.focus.enabled;
+    if (nextPreferences.grouping.mode !== 'auto') {
+      clearSmartAutoTimersAndEligibility();
+    }
     const baseRevision = state.revision;
     const nextRevision = baseRevision + 1;
     const lastUpdatedAt = adapter.now();
@@ -1537,10 +1998,12 @@ export function createWorkspaceController(
       revision: nextRevision,
       preferences: nextPreferences,
       suggestions: nextSuggestions,
+      rulePromotions: computePromotions(state.groupingRules ?? [], nextPreferences),
+      lockedTabNodeIds: Array.from(manualLockedNodeIds),
       lastUpdatedAt,
     };
 
-    await persistSessionSummary();
+    await Promise.all([persistSessionSummary(), syncIdleDiscardAlarm()]);
     broadcastPatch(baseRevision);
 
     if (!prevFocusEnabled && nextPreferences.focus.enabled) {
@@ -2136,16 +2599,104 @@ export function createWorkspaceController(
               error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
             };
           }
-          return runUndoable('Move item', () =>
-            commitWindowMutation(
+          return runUndoable('Move item', async () => {
+            const preMovedNode = findNodeInWindow(win, command.nodeId);
+            const movedTabNodes: TabNode[] = [];
+            if (preMovedNode) {
+              if (command.moveMode === 'node-only') {
+                if (preMovedNode.kind === 'tab') movedTabNodes.push(preMovedNode);
+              } else {
+                collectTabNodesInSubtree(preMovedNode, movedTabNodes);
+              }
+            }
+            const srcGroupIdByTabNodeId = new Map<string, string | undefined>(
+              movedTabNodes.map((tn) => [tn.nodeId, findEnclosingGroupInWindow(win, tn.nodeId)?.nodeId]),
+            );
+            const out = await commitWindowMutation(
               moveNodeInWindow(win, {
                 nodeId: command.nodeId,
                 targetParentId: command.targetParentId,
                 targetIndex: command.targetIndex,
                 moveMode: command.moveMode,
               }),
-            ),
-          );
+            );
+            if (out.ok) {
+              const destWin = state.windows.find((w) => w.windowId === win.windowId);
+              const destGroup =
+                command.targetParentId && destWin
+                  ? findEnclosingGroupInWindow(destWin, command.targetParentId)
+                  : undefined;
+              const isMovingToUngrouped = !destGroup;
+              if (isMovingToUngrouped) {
+                let locksAdded = false;
+                for (const tabNode of movedTabNodes) {
+                  if (!manualLockedNodeIds.has(tabNode.nodeId)) {
+                    manualLockedNodeIds.add(tabNode.nodeId);
+                    locksAdded = true;
+                  }
+                }
+                if (locksAdded) {
+                  const baseRev2 = state.revision;
+                  state = {
+                    ...state,
+                    revision: baseRev2 + 1,
+                    lockedTabNodeIds: Array.from(manualLockedNodeIds),
+                    suggestions: computeWorkspaceSuggestions(
+                      state.windows,
+                      state.preferences,
+                      state.groupingRules ?? [],
+                    ),
+                    lastUpdatedAt: adapter.now(),
+                  };
+                  await Promise.all([persistManualLocks(), persistSessionSummary()]);
+                  broadcastPatch(baseRev2);
+                }
+              } else if (movedTabNodes.length > 0 && destGroup) {
+                let hadLock = false;
+                for (const tabNode of movedTabNodes) {
+                  if (manualLockedNodeIds.delete(tabNode.nodeId)) {
+                    hadLock = true;
+                  }
+                }
+                let recordedAffinity = false;
+                if (!destGroup.shared) {
+                  for (const tabNode of movedTabNodes) {
+                    if (srcGroupIdByTabNodeId.get(tabNode.nodeId) !== destGroup.nodeId) {
+                      affinityRecords = recordExplicitUserAffinity(affinityRecords, {
+                        url: tabNode.url,
+                        groupTitle: destGroup.title,
+                        color: destGroup.color,
+                        accepted: true,
+                        now: adapter.now(),
+                      });
+                      recordedAffinity = true;
+                    }
+                  }
+                  if (recordedAffinity) {
+                    await persistAffinityRecords();
+                  }
+                }
+                if (hadLock || recordedAffinity) {
+                  const baseRev2 = state.revision;
+                  state = {
+                    ...state,
+                    revision: baseRev2 + 1,
+                    rulePromotions: computePromotions(state.groupingRules ?? [], state.preferences),
+                    lockedTabNodeIds: Array.from(manualLockedNodeIds),
+                    suggestions: computeWorkspaceSuggestions(
+                      state.windows,
+                      state.preferences,
+                      state.groupingRules ?? [],
+                    ),
+                    lastUpdatedAt: adapter.now(),
+                  };
+                  await Promise.all([persistManualLocks(), persistSessionSummary()]);
+                  broadcastPatch(baseRev2);
+                }
+              }
+            }
+            return out;
+          });
         }
         case 'moveNodeAcrossWindows': {
           const sourceWin = findWindowContainingNode(command.nodeId);
@@ -2345,15 +2896,43 @@ export function createWorkspaceController(
           if (!res.ok) {
             return res;
           }
+          let locksChanged = false;
+          if (popped.entry.label.startsWith('Smart Auto:')) {
+            for (const beforeWin of popped.entry.before.windows) {
+              for (const n of beforeWin.ungrouped) {
+                if (n.kind === 'tab' && !manualLockedNodeIds.has(n.nodeId)) {
+                  const afterWin = popped.entry.after.windows.find(
+                    (w) => w.windowId === beforeWin.windowId,
+                  );
+                  const wasUngroupedAfter = afterWin?.ungrouped.some((x) => x.nodeId === n.nodeId);
+                  if (!wasUngroupedAfter) {
+                    manualLockedNodeIds.add(n.nodeId);
+                    locksChanged = true;
+                  }
+                }
+              }
+            }
+          }
           undoJournal = popped.journal;
           const baseRevision = state.revision;
           state = {
             ...state,
             revision: baseRevision + 1,
             undoSummary: summarizeUndoJournal(undoJournal, adapter.now()),
+            lockedTabNodeIds: Array.from(manualLockedNodeIds),
+            ...(locksChanged
+              ? {
+                  suggestions: computeWorkspaceSuggestions(
+                    state.windows,
+                    state.preferences,
+                    state.groupingRules ?? [],
+                  ),
+                }
+              : {}),
             lastUpdatedAt: adapter.now(),
           };
           const writes: Promise<void>[] = [persistSessionSummary()];
+          if (locksChanged) writes.push(persistManualLocks());
           if (persistence) writes.push(persistence.saveUndoJournal(undoJournal));
           await Promise.all(writes);
           broadcastPatch(baseRevision);
@@ -2859,6 +3438,7 @@ export function createWorkspaceController(
             recoverySnapshots: nextMetas,
             ...(validatedRules !== null ? { groupingRules: validatedRules } : {}),
             suggestions: nextSuggestions,
+            rulePromotions: computePromotions(nextRulesEffective, state.preferences),
             lastUpdatedAt: now,
           };
           await persistSessionSummary();
@@ -3052,7 +3632,7 @@ export function createWorkspaceController(
             groupTitle,
             ...(folderTitle ? { folderTitle } : {}),
             color: command.color ?? 'blue',
-            priority: command.priority ?? maxPriority + 1,
+            priority: command.priority ?? Math.min(9999, maxPriority + 1),
             enabled: command.enabled ?? true,
           };
           const compiled = compileGroupingRule(candidate, validateDomainWithTldts);
@@ -3420,6 +4000,33 @@ export function createWorkspaceController(
               };
             }
 
+            const recordAcceptedSuggestionAffinityLocked = async (
+              tabUrl: string,
+              acceptedSug: AssistedSuggestion,
+            ) => {
+              affinityRecords = recordExplicitUserAffinity(affinityRecords, {
+                url: tabUrl,
+                groupTitle: acceptedSug.targetGroupTitle,
+                color: acceptedSug.targetGroupColor,
+                accepted: true,
+                now: adapter.now(),
+              });
+              const baseRev2 = state.revision;
+              state = {
+                ...state,
+                revision: baseRev2 + 1,
+                rulePromotions: computePromotions(state.groupingRules ?? [], state.preferences),
+                suggestions: computeWorkspaceSuggestions(
+                  state.windows,
+                  state.preferences,
+                  state.groupingRules ?? [],
+                ),
+                lastUpdatedAt: adapter.now(),
+              };
+              await Promise.all([persistAffinityRecords(), persistSessionSummary()]);
+              broadcastPatch(baseRev2);
+            };
+
             if (sug.targetGroupNodeId) {
               const grp = win.groups.find((g) => g.nodeId === sug.targetGroupNodeId);
               if (!grp) {
@@ -3480,7 +4087,11 @@ export function createWorkspaceController(
                 targetParentId,
                 moveMode: 'subtree',
               });
-              return commitWindowMutation(moveRes, true);
+              const out = await commitWindowMutation(moveRes, true);
+              if (out.ok) {
+                await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
+              }
+              return out;
             }
 
             // Rule-backed suggestion creating a new native Chrome tab group
@@ -3570,9 +4181,12 @@ export function createWorkspaceController(
               const commitRes = await commitWindowMutation(moved, true);
               if (!commitRes.ok) {
                 await rollbackNewGroup();
+                return commitRes;
               }
+              await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
               return commitRes;
             }
+            await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
             return { ok: true, revision: state.revision };
           });
         }
@@ -3582,6 +4196,13 @@ export function createWorkspaceController(
             return { ok: true, revision: state.revision };
           }
           dismissedSuggestions.add(sug.dismissKey);
+          affinityRecords = recordExplicitUserAffinity(affinityRecords, {
+            url: sug.tabUrl,
+            groupTitle: sug.targetGroupTitle,
+            color: sug.targetGroupColor,
+            accepted: false,
+            now: adapter.now(),
+          });
           const baseRevision = state.revision;
           const nextSuggestions = computeWorkspaceSuggestions(
             state.windows,
@@ -3592,9 +4213,14 @@ export function createWorkspaceController(
             ...state,
             revision: baseRevision + 1,
             suggestions: nextSuggestions,
+            rulePromotions: computePromotions(state.groupingRules ?? [], state.preferences),
             lastUpdatedAt: adapter.now(),
           };
-          await Promise.all([persistDismissedSuggestions(), persistSessionSummary()]);
+          await Promise.all([
+            persistDismissedSuggestions(),
+            persistAffinityRecords(),
+            persistSessionSummary(),
+          ]);
           broadcastPatch(baseRevision);
           return { ok: true, revision: state.revision };
         }
@@ -3623,6 +4249,217 @@ export function createWorkspaceController(
           await Promise.all([persistDismissedSuggestions(), persistSessionSummary()]);
           broadcastPatch(baseRevision);
           return { ok: true, revision: state.revision, affectedCount: targets.length };
+        }
+        case 'simulateUrlDecision': {
+          const targetWin =
+            (command.windowId !== undefined
+              ? state.windows.find((w) => w.windowId === command.windowId)
+              : undefined) ??
+            state.windows.find((w) => w.focused) ??
+            state.windows[0];
+          const emptyWin: WindowTreeSnapshot = targetWin ?? {
+            windowId: 0,
+            focused: true,
+            pinnedTabs: [],
+            groups: [],
+            ungrouped: [],
+          };
+          const compiledRules = compileGroupingRules(
+            state.groupingRules ?? [],
+            validateDomainWithTldts,
+          );
+          const simulation = simulateUrlDecision({
+            url: command.url,
+            ...(command.openerTabId !== undefined ? { openerTabId: command.openerTabId } : {}),
+            window: emptyWin,
+            settings: state.preferences.grouping,
+            compiledRules,
+            extractDomain: extractRegistrableDomainWithTldts,
+            domainExtractorTag: 'tldts',
+            affinityRecords,
+          });
+          return { ok: true, revision: state.revision, simulation };
+        }
+        case 'promoteAffinityToRule': {
+          const promo = computeRulePromotions(
+            affinityRecords,
+            state.groupingRules ?? [],
+            dismissedPromotions,
+          ).find((p) => p.id === command.promotionId);
+          if (!promo) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'PROMOTION_NOT_FOUND', message: 'Rule promotion is no longer active.' },
+            };
+          }
+          const maxPriority = (state.groupingRules ?? []).reduce(
+            (max, r) => Math.max(max, r.priority),
+            0,
+          );
+          const nextRule: GroupingRule = {
+            id:
+              typeof globalThis.crypto?.randomUUID === 'function'
+                ? globalThis.crypto.randomUUID()
+                : `promo-rule-${adapter.now()}`,
+            pattern: promo.pattern,
+            groupTitle: promo.groupTitle,
+            color: promo.color,
+            priority: Math.min(9999, maxPriority + 1),
+            enabled: true,
+          };
+          const compiled = compileGroupingRule(nextRule, validateDomainWithTldts);
+          if (!compiled.ok) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'INVALID_RULE_PATTERN', message: compiled.message },
+            };
+          }
+          await applyRulesUpdateLocked([...(state.groupingRules ?? []), nextRule], true);
+          return { ok: true, revision: state.revision };
+        }
+        case 'dismissRulePromotion': {
+          dismissedPromotions.add(command.promotionId);
+          const baseRevision = state.revision;
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            rulePromotions: computePromotions(state.groupingRules ?? [], state.preferences),
+            lastUpdatedAt: adapter.now(),
+          };
+          await Promise.all([persistDismissedPromotions(), persistSessionSummary()]);
+          broadcastPatch(baseRevision);
+          return { ok: true, revision: state.revision };
+        }
+        case 'toggleTabManualLock': {
+          const shouldLock =
+            command.locked !== undefined
+              ? command.locked
+              : !manualLockedNodeIds.has(command.nodeId);
+          if (shouldLock) {
+            const isLiveTab = state.windows.some(
+              (w) => findNodeInWindow(w, command.nodeId)?.kind === 'tab',
+            );
+            if (!isLiveTab) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: {
+                  code: 'NODE_NOT_FOUND',
+                  message: `Unknown tab node: ${command.nodeId}`,
+                },
+              };
+            }
+            manualLockedNodeIds.add(command.nodeId);
+          } else {
+            manualLockedNodeIds.delete(command.nodeId);
+          }
+          const baseRevision = state.revision;
+          state = {
+            ...state,
+            revision: baseRevision + 1,
+            lockedTabNodeIds: Array.from(manualLockedNodeIds),
+            suggestions: computeWorkspaceSuggestions(
+              state.windows,
+              state.preferences,
+              state.groupingRules ?? [],
+            ),
+            lastUpdatedAt: adapter.now(),
+          };
+          await Promise.all([persistManualLocks(), persistSessionSummary()]);
+          broadcastPatch(baseRevision);
+          return { ok: true, revision: state.revision };
+        }
+        case 'discardIdleTabs': {
+          const affectedCount = await runIdleDiscardLocked(command.windowId);
+          return { ok: true, revision: state.revision, affectedCount };
+        }
+        case 'closeDuplicateTabs': {
+          const targets =
+            command.windowId !== undefined
+              ? state.windows.filter((w) => w.windowId === command.windowId)
+              : state.windows;
+          const candidateIds: number[] = [];
+          for (const win of targets) {
+            candidateIds.push(...planSafeDuplicateTabClosures(win));
+          }
+          if (candidateIds.length === 0) {
+            return { ok: true, revision: state.revision, affectedCount: 0 };
+          }
+          const targetWindowIds = new Set(targets.map((w) => w.windowId));
+          const [liveTabs, liveGroups] = await Promise.all([
+            adapter.getTabs(),
+            adapter.getTabGroups(),
+          ]);
+          const sharedGroupIds = new Set(liveGroups.filter((g) => g.shared).map((g) => g.id));
+          const liveTabById = new Map(liveTabs.map((t) => [t.id, t]));
+          const liveCountByWinCanonical = new Map<string, number>();
+          for (const lt of liveTabs) {
+            if (!targetWindowIds.has(lt.windowId)) continue;
+            const canon = canonicalizeDuplicateUrl(lt.url);
+            if (!canon) continue;
+            const key = `${lt.windowId}|${canon}`;
+            liveCountByWinCanonical.set(key, (liveCountByWinCanonical.get(key) ?? 0) + 1);
+          }
+          const closedPerKey = new Map<string, number>();
+          const ids = candidateIds.filter((tid) => {
+            const lt = liveTabById.get(tid);
+            if (!lt || !targetWindowIds.has(lt.windowId)) return false;
+            if (
+              lt.pinned ||
+              lt.active ||
+              lt.audible ||
+              (lt.splitViewId !== undefined && lt.splitViewId !== -1) ||
+              (lt.groupId !== -1 && sharedGroupIds.has(lt.groupId))
+            ) {
+              return false;
+            }
+            const canon = canonicalizeDuplicateUrl(lt.url);
+            if (!canon) return false;
+            const key = `${lt.windowId}|${canon}`;
+            const liveCount = liveCountByWinCanonical.get(key) ?? 0;
+            const alreadyClosing = closedPerKey.get(key) ?? 0;
+            if (liveCount - alreadyClosing <= 1) {
+              return false;
+            }
+            closedPerKey.set(key, alreadyClosing + 1);
+            return true;
+          });
+          if (ids.length === 0) {
+            return { ok: true, revision: state.revision, affectedCount: 0 };
+          }
+          if (adapter.closeTabs) {
+            const closeRes = await runChromeTabOpWithRetry(() => adapter.closeTabs!(ids));
+            await reconcileFromChromeLocked(undefined, false);
+            if (!closeRes.ok) {
+              return {
+                ok: false,
+                revision: state.revision,
+                error: { code: 'CHROME_TAB_OP_FAILED', message: closeRes.message },
+              };
+            }
+            return { ok: true, revision: state.revision, affectedCount: ids.length };
+          }
+          let closedCount = 0;
+          let lastErr = 'Failed to close duplicate tabs.';
+          for (const tid of ids) {
+            const closeRes = await runChromeTabOpWithRetry(() => adapter.closeTab(tid));
+            if (closeRes.ok) {
+              closedCount += 1;
+            } else {
+              lastErr = closeRes.message;
+            }
+          }
+          await reconcileFromChromeLocked(undefined, false);
+          if (closedCount === 0) {
+            return {
+              ok: false,
+              revision: state.revision,
+              error: { code: 'CHROME_TAB_OP_FAILED', message: lastErr },
+            };
+          }
+          return { ok: true, revision: state.revision, affectedCount: closedCount };
         }
         case 'updatePreferences': {
           await applyPreferenceUpdateLocked(command.patch, true);
@@ -3655,6 +4492,10 @@ export function createWorkspaceController(
           rawCollapsed,
           rawFocusRoots,
           rawDismissed,
+          rawAffinity,
+          rawLocks,
+          rawTabActivity,
+          rawDismissedPromos,
           latestDurable,
           recoveryMetas,
           loadedUndo,
@@ -3665,6 +4506,10 @@ export function createWorkspaceController(
           adapter.getSessionStorage(SESSION_COLLAPSED_KEY),
           adapter.getSessionStorage(SESSION_FOCUS_ROOTS_KEY),
           adapter.getSessionStorage(SESSION_DISMISSED_SUGGESTIONS_KEY),
+          adapter.getLocalStorage(LOCAL_AFFINITY_KEY),
+          adapter.getSessionStorage(SESSION_MANUAL_LOCKS_KEY),
+          adapter.getSessionStorage(SESSION_TAB_ACTIVITY_KEY),
+          adapter.getSessionStorage(SESSION_DISMISSED_PROMOTIONS_KEY),
           persistence ? persistence.loadLatest() : Promise.resolve(null),
           persistence
             ? persistence.listRecoveryMetas()
@@ -3676,6 +4521,12 @@ export function createWorkspaceController(
         lastFocusedRootByWindow.clear();
         for (const [k, v] of loadedFocusRoots) lastFocusedRootByWindow.set(k, v);
         dismissedSuggestions = parseCollapsedIds(rawDismissed);
+        affinityRecords = parseAffinityRecords(rawAffinity);
+        manualLockedNodeIds = parseCollapsedIds(rawLocks);
+        dismissedPromotions = parseCollapsedIds(rawDismissedPromos);
+        const loadedActivity = parseTabActivityMap(rawTabActivity);
+        tabLastActiveAt.clear();
+        for (const [k, v] of loadedActivity) tabLastActiveAt.set(k, v);
 
         undoJournal = pruneUndoJournal(loadedUndo, adapter.now());
         state = {
@@ -3800,6 +4651,9 @@ export function createWorkspaceController(
           hydrated = await reconcileFromChromeLocked(undefined, true);
         }
 
+        if (state.preferences.lifecycle.idleDiscardEnabled) {
+          await syncIdleDiscardAlarm();
+        }
         hydrationState = 'ready';
         if (pendingReplacements.length > 0 || pendingFocusAllWindows || pendingFocusWindowIds.size > 0) {
           if (pendingReplacements.length > 0) {
@@ -3846,6 +4700,7 @@ export function createWorkspaceController(
           ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
           ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
           ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
+          ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
           ...(outcome.error ? { error: outcome.error } : {}),
         };
         client.send(ack);
@@ -3970,6 +4825,25 @@ export function createWorkspaceController(
       }
       if (event.type === 'navigation.committed') {
         scheduleReconcile();
+        if (
+          hydrationState === 'ready' &&
+          state.preferences.grouping.mode === 'auto' &&
+          event.tabId !== undefined &&
+          eligibleNewTabIds.has(event.tabId)
+        ) {
+          scheduleSmartAutoForTab(event.tabId, true);
+        }
+        return;
+      }
+      if (event.type === 'alarm.fired') {
+        if (event.name === IDLE_DISCARD_ALARM_NAME && state.preferences.lifecycle.idleDiscardEnabled) {
+          void enqueueMutation(async () => {
+            await runIdleDiscardLocked();
+            await persistTabActivity();
+          }).catch((err) => {
+            console.warn('[nested-tabs] Idle discard alarm failed:', err);
+          });
+        }
         return;
       }
       if (event.type === 'tabs.replaced') {

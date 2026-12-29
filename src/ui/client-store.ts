@@ -10,7 +10,7 @@ import {
   type WorkspaceCommand,
 } from '../core/protocol';
 import { WorkspaceStateSchema } from '../core/schemas';
-import type { WorkspaceState } from '../core/types';
+import type { SimulatedUrlDecision, WorkspaceState } from '../core/types';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
 
@@ -41,6 +41,7 @@ export interface CommandResult {
   affectedCount?: number;
   exportedJson?: string;
   snapshotId?: string;
+  simulation?: SimulatedUrlDecision;
   error?: CommandError;
 }
 
@@ -212,6 +213,16 @@ export function createWorkspaceClientStore(
               : snapshot.state.suggestions !== undefined
                 ? { suggestions: snapshot.state.suggestions }
                 : {}),
+            ...(msg.rulePromotions !== undefined
+              ? { rulePromotions: msg.rulePromotions }
+              : snapshot.state.rulePromotions !== undefined
+                ? { rulePromotions: snapshot.state.rulePromotions }
+                : {}),
+            ...(msg.lockedTabNodeIds !== undefined
+              ? { lockedTabNodeIds: msg.lockedTabNodeIds }
+              : snapshot.state.lockedTabNodeIds !== undefined
+                ? { lockedTabNodeIds: snapshot.state.lockedTabNodeIds }
+                : {}),
           },
           connectionState: 'connected',
         });
@@ -229,6 +240,7 @@ export function createWorkspaceClientStore(
             ...(msg.affectedCount !== undefined ? { affectedCount: msg.affectedCount } : {}),
             ...(msg.exportedJson !== undefined ? { exportedJson: msg.exportedJson } : {}),
             ...(msg.snapshotId !== undefined ? { snapshotId: msg.snapshotId } : {}),
+            ...(msg.simulation !== undefined ? { simulation: msg.simulation } : {}),
             ...(msg.error ? { error: msg.error } : {}),
           });
         }

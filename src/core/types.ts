@@ -14,7 +14,7 @@ export type RowActionMode = 'hover' | 'always';
 export type ActiveRowStyle = 'pill' | 'accent-bar';
 export type ThemePreference = 'auto' | 'dark' | 'light';
 export type CloseParentPolicy = 'promote' | 'close-subtree';
-export type GroupingMode = 'manual' | 'assisted';
+export type GroupingMode = 'manual' | 'assisted' | 'auto';
 
 export interface AppearanceSettings {
   density: DensityPreset;
@@ -39,6 +39,14 @@ export interface GroupingSettings {
   autoThreshold: number;
   minMargin: number;
   suggestThreshold: number;
+  settleDebounceMs: number;
+  rulePromotionPrompts: boolean;
+}
+
+export interface LifecycleSettings {
+  idleDiscardEnabled: boolean;
+  idleDiscardMinutes: number;
+  showDuplicateBadges: boolean;
 }
 
 export interface Preferences {
@@ -46,6 +54,7 @@ export interface Preferences {
   behavior: BehaviorSettings;
   focus: FocusSettings;
   grouping: GroupingSettings;
+  lifecycle: LifecycleSettings;
 }
 
 export interface PartialPreferences {
@@ -53,6 +62,7 @@ export interface PartialPreferences {
   behavior?: Partial<BehaviorSettings>;
   focus?: Partial<FocusSettings>;
   grouping?: Partial<GroupingSettings>;
+  lifecycle?: Partial<LifecycleSettings>;
 }
 
 export interface ChromeTabSnapshot {
@@ -72,6 +82,8 @@ export interface ChromeTabSnapshot {
   openerTabId?: number;
   status?: 'loading' | 'complete';
   pendingUrl?: string;
+  autoDiscardable?: boolean;
+  lastAccessed?: number;
 }
 
 export interface ChromeGroupSnapshot {
@@ -184,7 +196,52 @@ export type DecisionSignalId =
   | 'opener'
   | 'domain'
   | 'lexical'
+  | 'affinity'
   | 'conflict';
+
+export interface AffinityRecord {
+  key: string;
+  source: 'workspace' | 'domain';
+  pattern: string;
+  groupTitle: string;
+  color: TabGroupColor;
+  accepted: number;
+  rejected: number;
+  updatedAt: number;
+}
+
+export interface RulePromotionCandidate {
+  id: string;
+  pattern: string;
+  groupTitle: string;
+  color: TabGroupColor;
+  accepted: number;
+  rejected: number;
+  ratio: number;
+}
+
+export type SimulatedUrlVerdict =
+  | 'excluded'
+  | 'deferred-transit'
+  | 'rule-match'
+  | 'auto-assign'
+  | 'would-auto'
+  | 'suggest'
+  | 'no-action';
+
+export interface SimulatedUrlDecision {
+  url: string;
+  verdict: SimulatedUrlVerdict;
+  targetGroupNodeId?: string;
+  targetGroupTitle?: string;
+  targetFolderTitle?: string;
+  score: number;
+  runnerUpScore: number;
+  margin: number;
+  reasons: string[];
+  signals: DecisionSignalContribution[];
+  note?: string;
+}
 
 export interface DecisionSignalContribution {
   id: DecisionSignalId;
@@ -225,6 +282,8 @@ export interface WorkspaceState {
   undoSummary?: UndoSummary;
   groupingRules?: GroupingRule[];
   suggestions?: AssistedSuggestion[];
+  rulePromotions?: RulePromotionCandidate[];
+  lockedTabNodeIds?: string[];
 }
 
 export interface FlatTreeRow {
@@ -256,6 +315,8 @@ export interface FlatTreeRow {
   tabCount: number;
   isMatchedBySearch: boolean;
   matchSource?: 'title' | 'url' | 'ancestor' | 'descendant';
+  duplicateCount?: number;
+  manuallyLocked?: boolean;
 }
 
 export type TreeMutationErrorCode =

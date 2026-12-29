@@ -41,6 +41,13 @@ describe('mergePreferences', () => {
         autoThreshold: 75,
         minMargin: 20,
         suggestThreshold: 45,
+        settleDebounceMs: 750,
+        rulePromotionPrompts: true,
+      },
+      lifecycle: {
+        idleDiscardEnabled: false,
+        idleDiscardMinutes: 30,
+        showDuplicateBadges: true,
       },
     });
   });
@@ -63,10 +70,17 @@ describe('mergePreferences', () => {
         keepOpenGroupIds: ['g-1', 42, 'g-2'],
       },
       grouping: {
-        mode: 'auto',
+        mode: 'bogus',
         autoThreshold: 200,
         minMargin: 1,
         suggestThreshold: 90,
+        settleDebounceMs: 50,
+        rulePromotionPrompts: 'yes',
+      },
+      lifecycle: {
+        idleDiscardEnabled: 'yes',
+        idleDiscardMinutes: 999,
+        showDuplicateBadges: 123,
       },
     });
 
@@ -91,22 +105,43 @@ describe('mergePreferences', () => {
         autoThreshold: 75,
         minMargin: 20,
         suggestThreshold: 45,
+        settleDebounceMs: 750,
+        rulePromotionPrompts: true,
+      },
+      lifecycle: {
+        idleDiscardEnabled: false,
+        idleDiscardMinutes: 30,
+        showDuplicateBadges: true,
       },
     });
 
     const clamped = mergePreferences({
       grouping: {
-        mode: 'manual',
+        mode: 'auto',
         autoThreshold: 55,
         minMargin: 15,
         suggestThreshold: 70,
+        settleDebounceMs: 250,
+        rulePromotionPrompts: false,
+      },
+      lifecycle: {
+        idleDiscardEnabled: true,
+        idleDiscardMinutes: 15,
+        showDuplicateBadges: false,
       },
     });
     expect(clamped.grouping).toEqual({
-      mode: 'manual',
+      mode: 'auto',
       autoThreshold: 55,
       minMargin: 15,
       suggestThreshold: 55,
+      settleDebounceMs: 250,
+      rulePromotionPrompts: false,
+    });
+    expect(clamped.lifecycle).toEqual({
+      idleDiscardEnabled: true,
+      idleDiscardMinutes: 15,
+      showDuplicateBadges: false,
     });
   });
 
@@ -435,5 +470,38 @@ describe('protocol parsing', () => {
       commandId: 'gp-1',
       payload: { type: 'updatePreferences', patch: { grouping: { autoThreshold: 55 } } },
     });
+
+    // v1.2 commands & simulation ack
+    const v12Commands = [
+      { type: 'simulateUrlDecision', url: 'https://github.com/acme/repo/issues/1', windowId: 1, openerTabId: 2 },
+      { type: 'promoteAffinityToRule', promotionId: 'promo-1' },
+      { type: 'dismissRulePromotion', promotionId: 'promo-1' },
+      { type: 'toggleTabManualLock', nodeId: 't-1', locked: true },
+      { type: 'discardIdleTabs', windowId: 1 },
+      { type: 'closeDuplicateTabs', windowId: 1 },
+    ];
+    v12Commands.forEach((payload, i) => {
+      expect(
+        parseClientMessage({ type: 'command', commandId: `v12-${i}`, payload }),
+      ).toEqual({ type: 'command', commandId: `v12-${i}`, payload });
+    });
+
+    const simAck = {
+      type: 'ack' as const,
+      commandId: 'sim-1',
+      ok: true,
+      revision: 3,
+      simulation: {
+        url: 'https://github.com/acme/repo/issues/1',
+        verdict: 'auto-assign' as const,
+        targetGroupTitle: 'Dev',
+        score: 86,
+        runnerUpScore: 10,
+        margin: 76,
+        reasons: ['Same repo github.com/acme/repo'],
+        signals: [{ id: 'affinity' as const, label: 'Feedback Affinity', points: 8, max: 10 }],
+      },
+    };
+    expect(parseServerMessage(simAck)).toEqual(simAck);
   });
 });

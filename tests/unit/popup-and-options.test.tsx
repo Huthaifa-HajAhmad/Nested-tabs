@@ -566,12 +566,12 @@ describe('OptionsApp', () => {
     const win2Pill = screen.getByRole('button', { name: /Window 2/i });
     fireEvent.click(win2Pill);
     expect(screen.getByText('Second Window Tab')).toBeInTheDocument();
-    expect(screen.getByText(/v1\.1/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.2/)).toBeInTheDocument();
     unmount();
 
     const optMock = createMockStore(state);
     render(<OptionsApp store={optMock.store} />);
-    expect(screen.getByText(/v1\.1/)).toBeInTheDocument();
+    expect(screen.getByText(/v1\.2/)).toBeInTheDocument();
   });
 
   it('ignores Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y when disabled and ignores Ctrl+Alt+Z (AltGr)', () => {
@@ -1193,8 +1193,8 @@ describe('OptionsApp', () => {
     expect(panel).toHaveAttribute('tabindex', '-1');
     expect(screen.queryByText(/planned for v1\.1/i)).not.toBeInTheDocument();
 
-    // Smart Auto stays deferred to v1.2 (disabled)
-    expect(within(panel).getByRole('button', { name: /smart auto/i })).toBeDisabled();
+    // Smart Auto is now graduated and enabled in v1.2
+    expect(within(panel).getByRole('button', { name: /smart auto/i })).not.toBeDisabled();
 
     // Switching to Manual Only sends updatePreferences
     await act(async () => {
@@ -1254,5 +1254,124 @@ describe('OptionsApp', () => {
     const cappedTabs = within(container).getAllByRole('tab', { name: /decision control/i });
     fireEvent.click(cappedTabs[0]!);
     expect(container.querySelector('#nt-gate-suggest')).toHaveAttribute('max', '55');
+  });
+
+  it('renders duplicate badges, Locked indicator, and rule promotion banner in PopupApp plus Smart Auto and graduated Simulator in OptionsApp', async () => {
+    const state = makeSampleState();
+    state.windows[0]!.ungrouped.push({
+      nodeId: 't-302',
+      kind: 'tab',
+      tabId: 302,
+      title: 'Valibot Schema Dup',
+      url: 'https://valibot.dev?utm_source=chat',
+      active: false,
+      audible: false,
+      muted: false,
+      discarded: false,
+      collapsed: false,
+      children: [],
+    });
+    state.lockedTabNodeIds = ['t-301'];
+    state.rulePromotions = [
+      {
+        id: 'promo:1',
+        pattern: 'figma.com/*',
+        groupTitle: 'Design',
+        color: 'pink',
+        accepted: 5,
+        rejected: 0,
+        ratio: 0.78,
+      },
+    ];
+    const mock = createMockStore(state);
+    const { unmount } = render(<PopupApp store={mock.store} currentWindowId={1} />);
+    expect(screen.getAllByText(/dup ×2/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/Locked/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /promote to rule/i })).toBeInTheDocument();
+    unmount();
+
+    const optMock = createMockStore(state);
+    optMock.sendCommand.mockImplementation(async (cmd) => {
+      if (cmd.type === 'simulateUrlDecision') {
+        return {
+          ok: true,
+          revision: 2,
+          simulation: {
+            url: cmd.url,
+            verdict: 'auto-assign',
+            targetGroupTitle: 'Research',
+            score: 86,
+            runnerUpScore: 18,
+            margin: 68,
+            reasons: ['Same repo github.com/acme/repo'],
+            signals: [
+              { id: 'workspace', label: 'Structured Workspace', points: 35, max: 35 },
+              { id: 'affinity', label: 'Feedback Affinity', points: 8, max: 10 },
+            ],
+          },
+        };
+      }
+      return { ok: true, revision: 2 };
+    });
+    render(<OptionsApp store={optMock.store} />);
+    expect(screen.getByText(/v1\.2/)).toBeInTheDocument();
+
+    // Decision Control: Smart Auto is enabled + lifecycle controls present
+    fireEvent.click(screen.getByRole('tab', { name: /decision control/i }));
+    const controlPanel = document.getElementById('studio-panel-control')!;
+    const smartAutoBtn = within(controlPanel).getByRole('button', { name: /smart auto/i });
+    expect(smartAutoBtn).not.toBeDisabled();
+    fireEvent.click(smartAutoBtn);
+    expect(optMock.sendCommand).toHaveBeenCalledWith({
+      type: 'updatePreferences',
+      patch: { grouping: { mode: 'auto' } },
+    });
+    expect(within(controlPanel).getByLabelText(/navigation settle debounce/i)).toBeInTheDocument();
+    expect(within(controlPanel).getByRole('switch', { name: /enable idle tab discard/i })).toBeInTheDocument();
+    expect(within(controlPanel).getByRole('switch', { name: /show duplicate url badges/i })).toBeInTheDocument();
+
+    // Simulator panel graduated (zero Planned for v1.2)
+    fireEvent.click(screen.getByRole('tab', { name: /simulator/i }));
+    const simPanel = document.getElementById('studio-panel-simulator')!;
+    expect(simPanel).toHaveAttribute('tabindex', '-1');
+    expect(screen.queryByText(/planned for v1\.2/i)).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(simPanel).getByRole('button', { name: /evaluate url/i }));
+    });
+    expect(within(simPanel).getByText('86')).toBeInTheDocument();
+    expect(within(simPanel).getByRole('cell', { name: 'Feedback Affinity' })).toBeInTheDocument();
+
+    // Failed simulateUrlDecision clears stale simulation result
+    optMock.sendCommand.mockResolvedValueOnce({
+      ok: false,
+      revision: 2,
+      error: { code: 'INVALID_URL', message: 'Bad URL' },
+    });
+    await act(async () => {
+      fireEvent.click(within(simPanel).getByRole('button', { name: /evaluate url/i }));
+    });
+    expect(within(simPanel).queryByRole('region', { name: /simulation result/i })).not.toBeInTheDocument();
+
+    // Multiple Rule Promotions rows expose unique accessible names
+    const promoState = makeSampleState();
+    promoState.rulePromotions = [
+      { id: 'promo:1', pattern: 'figma.com/*', groupTitle: 'Design', color: 'pink', accepted: 5, rejected: 0, ratio: 0.78 },
+      { id: 'promo:2', pattern: 'linear.app/*', groupTitle: 'Product', color: 'purple', accepted: 6, rejected: 0, ratio: 0.8 },
+    ];
+    const promoMock = createMockStore(promoState);
+    const { container: promoContainer } = render(<OptionsApp store={promoMock.store} />);
+    fireEvent.click(within(promoContainer).getByRole('tab', { name: /decision control/i }));
+    expect(
+      within(promoContainer).getByRole('button', { name: 'Promote to Rule: figma.com/* → Design' }),
+    ).toBeInTheDocument();
+    expect(
+      within(promoContainer).getByRole('button', { name: 'Promote to Rule: linear.app/* → Product' }),
+    ).toBeInTheDocument();
+    expect(
+      within(promoContainer).getByRole('button', { name: 'Dismiss promotion figma.com/* → Design' }),
+    ).toBeInTheDocument();
+    expect(
+      within(promoContainer).getByRole('button', { name: 'Dismiss promotion linear.app/* → Product' }),
+    ).toBeInTheDocument();
   });
 });

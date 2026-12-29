@@ -18,7 +18,7 @@ export const RowActionModeSchema = v.picklist(['hover', 'always']);
 export const ActiveRowStyleSchema = v.picklist(['pill', 'accent-bar']);
 export const ThemePreferenceSchema = v.picklist(['auto', 'dark', 'light']);
 export const CloseParentPolicySchema = v.picklist(['promote', 'close-subtree']);
-export const GroupingModeSchema = v.picklist(['manual', 'assisted']);
+export const GroupingModeSchema = v.picklist(['manual', 'assisted', 'auto']);
 export const MoveModeSchema = v.picklist(['subtree', 'node-only']);
 
 export const UndoSummarySchema = v.object({
@@ -51,6 +51,11 @@ const GroupingSettingsObjectSchema = v.object({
   autoThreshold: v.pipe(v.number(), v.integer(), v.minValue(55), v.maxValue(95)),
   minMargin: v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(40)),
   suggestThreshold: v.pipe(v.number(), v.integer(), v.minValue(20), v.maxValue(70)),
+  settleDebounceMs: v.optional(
+    v.pipe(v.number(), v.integer(), v.minValue(250), v.maxValue(2000)),
+    750,
+  ),
+  rulePromotionPrompts: v.optional(v.boolean(), true),
 });
 
 export const GroupingSettingsSchema = v.pipe(
@@ -61,11 +66,49 @@ export const GroupingSettingsSchema = v.pipe(
   ),
 );
 
+export const LifecycleSettingsSchema = v.object({
+  idleDiscardEnabled: v.boolean(),
+  idleDiscardMinutes: v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
+  showDuplicateBadges: v.boolean(),
+});
+
 export const DecisionSignalContributionSchema = v.object({
-  id: v.picklist(['rule', 'workspace', 'opener', 'domain', 'lexical', 'conflict']),
+  id: v.picklist(['rule', 'workspace', 'opener', 'domain', 'lexical', 'affinity', 'conflict']),
   label: v.string(),
   points: v.number(),
   max: v.number(),
+});
+
+export const RulePromotionCandidateSchema = v.object({
+  id: v.string(),
+  pattern: v.string(),
+  groupTitle: v.string(),
+  color: TabGroupColorSchema,
+  accepted: v.number(),
+  rejected: v.number(),
+  ratio: v.number(),
+});
+
+export const SimulatedUrlDecisionSchema = v.object({
+  url: v.string(),
+  verdict: v.picklist([
+    'excluded',
+    'deferred-transit',
+    'rule-match',
+    'auto-assign',
+    'would-auto',
+    'suggest',
+    'no-action',
+  ]),
+  targetGroupNodeId: v.optional(v.string()),
+  targetGroupTitle: v.optional(v.string()),
+  targetFolderTitle: v.optional(v.string()),
+  score: v.number(),
+  runnerUpScore: v.number(),
+  margin: v.number(),
+  reasons: v.array(v.string()),
+  signals: v.array(DecisionSignalContributionSchema),
+  note: v.optional(v.string()),
 });
 
 export const AssistedSuggestionSchema = v.object({
@@ -94,6 +137,14 @@ export const DEFAULT_GROUPING_SETTINGS = Object.freeze({
   autoThreshold: 75,
   minMargin: 20,
   suggestThreshold: 45,
+  settleDebounceMs: 750,
+  rulePromotionPrompts: true,
+});
+
+export const DEFAULT_LIFECYCLE_SETTINGS = Object.freeze({
+  idleDiscardEnabled: false,
+  idleDiscardMinutes: 30,
+  showDuplicateBadges: true,
 });
 
 export const PreferencesSchema = v.object({
@@ -101,6 +152,7 @@ export const PreferencesSchema = v.object({
   behavior: BehaviorSettingsSchema,
   focus: FocusSettingsSchema,
   grouping: v.optional(GroupingSettingsSchema, DEFAULT_GROUPING_SETTINGS),
+  lifecycle: v.optional(LifecycleSettingsSchema, DEFAULT_LIFECYCLE_SETTINGS),
 });
 
 export const PartialPreferencesSchema = v.object({
@@ -108,6 +160,7 @@ export const PartialPreferencesSchema = v.object({
   behavior: v.optional(v.partial(BehaviorSettingsSchema)),
   focus: v.optional(v.partial(FocusSettingsSchema)),
   grouping: v.optional(v.partial(GroupingSettingsObjectSchema)),
+  lifecycle: v.optional(v.partial(LifecycleSettingsSchema)),
 });
 
 export const PinnedTabItemSchema = v.object({
@@ -224,6 +277,8 @@ export const WorkspaceStateSchema = v.object({
   undoSummary: v.optional(UndoSummarySchema),
   groupingRules: v.optional(v.array(GroupingRuleSchema)),
   suggestions: v.optional(v.array(AssistedSuggestionSchema)),
+  rulePromotions: v.optional(v.array(RulePromotionCandidateSchema)),
+  lockedTabNodeIds: v.optional(v.array(v.string())),
 });
 
 export function parseGroupingRules(input: unknown): GroupingRule[] {
@@ -255,6 +310,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
     keepOpenGroupIds: Object.freeze([]) as unknown as string[],
   }),
   grouping: DEFAULT_GROUPING_SETTINGS,
+  lifecycle: DEFAULT_LIFECYCLE_SETTINGS,
 });
 
 function pickValid<T>(schema: v.GenericSchema<unknown, T>, value: unknown, fallback: T): T {
@@ -274,6 +330,7 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
   const behavior = asRecord(root.behavior);
   const focus = asRecord(root.focus);
   const grouping = asRecord(root.grouping);
+  const lifecycle = asRecord(root.lifecycle);
 
   const rawKeepOpen = focus.keepOpenGroupIds;
   const keepOpenGroupIds = Array.isArray(rawKeepOpen)
@@ -325,6 +382,33 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
       autoThreshold,
       minMargin,
       suggestThreshold: Math.min(rawSuggest, autoThreshold),
+      settleDebounceMs: pickValid(
+        v.pipe(v.number(), v.integer(), v.minValue(250), v.maxValue(2000)),
+        grouping.settleDebounceMs,
+        base.grouping.settleDebounceMs,
+      ),
+      rulePromotionPrompts: pickValid(
+        v.boolean(),
+        grouping.rulePromotionPrompts,
+        base.grouping.rulePromotionPrompts,
+      ),
+    },
+    lifecycle: {
+      idleDiscardEnabled: pickValid(
+        v.boolean(),
+        lifecycle.idleDiscardEnabled,
+        base.lifecycle.idleDiscardEnabled,
+      ),
+      idleDiscardMinutes: pickValid(
+        v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
+        lifecycle.idleDiscardMinutes,
+        base.lifecycle.idleDiscardMinutes,
+      ),
+      showDuplicateBadges: pickValid(
+        v.boolean(),
+        lifecycle.showDuplicateBadges,
+        base.lifecycle.showDuplicateBadges,
+      ),
     },
   };
 }

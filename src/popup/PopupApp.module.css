@@ -801,6 +801,80 @@
   cursor: default;
 }
 
+.dupBadge {
+  font-family: var(--nt-mono);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--nt-warning) 50%, var(--nt-border));
+  background: color-mix(in srgb, var(--nt-warning) 14%, transparent);
+  color: var(--nt-warning);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lockBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-secondary);
+  color: var(--nt-secondary-fg);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lockBadge:hover {
+  border-color: var(--nt-primary);
+  color: var(--nt-fg);
+}
+
+.lockBadge:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: 1px;
+}
+
+.promoTray {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--nt-border);
+  background: color-mix(in srgb, var(--nt-primary) 7%, var(--nt-secondary));
+  flex-shrink: 0;
+}
+
+.promoMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.promoText {
+  font-size: 10.5px;
+  color: var(--nt-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.promoCode {
+  font-family: var(--nt-mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--nt-border);
+  background: var(--nt-card);
+}
+
 .footer {
   display: flex;
   align-items: center;

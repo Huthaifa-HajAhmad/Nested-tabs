@@ -53,6 +53,7 @@ function createFakeRuntime(extId = 'ext-self') {
     (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
   > = [];
   const committedListeners: Array<(details: { tabId: number; frameId: number; url: string }) => void> = [];
+  const alarmListeners: Array<(alarm: { name: string }) => void> = [];
 
   const runtime: ChromeRuntimeLike = {
     id: extId,
@@ -85,6 +86,9 @@ function createFakeRuntime(extId = 'ext-self') {
     webNavigation: {
       onCreatedNavigationTarget: { addListener: () => {} },
       onCommitted: { addListener: (fn) => committedListeners.push(fn) },
+    },
+    alarms: {
+      onAlarm: { addListener: (fn) => alarmListeners.push(fn) },
     },
   };
 
@@ -136,7 +140,7 @@ function createFakeRuntime(extId = 'ext-self') {
     });
   }
 
-  return { runtime, connectPort, sendRuntimeMessage, tabListeners, committedListeners };
+  return { runtime, connectPort, sendRuntimeMessage, tabListeners, committedListeners, alarmListeners };
 }
 
 function createControllableAdapter() {
@@ -480,6 +484,35 @@ describe('registerServiceWorkerRuntime', () => {
       type: 'navigation.committed',
       tabId: 1,
       url: 'https://github.com/acme/nested-tabs/issues/51',
+    });
+  });
+
+  it('forwards alarms.onAlarm events and ack.simulation payload', async () => {
+    const fake = createControllableAdapter();
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 10 });
+    const spy = vi.spyOn(controller, 'handleExternalEvent');
+    const rt = createFakeRuntime();
+    registerServiceWorkerRuntime(rt.runtime, controller);
+    await new Promise((r) => setTimeout(r, 30));
+    spy.mockClear();
+
+    rt.alarmListeners.forEach((fn) => fn({ name: 'nt-idle-discard-v1' }));
+    expect(spy).toHaveBeenCalledWith({
+      type: 'alarm.fired',
+      name: 'nt-idle-discard-v1',
+    });
+
+    const msgRes = await rt.sendRuntimeMessage({
+      type: 'command',
+      commandId: 'sim-1',
+      payload: { type: 'simulateUrlDecision', url: 'https://example.com/a', windowId: 1 },
+    });
+    expect(msgRes.handled).toBe(true);
+    expect(msgRes.response).toMatchObject({
+      type: 'ack',
+      commandId: 'sim-1',
+      ok: true,
+      simulation: { url: 'https://example.com/a' },
     });
   });
 });

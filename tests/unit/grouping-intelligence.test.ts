@@ -4,8 +4,12 @@ import { extractRegistrableDomainWithTldts } from '../../src/background/tldts-pa
 import {
   buildSuggestionDismissKey,
   classifyCandidateUrl,
+  computeAffinityPoints,
+  computeRulePromotions,
   evaluateWindowSuggestions,
   extractWorkspaceKeys,
+  recordExplicitUserAffinity,
+  simulateUrlDecision,
 } from '../../src/core/grouping-intelligence';
 import { compileGroupingRules } from '../../src/core/rules';
 import type { GroupingRule, GroupingSettings, TabNode, WindowTreeSnapshot } from '../../src/core/types';
@@ -15,6 +19,8 @@ const DEFAULT_GROUPING: GroupingSettings = {
   autoThreshold: 75,
   minMargin: 20,
   suggestThreshold: 45,
+  settleDebounceMs: 750,
+  rulePromotionPrompts: true,
 };
 
 function makeTab(id: number, title: string, url: string, overrides?: Partial<TabNode>): TabNode {
@@ -522,5 +528,130 @@ describe('v1.1 Zero-AI Grouping Intelligence', () => {
     expect(mpRes[0]!.runnerUpScore).toBe(15);
     expect(mpRes[0]!.margin).toBe(10);
     expect(mpRes[0]!.band).toBe('suggest');
+  });
+
+  it('applies smoothed feedback affinity (>=5 actions), surfaces rule promotions, and powers Live URL Simulator', () => {
+    // < 5 actions gives 0 affinity points
+    expect(computeAffinityPoints({ key: 'k', source: 'domain', pattern: 'a.example/*', groupTitle: 'Work', color: 'blue', accepted: 4, rejected: 0, updatedAt: 1 })).toBe(0);
+    // >= 5 mostly accepted gives positive points; >= 5 mostly rejected gives negative points
+    expect(computeAffinityPoints({ key: 'k', source: 'domain', pattern: 'a.example/*', groupTitle: 'Work', color: 'blue', accepted: 6, rejected: 0, updatedAt: 1 })).toBeGreaterThanOrEqual(7);
+    expect(computeAffinityPoints({ key: 'k', source: 'domain', pattern: 'a.example/*', groupTitle: 'Work', color: 'blue', accepted: 0, rejected: 6, updatedAt: 1 })).toBeLessThanOrEqual(-5);
+
+    // Record 5 explicit user accepts -> triggers RulePromotionCandidate
+    let records: ReturnType<typeof recordExplicitUserAffinity> = [];
+    for (let i = 0; i < 5; i++) {
+      records = recordExplicitUserAffinity(records, {
+        url: `https://figma.com/file/id-${i}/spec`,
+        groupTitle: 'Design',
+        color: 'pink',
+        accepted: true,
+        now: 1000 + i,
+      });
+    }
+    const promos = computeRulePromotions(records, [], new Set());
+    expect(promos).toHaveLength(1);
+    expect(promos[0]!.groupTitle).toBe('Design');
+    expect(promos[0]!.accepted).toBe(5);
+    expect(promos[0]!.ratio).toBeGreaterThanOrEqual(0.75);
+
+    // Already covered by an existing rule or dismissed -> suppressed
+    const existingRule: GroupingRule = {
+      id: 'r-d',
+      pattern: promos[0]!.pattern,
+      groupTitle: 'Design',
+      color: 'pink',
+      priority: 1,
+      enabled: true,
+    };
+    expect(computeRulePromotions(records, [existingRule], new Set())).toEqual([]);
+    expect(computeRulePromotions(records, [], new Set([promos[0]!.id]))).toEqual([]);
+
+    // Live URL Simulator verdicts: deferred-transit, excluded, rule-match, auto-assign, would-auto, suggest, no-action
+    const simWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-dev',
+          kind: 'group',
+          chromeGroupId: 10,
+          title: 'Development',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(1, 'PR #42 nested-tabs', 'https://github.com/acme/nested-tabs/pull/42')],
+        },
+      ],
+      ungrouped: [],
+    };
+    const oauthSim = simulateUrlDecision({
+      url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1',
+      window: simWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(oauthSim.verdict).toBe('deferred-transit');
+
+    const chromeSim = simulateUrlDecision({
+      url: 'chrome://settings',
+      window: simWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(chromeSim.verdict).toBe('excluded');
+
+    const autoSim = simulateUrlDecision({
+      url: 'https://github.com/acme/nested-tabs/issues/77',
+      openerTabId: 1,
+      window: simWin,
+      settings: { mode: 'auto', autoThreshold: 75, minMargin: 20, suggestThreshold: 45 },
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(autoSim.verdict).toBe('auto-assign');
+    expect(autoSim.score).toBeGreaterThanOrEqual(75);
+    expect(autoSim.targetGroupTitle).toBe('Development');
+
+    const noneSim = simulateUrlDecision({
+      url: 'https://unrelated.example.org/weather',
+      window: simWin,
+      settings: DEFAULT_GROUPING,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(noneSim.verdict).toBe('no-action');
+
+    // Title-only ticket conflict penalty (-25) mirrors evaluateWindowSuggestions
+    const ticketWin: WindowTreeSnapshot = {
+      windowId: 1,
+      focused: true,
+      pinnedTabs: [],
+      groups: [
+        {
+          nodeId: 'g-jira',
+          kind: 'group',
+          chromeGroupId: 20,
+          title: 'PROJ-123',
+          color: 'blue',
+          collapsed: false,
+          shared: false,
+          children: [makeTab(2, 'PROJ-123 Checkout bug', 'https://company.atlassian.net/browse/PROJ-123')],
+        },
+      ],
+      ungrouped: [],
+    };
+    const conflictSim = simulateUrlDecision({
+      url: 'https://company.atlassian.net/wiki/page',
+      title: 'Fix OTHER-999 checkout bug',
+      openerTabId: 2,
+      window: ticketWin,
+      settings: { ...DEFAULT_GROUPING, suggestThreshold: 0 },
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+    });
+    expect(conflictSim.signals.some((s) => s.id === 'conflict' && s.points === -25)).toBe(true);
   });
 });

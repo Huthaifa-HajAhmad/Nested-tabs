@@ -1074,4 +1074,132 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test('supports v1.2 Opt-in Smart Auto Grouping with manual-lock on Undo, canonical duplicate URL badges, Live URL Decision Simulator, and protected idle tabs.discard()', async () => {
+    test.setTimeout(45_000);
+    const { context, sw, extensionId, userDataDir } = await launchExtension();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const seeded = await sw.evaluate(async () => {
+        const devTab = await chrome.tabs.create({
+          url: 'https://github.com/acme/nested-tabs/pull/42',
+          active: true,
+        });
+        const devGroupId = await chrome.tabs.group({ tabIds: [devTab.id!] });
+        await chrome.tabGroups.update(devGroupId, {
+          title: 'Development',
+          color: 'blue',
+          collapsed: false,
+        });
+        await chrome.tabs.create({
+          url: 'https://example.com/docs/guide?utm_source=mail#top',
+          active: false,
+        });
+        await chrome.tabs.create({
+          url: 'https://example.com/docs/guide?utm_medium=chat',
+          active: false,
+        });
+        return { devTabId: devTab.id!, devGroupId };
+      });
+
+      const popupPage = await context.newPage();
+      popupPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`popup: ${msg.text()}`);
+      });
+      popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+      await expect(popupPage.getByRole('treeitem', { name: /Development/i }).first()).toBeVisible();
+
+      // Canonical duplicate URL badges render for the two tracking-param duplicates
+      await expect
+        .poll(async () => popupPage.getByText('dup ×2').count())
+        .toBeGreaterThanOrEqual(2);
+
+      // Options / Decision Studio: zero Planned for v1.2 placeholders + graduated Simulator
+      const optionsPage = await context.newPage();
+      optionsPage.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(`options: ${msg.text()}`);
+      });
+      optionsPage.on('pageerror', (err) => pageErrors.push(`options: ${err.message}`));
+      await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await expect(optionsPage.getByText(/planned for v1\.2/i)).not.toBeVisible();
+
+      await optionsPage.getByRole('tab', { name: /simulator/i }).click();
+      await optionsPage.getByLabel(/candidate url/i).fill('https://github.com/acme/nested-tabs/issues/77');
+      await optionsPage.getByRole('button', { name: /evaluate url/i }).click();
+      const simRegion = optionsPage.getByRole('region', { name: /simulation result/i });
+      await expect(simRegion).toBeVisible();
+      await expect(simRegion).toContainText('Development');
+      await expect(
+        simRegion.getByRole('table', { name: /simulated signal breakdown/i }),
+      ).toBeVisible();
+
+      // Enable Smart Auto (New Only) with 250ms settle debounce and 55 auto gate
+      await optionsPage.getByRole('tab', { name: /decision control/i }).click();
+      const autoGateSlider = optionsPage.getByLabel(/auto-assign score gate/i);
+      await autoGateSlider.fill('55');
+      await expect(optionsPage.getByText('55', { exact: true }).first()).toBeVisible();
+      const debounceSlider = optionsPage.getByLabel(/navigation settle debounce/i);
+      await debounceSlider.fill('250');
+      await expect(optionsPage.getByText('250 ms')).toBeVisible();
+      await optionsPage.getByRole('button', { name: /smart auto/i }).click();
+      await expect(optionsPage.getByRole('button', { name: /smart auto/i })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+
+      // Open a new background ungrouped tab matching Development repo
+      const newTabId = await sw.evaluate(async () => {
+        const created = await chrome.tabs.create({
+          url: 'https://github.com/acme/nested-tabs/issues/77',
+          active: false,
+        });
+        return created.id!;
+      });
+
+      await expect
+        .poll(
+          async () =>
+            sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, newTabId),
+          { timeout: 10_000 },
+        )
+        .toBe(seeded.devGroupId);
+
+      // Undo Smart Auto -> moves back to Ungrouped and acquires manual-override lock
+      const undoBtn = popupPage.getByRole('button', { name: /Undo: Smart Auto: Development/i });
+      await expect(undoBtn).toBeEnabled();
+      await undoBtn.click();
+      await expect
+        .poll(async () =>
+          sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, newTabId),
+        )
+        .toBe(-1);
+      await expect(popupPage.getByText('Locked').first()).toBeVisible();
+
+      // Wait past settle debounce and confirm locked tab stays ungrouped
+      await popupPage.waitForTimeout(450);
+      const groupIdAfterWait = await sw.evaluate(
+        async (tid) => (await chrome.tabs.get(tid)).groupId,
+        newTabId,
+      );
+      expect(groupIdAfterWait).toBe(-1);
+
+      // Discard idle tabs now must never discard the active tab
+      await optionsPage.getByRole('button', { name: /discard idle tabs now/i }).click();
+      await expect(optionsPage.getByText(/Discarded \d+ idle tab\(s\)\./i)).toBeVisible();
+      const activeDiscarded = await sw.evaluate(
+        async (tid) => Boolean((await chrome.tabs.get(tid)).discarded),
+        seeded.devTabId,
+      );
+      expect(activeDiscarded).toBe(false);
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
 });
