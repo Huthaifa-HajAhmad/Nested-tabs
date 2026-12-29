@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Worker } from '@playwright/test';
@@ -212,7 +212,8 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         .poll(async () => {
           return sw.evaluate(async () => {
             const out = await chrome.storage.local.get('nt_preferences_v1');
-            return out.nt_preferences_v1 as { appearance?: { density?: string; theme?: string } } | undefined;
+            return out.nt_preferences_v1 as
+              { appearance?: { density?: string; theme?: string } } | undefined;
           });
         })
         .toMatchObject({
@@ -230,7 +231,9 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await popupPage2.goto(`chrome-extension://${extensionId}/popup.html`);
       const rootEl = popupPage2.locator('[data-theme="light"][data-density="comfortable"]');
       await expect(rootEl).toBeVisible();
-      const rowH = await rootEl.evaluate((el) => getComputedStyle(el).getPropertyValue('--nt-row-h').trim());
+      const rowH = await rootEl.evaluate((el) =>
+        getComputedStyle(el).getPropertyValue('--nt-row-h').trim(),
+      );
       expect(rowH).toBe('32px');
 
       // 7. Live storage.local change propagates to already-open popupPage2 (recovery/sync test).
@@ -362,7 +365,13 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
                 const tx = db.transaction('workspace_state', 'readonly');
                 const getReq = tx.objectStore('workspace_state').get('latest');
                 getReq.onsuccess = () => {
-                  const snap = getReq.result as { windows?: Array<{ groups?: Array<{ children?: Array<{ kind?: string; title?: string }> }> }> } | undefined;
+                  const snap = getReq.result as
+                    | {
+                        windows?: Array<{
+                          groups?: Array<{ children?: Array<{ kind?: string; title?: string }> }>;
+                        }>;
+                      }
+                    | undefined;
                   const found = Boolean(
                     snap?.windows?.some((w) =>
                       w.groups?.some((g) =>
@@ -426,10 +435,9 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await expect(popupAfterRestart.getByText('Literature', { exact: true })).toBeVisible({
         timeout: 10_000,
       });
-      await expect(popupAfterRestart.getByRole('treeitem', { name: /Opener Child/i })).toHaveAttribute(
-        'aria-level',
-        '3',
-      );
+      await expect(
+        popupAfterRestart.getByRole('treeitem', { name: /Opener Child/i }),
+      ).toHaveAttribute('aria-level', '3');
       const restartedMarker = await context
         .serviceWorkers()[0]!
         .evaluate(() => (globalThis as Record<string, unknown>).__ntMarker ?? null);
@@ -454,13 +462,32 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
           `data:text/html,<title>${encodeURIComponent(title)}</title><h1>${encodeURIComponent(slug)}</h1>`;
 
         const win1 = await chrome.windows.getCurrent();
-        const tabA = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('a', 'Parent A'), active: true });
-        const tabB = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('b', 'Tab B'), active: false });
-        const tabC = await chrome.tabs.create({ windowId: win1.id, url: makeUrl('c', 'Tab C'), active: false });
+        const tabA = await chrome.tabs.create({
+          windowId: win1.id,
+          url: makeUrl('a', 'Parent A'),
+          active: true,
+        });
+        const tabB = await chrome.tabs.create({
+          windowId: win1.id,
+          url: makeUrl('b', 'Tab B'),
+          active: false,
+        });
+        const tabC = await chrome.tabs.create({
+          windowId: win1.id,
+          url: makeUrl('c', 'Tab C'),
+          active: false,
+        });
         const resGroupId = await chrome.tabs.group({ tabIds: [tabA.id!, tabB.id!, tabC.id!] });
-        await chrome.tabGroups.update(resGroupId, { title: 'Research', color: 'cyan', collapsed: false });
+        await chrome.tabGroups.update(resGroupId, {
+          title: 'Research',
+          color: 'cyan',
+          collapsed: false,
+        });
 
-        const win2 = await chrome.windows.create({ url: makeUrl('w2', 'Win2 Home'), focused: false });
+        const win2 = await chrome.windows.create({
+          url: makeUrl('w2', 'Win2 Home'),
+          focused: false,
+        });
         if (!win2 || win2.id === undefined) {
           throw new Error('Failed to create second window');
         }
@@ -481,7 +508,9 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       popupPage.on('pageerror', (err) => pageErrors.push(`popup: ${err.message}`));
       await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
 
-      await expect(popupPage.getByRole('button', { name: /Window 1/i })).toBeVisible({ timeout: 10_000 });
+      await expect(popupPage.getByRole('button', { name: /Window 1/i })).toBeVisible({
+        timeout: 10_000,
+      });
       await expect(popupPage.getByRole('button', { name: /Window 2/i })).toBeVisible();
       await popupPage.getByRole('button', { name: /Window 1/i }).click();
       await expect(popupPage.getByText('Parent A')).toBeVisible();
@@ -494,9 +523,13 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         sourcePosition: { x: 100, y: 14 },
         targetPosition: { x: 100, y: 14 },
       });
-      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute('aria-level', '3', {
-        timeout: 10_000,
-      });
+      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute(
+        'aria-level',
+        '3',
+        {
+          timeout: 10_000,
+        },
+      );
 
       // 2. Non-fighting native Chrome drag: move Parent A past Tab C in Chrome's physical strip
       await sw.evaluate(
@@ -507,9 +540,13 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         { aId: seeded.tabAId, cId: seeded.tabCId },
       );
 
-      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute('aria-level', '2', {
-        timeout: 10_000,
-      });
+      await expect(popupPage.getByRole('treeitem', { name: /Tab B/i })).toHaveAttribute(
+        'aria-level',
+        '2',
+        {
+          timeout: 10_000,
+        },
+      );
       await expect
         .poll(async () => {
           return sw.evaluate(
@@ -541,9 +578,13 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         sourcePosition: { x: 100, y: 14 },
         targetPosition: { x: 100, y: 14 },
       });
-      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute('aria-level', '3', {
-        timeout: 10_000,
-      });
+      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute(
+        'aria-level',
+        '3',
+        {
+          timeout: 10_000,
+        },
+      );
 
       const win2Pill = popupPage.getByRole('button', { name: /Window 2/i });
       await subfolderRow.dragTo(win2Pill);
@@ -556,7 +597,10 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await win2Pill.click();
       await expect(popupPage.getByText('Subfolder', { exact: true })).toBeVisible();
       // Ungrouped (1) -> Subfolder (2) -> Tab C (3)
-      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute('aria-level', '3');
+      await expect(popupPage.getByRole('treeitem', { name: /Tab C/i })).toHaveAttribute(
+        'aria-level',
+        '3',
+      );
 
       // 4. Cold MV3 SW restart (cleared storage.session) -> durable Undo/Redo reverses & replays transfer
       await popupPage.close();
@@ -786,9 +830,7 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         .toBe(-1);
 
       // 4. Pin Research as Keep Open, enable Focus Mode, activate Sprint 14 -> Development collapses, Research stays open
-      await popupPage
-        .getByRole('button', { name: /Keep Research open in Focus Mode/i })
-        .click();
+      await popupPage.getByRole('button', { name: /Keep Research open in Focus Mode/i }).click();
       await popupPage.getByRole('button', { name: /toggle focus mode/i }).click();
       await expect(popupPage.getByRole('status')).toContainText(/Focus:/i);
 
@@ -798,7 +840,10 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
 
       await expect
         .poll(async () =>
-          sw.evaluate(async (gid) => (await chrome.tabGroups.get(gid)).collapsed, seeded.devGroupId),
+          sw.evaluate(
+            async (gid) => (await chrome.tabGroups.get(gid)).collapsed,
+            seeded.devGroupId,
+          ),
         )
         .toBe(true);
       const researchCollapsed = await sw.evaluate(
@@ -831,7 +876,8 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       );
 
       // Part A: Seed Roadmap -> Q4 -> dirty URL tab, scrub-export, import, verify no popup recovery banner, restore reusable
-      const dirtyUrl = 'https://example.com/project/roadmap?token=secret123&utm_source=mail#private';
+      const dirtyUrl =
+        'https://example.com/project/roadmap?token=secret123&utm_source=mail#private';
       await sw.evaluate(async (u) => {
         const t = await chrome.tabs.create({ url: u, active: true });
         const gid = await chrome.tabs.group({ tabIds: [t.id!] });
@@ -1138,7 +1184,9 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await expect(optionsPage.getByText(/planned for v1\.2/i)).not.toBeVisible();
 
       await optionsPage.getByRole('tab', { name: /simulator/i }).click();
-      await optionsPage.getByLabel(/candidate url/i).fill('https://github.com/acme/nested-tabs/issues/77');
+      await optionsPage
+        .getByLabel(/candidate url/i)
+        .fill('https://github.com/acme/nested-tabs/issues/77');
       await optionsPage.getByRole('button', { name: /evaluate url/i }).click();
       const simRegion = optionsPage.getByRole('region', { name: /simulation result/i });
       await expect(simRegion).toBeVisible();
@@ -1172,8 +1220,7 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
 
       await expect
         .poll(
-          async () =>
-            sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, newTabId),
+          async () => sw.evaluate(async (tid) => (await chrome.tabs.get(tid)).groupId, newTabId),
           { timeout: 10_000 },
         )
         .toBe(seeded.devGroupId);
@@ -1264,9 +1311,12 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
         summary: { recordCount: number; errorCount: number };
         records: unknown[];
       };
+      const expectedVersion = (
+        JSON.parse(readFileSync(resolve(DIST_DIR, 'manifest.json'), 'utf8')) as { version: string }
+      ).version;
       expect(parsed.format).toBe('nested-tabs-diagnostics');
       expect(parsed.version).toBe(1);
-      expect(parsed.extensionVersion).toBe('1.2.0');
+      expect(parsed.extensionVersion).toBe(expectedVersion);
       expect(parsed.records.length).toBeGreaterThan(0);
       expect(parsed.summary.recordCount).toBe(parsed.records.length);
       expect(rawJson).not.toContain('example.com');

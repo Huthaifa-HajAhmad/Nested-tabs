@@ -264,6 +264,53 @@ export function verifyAssetsBundle(assetsDir, maxUiJsBytes = MAX_UI_JS_BYTES) {
   return { ok: true, uiJsBytes };
 }
 
+const CHROME_VERSION_RE = /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/;
+
+/**
+ * Validates that `manifest.json` and `package.json` share an exact Chrome MV3
+ * version string (1-4 dot-separated integers 0..65535, no leading zeros, non-zero total).
+ */
+export function verifyManifestPackageVersion(manifestVersion, packageVersion) {
+  if (typeof manifestVersion !== 'string' || manifestVersion.length === 0) {
+    return {
+      ok: false,
+      message: `manifest.json version must be a non-empty string, got ${JSON.stringify(manifestVersion)}`,
+    };
+  }
+  if (typeof packageVersion !== 'string' || packageVersion.length === 0) {
+    return {
+      ok: false,
+      message: `package.json version must be a non-empty string, got ${JSON.stringify(packageVersion)}`,
+    };
+  }
+  if (manifestVersion !== packageVersion) {
+    return {
+      ok: false,
+      message: `Version mismatch: manifest.json has "${manifestVersion}" while package.json has "${packageVersion}"`,
+    };
+  }
+  if (!CHROME_VERSION_RE.test(manifestVersion)) {
+    return {
+      ok: false,
+      message: `Invalid Chrome MV3 version format: "${manifestVersion}"`,
+    };
+  }
+  const parts = manifestVersion.split('.').map(Number);
+  if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 65535)) {
+    return {
+      ok: false,
+      message: `Chrome MV3 version segment out of range (0..65535): "${manifestVersion}"`,
+    };
+  }
+  if (parts.every((n) => n === 0)) {
+    return {
+      ok: false,
+      message: `Chrome MV3 version must contain at least one non-zero segment: "${manifestVersion}"`,
+    };
+  }
+  return { ok: true, version: manifestVersion };
+}
+
 function runVerifyBuild() {
   const requiredFiles = [
     'manifest.json',
@@ -304,6 +351,11 @@ function runVerifyBuild() {
   }
 
   const manifest = JSON.parse(readFileSync(resolve(distDir, 'manifest.json'), 'utf8'));
+  const pkg = JSON.parse(readFileSync(resolve(rootDir, 'package.json'), 'utf8'));
+  const versionRes = verifyManifestPackageVersion(manifest.version, pkg.version);
+  if (!versionRes.ok) {
+    fail(versionRes.message);
+  }
   if (manifest.manifest_version !== 3) fail('manifest_version must be 3');
   if (manifest.minimum_chrome_version !== '137') {
     fail(`minimum_chrome_version must be "137", got "${manifest.minimum_chrome_version}"`);

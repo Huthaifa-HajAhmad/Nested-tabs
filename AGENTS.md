@@ -13,6 +13,7 @@ npm run format:check -- <paths>  # Prettier check (target specific files for inc
 npm run eval            # offline zero-AI grouping eval suite (72 anonymized sessions)
 npm run bench           # isolated 500-tab warm scoring benchmark (p95 < 2 ms)
 npm run mutation        # Stryker mutation testing baseline (src/core/{lis,dnd,focus,url-policy}.ts)
+npm run package         # build + verify-build.mjs + deterministic release/nested-tabs-v<ver>.zip + .sha256
 npm run test:e2e        # Playwright unpacked MV3 Chromium persistent-context tests
 npm run generate:icons  # regenerate deterministic public/icons/*.png (use --check to verify)
 ```
