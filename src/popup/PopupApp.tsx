@@ -539,20 +539,19 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
 
   useEffect(() => {
     if (currentWindowId !== undefined) return;
-    if (typeof chrome === 'undefined' || !chrome.windows?.getCurrent) return;
     let cancelled = false;
-    chrome.windows
-      .getCurrent()
-      .then((win) => {
-        if (!cancelled && typeof win.id === 'number') {
-          setDetectedWindowId(win.id);
+    void store
+      .getCurrentWindowId()
+      .then((winId) => {
+        if (!cancelled && typeof winId === 'number') {
+          setDetectedWindowId(winId);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [currentWindowId]);
+  }, [currentWindowId, store]);
 
   useEffect(() => {
     if (editingFolderId) {
@@ -1366,6 +1365,12 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setActivePaletteIdx(idx)}
                     onClick={() => executePaletteItem(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        executePaletteItem(item);
+                      }
+                    }}
                   >
                     <span className={styles.paletteLabel}>{item.label}</span>
                     {item.subtitle && (
@@ -1544,7 +1549,6 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
           return (
             <section
               className={styles.promoTray}
-              role="region"
               aria-label="Rule promotion suggestion"
             >
               <div className={styles.promoMeta}>
@@ -1602,7 +1606,6 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
           return (
             <section
               className={styles.suggestionTray}
-              role="region"
               aria-label="Assisted grouping suggestions"
             >
               <div className={styles.suggestionHead}>

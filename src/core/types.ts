@@ -14,9 +14,9 @@ export type RowActionMode = 'hover' | 'always';
 export type ActiveRowStyle = 'pill' | 'accent-bar';
 export type ThemePreference = 'auto' | 'dark' | 'light';
 export type CloseParentPolicy = 'promote' | 'close-subtree';
-export type GroupingMode = 'manual' | 'assisted' | 'auto';
+type GroupingMode = 'manual' | 'assisted' | 'auto';
 
-export interface AppearanceSettings {
+interface AppearanceSettings {
   density: DensityPreset;
   showConnectors: boolean;
   rowActions: RowActionMode;
@@ -24,7 +24,7 @@ export interface AppearanceSettings {
   theme: ThemePreference;
 }
 
-export interface BehaviorSettings {
+interface BehaviorSettings {
   closeParentPolicy: CloseParentPolicy;
   nestUnderOpener: boolean;
 }
@@ -43,7 +43,7 @@ export interface GroupingSettings {
   rulePromotionPrompts: boolean;
 }
 
-export interface LifecycleSettings {
+interface LifecycleSettings {
   idleDiscardEnabled: boolean;
   idleDiscardMinutes: number;
   showDuplicateBadges: boolean;
@@ -158,7 +158,7 @@ export interface LiveBindingMap {
   groupToNodeId: Record<string, string>;
 }
 
-export type SnapshotReason = 'ambiguous_restart' | 'manual' | 'imported';
+type SnapshotReason = 'ambiguous_restart' | 'manual' | 'imported';
 
 export interface RecoverySnapshotMeta {
   id: string;
@@ -190,7 +190,7 @@ export interface GroupingRule {
   enabled: boolean;
 }
 
-export type DecisionSignalId =
+type DecisionSignalId =
   | 'rule'
   | 'workspace'
   | 'opener'
@@ -220,7 +220,7 @@ export interface RulePromotionCandidate {
   ratio: number;
 }
 
-export type SimulatedUrlVerdict =
+type SimulatedUrlVerdict =
   | 'excluded'
   | 'deferred-transit'
   | 'rule-match'
@@ -250,7 +250,7 @@ export interface DecisionSignalContribution {
   max: number;
 }
 
-export type GroupingDecisionBand = 'rule-match' | 'would-auto' | 'suggest';
+type GroupingDecisionBand = 'rule-match' | 'would-auto' | 'suggest';
 
 export interface AssistedSuggestion {
   id: string;
@@ -319,7 +319,7 @@ export interface FlatTreeRow {
   manuallyLocked?: boolean;
 }
 
-export type TreeMutationErrorCode =
+type TreeMutationErrorCode =
   | 'SHARED_GROUP'
   | 'SPLIT_VIEW_PROTECTED'
   | 'INVALID_TITLE'
@@ -329,7 +329,7 @@ export type TreeMutationErrorCode =
   | 'CYCLE_DETECTED'
   | 'INVALID_TARGET';
 
-export interface TreeMutationError {
+interface TreeMutationError {
   code: TreeMutationErrorCode;
   message: string;
 }

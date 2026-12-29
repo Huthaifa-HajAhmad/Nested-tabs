@@ -1,7 +1,7 @@
 import type { WorkspaceCommand } from './protocol';
 import type { AssistedSuggestion, Preferences, UndoSummary, WindowTreeSnapshot } from './types';
 
-export type PaletteCommandAction =
+type PaletteCommandAction =
   | { type: 'command'; command: WorkspaceCommand }
   | { type: 'open-options' };
 

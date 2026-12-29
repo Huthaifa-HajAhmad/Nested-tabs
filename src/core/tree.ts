@@ -272,7 +272,7 @@ function reconcileNodeList(
     if (!stationarySet.has(id)) displacedIds.add(id);
   }
   const displacedNodes = new Map<number, TabNode>();
-  let working =
+  const working =
     displacedIds.size > 0
       ? removeTabsPromotingChildren(skeleton, displacedIds, displacedNodes)
       : skeleton;

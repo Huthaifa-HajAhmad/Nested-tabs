@@ -172,7 +172,7 @@ export type ServerMessage =
       error?: CommandError;
     };
 
-export const WorkspaceCommandSchema = v.variant('type', [
+const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('activateTab'), tabId: v.number(), windowId: v.number() }),
   v.object({ type: v.literal('toggleMuteTab'), tabId: v.number() }),
   v.object({ type: v.literal('closeTab'), tabId: v.number() }),
@@ -296,7 +296,7 @@ export const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('closeDuplicateTabs'), windowId: v.optional(v.number()) }),
 ]);
 
-export const ClientMessageSchema = v.variant('type', [
+const ClientMessageSchema = v.variant('type', [
   v.object({
     type: v.literal('subscribe'),
     lastKnownRevision: v.optional(v.number()),
@@ -308,7 +308,7 @@ export const ClientMessageSchema = v.variant('type', [
   }),
 ]);
 
-export const ServerMessageSchema = v.variant('type', [
+const ServerMessageSchema = v.variant('type', [
   v.object({
     type: v.literal('snapshot'),
     state: WorkspaceStateSchema,

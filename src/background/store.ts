@@ -123,7 +123,7 @@ export type ChromeWorkspaceEvent =
   | { type: 'rules.changed'; value: unknown }
   | { type: 'alarm.fired'; name: string };
 
-export interface CommandOutcome {
+interface CommandOutcome {
   ok: boolean;
   revision: number;
   affectedCount?: number;

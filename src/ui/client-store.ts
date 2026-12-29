@@ -12,7 +12,7 @@ import {
 import { WorkspaceStateSchema } from '../core/schemas';
 import type { SimulatedUrlDecision, WorkspaceState } from '../core/types';
 
-export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
+type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
 
 export interface UiPortLike {
   postMessage(msg: ClientMessage): void;
@@ -24,6 +24,7 @@ export interface UiPortLike {
 export interface ExtensionClientBridge {
   connect(name: string): UiPortLike;
   getSessionSummary(): Promise<WorkspaceState | null>;
+  getCurrentWindowId?(): Promise<number | null>;
   sendRuntimeCommand(command: WorkspaceCommand, commandId: string): Promise<ServerMessage | null>;
   openOptionsPage(): void;
   isContextValid?(): boolean;
@@ -35,7 +36,7 @@ export interface ClientStoreSnapshot {
   lastError: string | null;
 }
 
-export interface CommandResult {
+interface CommandResult {
   ok: boolean;
   revision?: number;
   affectedCount?: number;
@@ -59,6 +60,7 @@ export interface WorkspaceClientStore {
   sendCommand(payload: WorkspaceCommand): Promise<CommandResult>;
   clearError(): void;
   openOptionsPage(): void;
+  getCurrentWindowId(): Promise<number | null>;
 }
 
 interface PendingAck {
@@ -82,6 +84,15 @@ export function createChromeClientBridge(): ExtensionClientBridge {
         return null;
       }
     },
+    async getCurrentWindowId() {
+      if (typeof chrome === 'undefined' || !chrome.windows?.getCurrent) return null;
+      try {
+        const win = await chrome.windows.getCurrent();
+        return typeof win.id === 'number' ? win.id : null;
+      } catch {
+        return null;
+      }
+    },
     async sendRuntimeCommand(payload, commandId) {
       try {
         const response: unknown = await chrome.runtime.sendMessage({
@@ -95,7 +106,7 @@ export function createChromeClientBridge(): ExtensionClientBridge {
       }
     },
     openOptionsPage() {
-      chrome.runtime.openOptionsPage();
+      void Promise.resolve(chrome.runtime.openOptionsPage()).catch(() => {});
     },
     isContextValid() {
       return Boolean(typeof chrome !== 'undefined' && chrome.runtime?.id);
@@ -390,6 +401,15 @@ export function createWorkspaceClientStore(
 
     openOptionsPage() {
       bridge.openOptionsPage();
+    },
+
+    async getCurrentWindowId() {
+      if (!bridge.getCurrentWindowId) return null;
+      try {
+        return await bridge.getCurrentWindowId();
+      } catch {
+        return null;
+      }
     },
   };
 }

@@ -3,6 +3,7 @@ import { DEFAULT_PREFERENCES } from '../../src/core/schemas';
 import type { ClientMessage, ServerMessage } from '../../src/core/protocol';
 import type { WorkspaceState } from '../../src/core/types';
 import {
+  createChromeClientBridge,
   createWorkspaceClientStore,
   type ExtensionClientBridge,
   type UiPortLike,
@@ -530,5 +531,55 @@ describe('createWorkspaceClientStore', () => {
     expect(fake.bridge.sendRuntimeCommand).toHaveBeenCalledTimes(1);
     expect(res).toEqual({ ok: true, revision: 7, simulation: simPayload });
     store.dispose();
+  });
+
+  it('resolves getCurrentWindowId via bridge and returns null when omitted or rejected', async () => {
+    const omitted = createFakeBridge();
+    const storeOmitted = createWorkspaceClientStore(omitted.bridge);
+    expect(await storeOmitted.getCurrentWindowId()).toBeNull();
+    storeOmitted.dispose();
+
+    const okBridge = createFakeBridge();
+    okBridge.bridge.getCurrentWindowId = vi.fn(async () => 42);
+    const storeOk = createWorkspaceClientStore(okBridge.bridge);
+    expect(await storeOk.getCurrentWindowId()).toBe(42);
+    expect(okBridge.bridge.getCurrentWindowId).toHaveBeenCalledTimes(1);
+    storeOk.dispose();
+
+    const failBridge = createFakeBridge();
+    failBridge.bridge.getCurrentWindowId = vi.fn(async () => {
+      throw new Error('windows unavailable');
+    });
+    const storeFail = createWorkspaceClientStore(failBridge.bridge);
+    expect(await storeFail.getCurrentWindowId()).toBeNull();
+    storeFail.dispose();
+  });
+
+  it('swallows rejected promises from chrome.runtime.openOptionsPage() in createChromeClientBridge', async () => {
+    const openOptionsPage = vi.fn(() => Promise.reject(new Error('Extension context invalidated')));
+    vi.stubGlobal('chrome', {
+      runtime: {
+        openOptionsPage,
+      },
+    });
+    try {
+      const bridge = createChromeClientBridge();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        bridge.openOptionsPage();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(openOptionsPage).toHaveBeenCalledTimes(1);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

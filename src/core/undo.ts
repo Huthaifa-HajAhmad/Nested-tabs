@@ -18,7 +18,7 @@ export interface UndoTreeNodeRecord {
   children: UndoTreeNodeRecord[];
 }
 
-export interface UndoGroupRecord {
+interface UndoGroupRecord {
   nodeId: string;
   chromeGroupId: number;
   title: string;
@@ -27,7 +27,7 @@ export interface UndoGroupRecord {
   children: UndoTreeNodeRecord[];
 }
 
-export interface UndoWindowStateRecord {
+interface UndoWindowStateRecord {
   windowId: number;
   ungroupedCollapsed?: boolean;
   groups: UndoGroupRecord[];
@@ -63,7 +63,7 @@ const UndoTreeNodeRecordSchema: v.GenericSchema<UndoTreeNodeRecord> = v.lazy(() 
   }),
 );
 
-export const UndoGroupRecordSchema = v.object({
+const UndoGroupRecordSchema = v.object({
   nodeId: v.string(),
   chromeGroupId: v.number(),
   title: v.string(),
@@ -72,19 +72,19 @@ export const UndoGroupRecordSchema = v.object({
   children: v.array(UndoTreeNodeRecordSchema),
 });
 
-export const UndoWindowStateRecordSchema = v.object({
+const UndoWindowStateRecordSchema = v.object({
   windowId: v.number(),
   ungroupedCollapsed: v.optional(v.boolean()),
   groups: v.array(UndoGroupRecordSchema),
   ungrouped: v.array(UndoTreeNodeRecordSchema),
 });
 
-export const UndoWorkspaceCheckpointSchema = v.object({
+const UndoWorkspaceCheckpointSchema = v.object({
   windows: v.array(UndoWindowStateRecordSchema),
   collapsedNodeIds: v.array(v.string()),
 });
 
-export const UndoJournalEntrySchema = v.object({
+const UndoJournalEntrySchema = v.object({
   id: v.string(),
   label: v.string(),
   createdAt: v.number(),

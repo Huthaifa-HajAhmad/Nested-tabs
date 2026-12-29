@@ -7,8 +7,8 @@ import {
 import { GroupingRuleSchema } from './schemas';
 import type { GroupingRule } from './types';
 
-export const SNAPSHOT_BUNDLE_FORMAT = 'nested-tabs-snapshot';
-export const SNAPSHOT_BUNDLE_VERSION = 1;
+const SNAPSHOT_BUNDLE_FORMAT = 'nested-tabs-snapshot';
+const SNAPSHOT_BUNDLE_VERSION = 1;
 export const MAX_IMPORT_JSON_BYTES = 5 * 1024 * 1024;
 export const MAX_IMPORT_NODES = 5_000;
 export const MAX_IMPORT_DEPTH = 32;
@@ -24,7 +24,7 @@ export interface ExportedWorkspaceBundle {
   groupingRules: GroupingRule[];
 }
 
-export const ExportedWorkspaceBundleSchema = v.object({
+const ExportedWorkspaceBundleSchema = v.object({
   format: v.literal(SNAPSHOT_BUNDLE_FORMAT),
   version: v.literal(SNAPSHOT_BUNDLE_VERSION),
   exportedAt: v.number(),
@@ -122,6 +122,7 @@ export function buildExportWorkspaceBundle(input: {
 }
 
 function isUnsafeUrlScheme(rawUrl: string): boolean {
+  // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control chars to block obfuscated schemes
   const collapsed = rawUrl.replace(/[\u0000-\u0020]+/g, '');
   if (!collapsed) return false;
   if (/^(?:javascript|vbscript|data):/i.test(collapsed)) return true;

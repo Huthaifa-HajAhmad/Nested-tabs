@@ -6,7 +6,10 @@ Popup-first Control Center (`popup.html`, `420×560px`) + Options / Decision Stu
 ## Commands
 
 ```bash
-npm run check           # typecheck -> vitest unit/property/RTL -> vite build + verify-build.mjs
+npm run check           # typecheck -> lint -> knip -> vitest -> vite build + verify-build.mjs
+npm run lint            # ESLint 9 flat config (--max-warnings 0) incl. import & chrome.* boundaries
+npm run knip            # unused files, dependencies, and exports check
+npm run format:check -- <paths>  # Prettier check (target specific files for incremental checks)
 npm run bench           # isolated 500-tab warm scoring benchmark (p95 < 2 ms)
 npm run test:e2e        # Playwright unpacked MV3 Chromium persistent-context tests
 npm run generate:icons  # regenerate deterministic public/icons/*.png (use --check to verify)
@@ -30,7 +33,7 @@ npm run generate:icons  # regenerate deterministic public/icons/*.png (use --che
 
 ## Mechanical Checks vs. Agent Judgment
 
-Do **not** waste review turns re-checking invariants enforced by tools (`tsconfig.json` strict flags, `npm run check`, `scripts/verify-build.mjs`, `tests/unit/index-entrypoint.test.ts`, `tests/e2e/extension.spec.ts`). Put mechanical rules in types, tests, or scripts—not prose.
+Do **not** waste review turns re-checking invariants enforced by tools (`tsconfig.json` strict flags, `eslint.config.mjs` boundaries/`chrome.*`/hooks/a11y, `knip.json`, `npm run check`, `scripts/verify-build.mjs`, `tests/unit/index-entrypoint.test.ts`, `tests/unit/eslint-boundaries.test.ts`, `tests/e2e/extension.spec.ts`). Put mechanical rules in types, tests, or scripts—not prose.
 
 Reserve human and agent review strictly for what no tool can decide:
 

@@ -147,7 +147,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
   const { appearance, behavior, focus, grouping, lifecycle } = preferences;
   const densityMeta = DENSITY_CONFIG[appearance.density];
-  const groupingRules = state?.groupingRules ?? [];
+  const groupingRules = useMemo(() => state?.groupingRules ?? [], [state?.groupingRules]);
   const pendingSuggestions = state?.suggestions ?? [];
   const rulePromotions = state?.rulePromotions ?? [];
   const lockedTabNodeIds = state?.lockedTabNodeIds ?? [];
@@ -408,7 +408,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
       </header>
 
       <div className={styles.layout}>
-        <nav
+        <div
           className={styles.nav}
           role="tablist"
           aria-orientation="vertical"
@@ -437,7 +437,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
               </button>
             );
           })}
-        </nav>
+        </div>
 
         <main className={styles.main}>
           {lastError && (

@@ -4,7 +4,7 @@
 
 A zero-content-script **Chrome Manifest V3** extension providing **virtual nested tabs and folders** inside native Chrome tab groups, **Focus Mode**, deterministic (**zero-AI**) grouping intelligence, and a fast **Toolbar Popup** Control Center (`popup.html`) paired with an **Options / Decision Studio** (`options.html`).
 
-> **Current Phase:** `v1.2` + **Remediation Phase 1** (Audit `#1–#5` + governance) — wired `webNavigation.onCommitted` & `alarms.onAlarm` in SW entrypoint, fixed `sendFallback` `simulation` forwarding, tightened `tsconfig.json`, removed dead roadmap UI & unused devDep, split deterministic `npm test` from isolated `npm run bench`, added `npm run check`, Node pin (`.nvmrc` / `engines >=22.1.0`), deterministic icon/listener/bundle-size checks in `verify-build.mjs`, GitHub Actions CI, `AGENTS.md`, and PR review rubric. Verified with `187` unit/property/contract tests across `17` suites, isolated 500-tab scoring benchmark (`p50 = 0.356 ms / p95 = 0.536 ms` `< 2 ms`), `7/7` Playwright unpacked MV3 E2E tests (warm popup first-paint `13.10 ms`, 500-tab mounted `[role="treeitem"]`: `top=24, mid=33, bottom=24`, real Chromium `hasListeners()` verified), and `verify-build.mjs` (`background.js 528986 B / 600000 B`, UI JS `419577 B / 500000 B`). *(Antigravity Helium approved: `Approve` — `0 Blocker, 0 Major, 0 Minor, 0 Nit`.)*
+> **Current Phase:** `v1.2` + **Remediation Phase 1** (`0ef562b`, Helium approved) + **Remediation Phase 2A** (Audit `#6`: ESLint 9 flat config with `typescript-eslint` recommended + 3 type-aware rules, a11y/hooks, import/`node:*`/dynamic-import & `chrome.*` boundaries, Knip cleanup of 55 unused exports + dead `parsePreferencesPatch`, incremental Prettier config, `chrome.windows.getCurrent()` moved into `ExtensionClientBridge`). Verified with `tsc --noEmit` (`0` errors), `eslint . --max-warnings 0` (`0` issues), `knip` (`0` issues), `196` unit/property/contract tests across `18` suites, isolated 500-tab scoring benchmark (`p50 = 0.352 ms / p95 = 0.510 ms` `< 2 ms`), `7/7` Playwright unpacked MV3 E2E tests (warm popup first-paint `12.00 ms`, 500-tab mounted `[role="treeitem"]`: `top=24, mid=33, bottom=24`), and `verify-build.mjs` (`background.js 528988 B / 600000 B`, UI JS `419963 B / 500000 B`). *(Antigravity Helium approved: `Approve` — `0 Blocker, 0 Major, 0 Minor, 0 Nit`.)*
 
 ## Documents, Governance & Mockups
 
@@ -25,7 +25,10 @@ A zero-content-script **Chrome Manifest V3** extension providing **virtual neste
 
 ```bash
 npm install
-npm run check           # typecheck -> deterministic vitest suite -> vite build + verify-build.mjs
+npm run check           # typecheck -> lint -> knip -> vitest -> vite build + verify-build.mjs
+npm run lint            # ESLint 9 flat config (--max-warnings 0) incl. import & chrome.* boundaries
+npm run knip            # unused files, dependencies, and exports check
+npm run format:check -- <paths>  # Prettier check on target files (incremental)
 npm run bench           # isolated 500-tab warm scoring benchmark (p95 < 2 ms)
 npm run test:e2e        # Playwright unpacked MV3 Chromium E2E tests
 npm run generate:icons  # regenerate deterministic public/icons/*.png (pass --check to verify)

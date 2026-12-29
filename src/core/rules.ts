@@ -1,7 +1,7 @@
 import type { GroupingRule } from './types';
 
-export const MAX_RULE_PATTERN_LENGTH = 512;
-export const MAX_GLOB_WILDCARDS = 8;
+const MAX_RULE_PATTERN_LENGTH = 512;
+const MAX_GLOB_WILDCARDS = 8;
 
 export const TRANSIT_HOSTS = [
   'accounts.google.com',
@@ -137,7 +137,7 @@ function isTransitHost(hostname: string): boolean {
   return TRANSIT_HOSTS.some((h) => lower === h || lower.endsWith(`.${h}`));
 }
 
-export function normalizeUrlForRuleMatch(rawUrl: string):
+function normalizeUrlForRuleMatch(rawUrl: string):
   | { ok: true; protocol: string; hostname: string; port: string; pathname: string }
   | { ok: false; reason: 'protected_scheme' | 'transit_host' | 'invalid_url' } {
   const trimmed = rawUrl.trim();

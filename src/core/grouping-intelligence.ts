@@ -19,7 +19,7 @@ import type {
   WindowTreeSnapshot,
 } from './types';
 
-export type RegistrableDomainExtractor = (hostname: string) => string | null;
+type RegistrableDomainExtractor = (hostname: string) => string | null;
 
 export interface TabRuntimeHint {
   status?: 'loading' | 'complete';
@@ -1002,7 +1002,7 @@ export function computeAffinityPoints(rec: AffinityRecord): number {
   return raw > 10 ? 10 : raw < -10 ? -10 : raw;
 }
 
-export function deriveAffinitySourceAndPattern(
+function deriveAffinitySourceAndPattern(
   rawUrl: string,
 ): { source: 'workspace' | 'domain'; pattern: string } | null {
   const feat = analyzeUrl(rawUrl, () => null, 'affinity');

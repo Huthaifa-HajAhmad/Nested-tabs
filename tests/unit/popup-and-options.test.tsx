@@ -14,6 +14,7 @@ function createMockStore(state: WorkspaceState) {
   }));
   const openOptionsPage = vi.fn();
   const clearError = vi.fn();
+  const getCurrentWindowId = vi.fn<WorkspaceClientStore['getCurrentWindowId']>(async () => null);
   let current = {
     state,
     connectionState: 'connected' as const,
@@ -32,6 +33,7 @@ function createMockStore(state: WorkspaceState) {
     sendCommand,
     clearError,
     openOptionsPage,
+    getCurrentWindowId,
   };
 
   return {
@@ -39,6 +41,7 @@ function createMockStore(state: WorkspaceState) {
     sendCommand,
     clearError,
     openOptionsPage,
+    getCurrentWindowId,
     setState(next: WorkspaceState) {
       current = { ...current, state: next };
       listeners.forEach((fn) => fn());
@@ -300,6 +303,40 @@ describe('PopupApp', () => {
     expect(img).not.toBeNull();
     fireEvent.error(img!);
     expect(container.querySelector('img[src="https://broken.example/favicon.ico"]')).toBeNull();
+  });
+
+  it('detects the current window through store.getCurrentWindowId without touching global chrome', async () => {
+    const state = makeSampleState();
+    state.windows.push({
+      windowId: 2,
+      focused: false,
+      pinnedTabs: [],
+      groups: [],
+      ungrouped: [
+        {
+          nodeId: 't-win2',
+          kind: 'tab',
+          tabId: 902,
+          title: 'Second Window Exclusive Tab',
+          url: 'https://win2.example',
+          active: true,
+          audible: false,
+          muted: false,
+          discarded: false,
+          collapsed: false,
+          children: [],
+        },
+      ],
+    });
+    const mock = createMockStore(state);
+    mock.getCurrentWindowId.mockResolvedValueOnce(2);
+
+    await act(async () => {
+      render(<PopupApp store={mock.store} />);
+    });
+
+    expect(mock.getCurrentWindowId).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Second Window Exclusive Tab')).toBeInTheDocument();
   });
 });
 

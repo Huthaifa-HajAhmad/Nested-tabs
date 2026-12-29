@@ -14,7 +14,7 @@ import {
 import type { RecoverySnapshotMeta } from '../core/types';
 
 export const MAX_RECOVERY_SNAPSHOTS = 10;
-export const MAX_USER_SNAPSHOTS = 25;
+const MAX_USER_SNAPSHOTS = 25;
 const DB_NAME = 'nested-tabs-db';
 const DB_VERSION = 2;
 const STORE_STATE = 'workspace_state';

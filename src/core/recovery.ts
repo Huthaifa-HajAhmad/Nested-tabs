@@ -12,7 +12,7 @@ import type {
   WindowTreeSnapshot,
 } from './types';
 
-export interface PersistedTabRecord {
+interface PersistedTabRecord {
   nodeId: string;
   kind: 'tab';
   normalizedUrl: string;
@@ -22,7 +22,7 @@ export interface PersistedTabRecord {
   children: PersistedNodeRecord[];
 }
 
-export interface PersistedFolderRecord {
+interface PersistedFolderRecord {
   nodeId: string;
   kind: 'folder';
   title: string;
@@ -32,7 +32,7 @@ export interface PersistedFolderRecord {
 
 export type PersistedNodeRecord = PersistedTabRecord | PersistedFolderRecord;
 
-export interface PersistedGroupRecord {
+interface PersistedGroupRecord {
   nodeId: string;
   title: string;
   color: TabGroupColor;
@@ -41,7 +41,7 @@ export interface PersistedGroupRecord {
   children: PersistedNodeRecord[];
 }
 
-export interface PersistedWindowRecord {
+interface PersistedWindowRecord {
   pinnedUrls: string[];
   groups: PersistedGroupRecord[];
   ungrouped: PersistedNodeRecord[];
@@ -81,7 +81,7 @@ const PersistedNodeRecordSchema: v.GenericSchema<PersistedNodeRecord> = v.lazy((
   ]),
 );
 
-export const PersistedGroupRecordSchema = v.object({
+const PersistedGroupRecordSchema = v.object({
   nodeId: v.string(),
   title: v.string(),
   color: TabGroupColorSchema,
@@ -90,7 +90,7 @@ export const PersistedGroupRecordSchema = v.object({
   children: v.array(PersistedNodeRecordSchema),
 });
 
-export const PersistedWindowRecordSchema = v.object({
+const PersistedWindowRecordSchema = v.object({
   pinnedUrls: v.array(v.string()),
   groups: v.array(PersistedGroupRecordSchema),
   ungrouped: v.array(PersistedNodeRecordSchema),

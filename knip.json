@@ -1,0 +1,11 @@
+{
+  "entry": [
+    "src/popup/main.tsx",
+    "src/options/main.tsx",
+    "scripts/*.mjs",
+    "tests/unit/**/*.test.{ts,tsx}",
+    "tests/bench/**/*.test.ts",
+    "tests/e2e/**/*.spec.ts"
+  ],
+  "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.mjs"]
+}

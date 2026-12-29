@@ -7,7 +7,7 @@ export interface PlannedStripMove {
  * Computes indices of a maximum-cardinality strictly increasing subsequence
  * using O(N log N) patience sorting.
  */
-export function computeLisIndices(values: readonly number[]): number[] {
+function computeLisIndices(values: readonly number[]): number[] {
   const n = values.length;
   if (n === 0) return [];
 

@@ -39,7 +39,7 @@ export interface ChromePlatformAdapter {
 
 const MAX_DATA_FAVICON_LENGTH = 16_384;
 
-export function sanitizeFavIconUrl(raw: string | undefined): string | undefined {
+function sanitizeFavIconUrl(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   if (raw.startsWith('data:image/')) {
     return raw.length <= MAX_DATA_FAVICON_LENGTH ? raw : undefined;

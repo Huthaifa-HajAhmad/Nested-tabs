@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type { GroupingRule, PartialPreferences, Preferences } from './types';
+import type { GroupingRule, Preferences } from './types';
 
 export const TabGroupColorSchema = v.picklist([
   'grey',
@@ -13,12 +13,12 @@ export const TabGroupColorSchema = v.picklist([
   'orange',
 ]);
 
-export const DensityPresetSchema = v.picklist(['ultra', 'compact', 'native', 'comfortable']);
-export const RowActionModeSchema = v.picklist(['hover', 'always']);
-export const ActiveRowStyleSchema = v.picklist(['pill', 'accent-bar']);
-export const ThemePreferenceSchema = v.picklist(['auto', 'dark', 'light']);
-export const CloseParentPolicySchema = v.picklist(['promote', 'close-subtree']);
-export const GroupingModeSchema = v.picklist(['manual', 'assisted', 'auto']);
+const DensityPresetSchema = v.picklist(['ultra', 'compact', 'native', 'comfortable']);
+const RowActionModeSchema = v.picklist(['hover', 'always']);
+const ActiveRowStyleSchema = v.picklist(['pill', 'accent-bar']);
+const ThemePreferenceSchema = v.picklist(['auto', 'dark', 'light']);
+const CloseParentPolicySchema = v.picklist(['promote', 'close-subtree']);
+const GroupingModeSchema = v.picklist(['manual', 'assisted', 'auto']);
 export const MoveModeSchema = v.picklist(['subtree', 'node-only']);
 
 export const UndoSummarySchema = v.object({
@@ -28,7 +28,7 @@ export const UndoSummarySchema = v.object({
   redoLabel: v.optional(v.string()),
 });
 
-export const AppearanceSettingsSchema = v.object({
+const AppearanceSettingsSchema = v.object({
   density: DensityPresetSchema,
   showConnectors: v.boolean(),
   rowActions: RowActionModeSchema,
@@ -36,12 +36,12 @@ export const AppearanceSettingsSchema = v.object({
   theme: ThemePreferenceSchema,
 });
 
-export const BehaviorSettingsSchema = v.object({
+const BehaviorSettingsSchema = v.object({
   closeParentPolicy: CloseParentPolicySchema,
   nestUnderOpener: v.boolean(),
 });
 
-export const FocusSettingsSchema = v.object({
+const FocusSettingsSchema = v.object({
   enabled: v.boolean(),
   keepOpenGroupIds: v.array(v.string()),
 });
@@ -58,7 +58,7 @@ const GroupingSettingsObjectSchema = v.object({
   rulePromotionPrompts: v.optional(v.boolean(), true),
 });
 
-export const GroupingSettingsSchema = v.pipe(
+const GroupingSettingsSchema = v.pipe(
   GroupingSettingsObjectSchema,
   v.check(
     (g) => g.suggestThreshold <= g.autoThreshold,
@@ -66,13 +66,13 @@ export const GroupingSettingsSchema = v.pipe(
   ),
 );
 
-export const LifecycleSettingsSchema = v.object({
+const LifecycleSettingsSchema = v.object({
   idleDiscardEnabled: v.boolean(),
   idleDiscardMinutes: v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
   showDuplicateBadges: v.boolean(),
 });
 
-export const DecisionSignalContributionSchema = v.object({
+const DecisionSignalContributionSchema = v.object({
   id: v.picklist(['rule', 'workspace', 'opener', 'domain', 'lexical', 'affinity', 'conflict']),
   label: v.string(),
   points: v.number(),
@@ -163,7 +163,7 @@ export const PartialPreferencesSchema = v.object({
   lifecycle: v.optional(v.partial(LifecycleSettingsSchema)),
 });
 
-export const PinnedTabItemSchema = v.object({
+const PinnedTabItemSchema = v.object({
   nodeId: v.string(),
   tabId: v.number(),
   title: v.string(),
@@ -218,7 +218,7 @@ const BaseTreeNodeSchema: v.GenericSchema<TreeNodeSchemaShape> = v.lazy(() =>
   ]),
 );
 
-export const GroupNodeSchema = v.object({
+const GroupNodeSchema = v.object({
   nodeId: v.string(),
   kind: v.literal('group'),
   chromeGroupId: v.number(),
@@ -411,9 +411,4 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
       ),
     },
   };
-}
-
-export function parsePreferencesPatch(input: unknown): PartialPreferences | null {
-  const result = v.safeParse(PartialPreferencesSchema, input);
-  return result.success ? result.output : null;
 }

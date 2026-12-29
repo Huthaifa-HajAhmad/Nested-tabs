@@ -72,7 +72,7 @@ interface DuplicateTabEntry {
   order: number;
 }
 
-export function findWindowDuplicates(win: WindowTreeSnapshot): Map<string, DuplicateTabEntry[]> {
+function findWindowDuplicates(win: WindowTreeSnapshot): Map<string, DuplicateTabEntry[]> {
   const byKey = new Map<string, DuplicateTabEntry[]>();
   let order = 0;
 
