@@ -1,16 +1,17 @@
 import { useSyncExternalStore } from 'react';
 import * as v from 'valibot';
 import {
+  ackToCommandResult,
   parseServerMessage,
   PORT_NAME,
   SESSION_SUMMARY_KEY,
   type ClientMessage,
-  type CommandError,
+  type CommandResult,
   type ServerMessage,
   type WorkspaceCommand,
 } from '../core/protocol';
 import { WorkspaceStateSchema } from '../core/schemas';
-import type { SimulatedUrlDecision, WorkspaceState } from '../core/types';
+import type { WorkspaceState } from '../core/types';
 
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
 
@@ -34,16 +35,6 @@ export interface ClientStoreSnapshot {
   state: WorkspaceState | null;
   connectionState: ConnectionState;
   lastError: string | null;
-}
-
-interface CommandResult {
-  ok: boolean;
-  revision?: number;
-  affectedCount?: number;
-  exportedJson?: string;
-  snapshotId?: string;
-  simulation?: SimulatedUrlDecision;
-  error?: CommandError;
 }
 
 export interface WorkspaceClientStoreOptions {
@@ -79,7 +70,7 @@ export function createChromeClientBridge(): ExtensionClientBridge {
       try {
         const result = await sessionArea.get(SESSION_SUMMARY_KEY);
         const parsed = v.safeParse(WorkspaceStateSchema, result[SESSION_SUMMARY_KEY]);
-        return parsed.success ? (parsed.output as WorkspaceState) : null;
+        return parsed.success ? parsed.output : null;
       } catch {
         return null;
       }
@@ -245,19 +236,11 @@ export function createWorkspaceClientStore(
         if (entry) {
           pendingAcks.delete(msg.commandId);
           clearTimeout(entry.timer);
-          entry.resolve({
-            ok: msg.ok,
-            revision: msg.revision,
-            ...(msg.affectedCount !== undefined ? { affectedCount: msg.affectedCount } : {}),
-            ...(msg.exportedJson !== undefined ? { exportedJson: msg.exportedJson } : {}),
-            ...(msg.snapshotId !== undefined ? { snapshotId: msg.snapshotId } : {}),
-            ...(msg.simulation !== undefined ? { simulation: msg.simulation } : {}),
-            ...(msg.error ? { error: msg.error } : {}),
-          });
+          entry.resolve(ackToCommandResult(msg));
         }
-        if (!msg.ok && msg.error) {
+        if (!msg.ok) {
           updateSnapshot({ lastError: msg.error.message });
-        } else if (msg.ok && snapshot.lastError !== null) {
+        } else if (snapshot.lastError !== null) {
           updateSnapshot({ lastError: null });
         }
       }
@@ -295,20 +278,12 @@ export function createWorkspaceClientStore(
   async function sendFallback(payload: WorkspaceCommand, commandId: string): Promise<CommandResult> {
     const resp = await bridge.sendRuntimeCommand(payload, commandId);
     if (resp && resp.type === 'ack') {
-      if (!resp.ok && resp.error) {
+      if (!resp.ok) {
         updateSnapshot({ lastError: resp.error.message });
-      } else if (resp.ok && snapshot.lastError !== null) {
+      } else if (snapshot.lastError !== null) {
         updateSnapshot({ lastError: null });
       }
-      return {
-        ok: resp.ok,
-        revision: resp.revision,
-        ...(resp.affectedCount !== undefined ? { affectedCount: resp.affectedCount } : {}),
-        ...(resp.exportedJson !== undefined ? { exportedJson: resp.exportedJson } : {}),
-        ...(resp.snapshotId !== undefined ? { snapshotId: resp.snapshotId } : {}),
-        ...(resp.simulation !== undefined ? { simulation: resp.simulation } : {}),
-        ...(resp.error ? { error: resp.error } : {}),
-      };
+      return ackToCommandResult(resp);
     }
     return {
       ok: false,

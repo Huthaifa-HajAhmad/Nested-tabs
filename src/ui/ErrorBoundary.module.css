@@ -1,0 +1,81 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  min-height: 180px;
+  background: var(--nt-bg);
+  color: var(--nt-fg);
+  font-family: var(--nt-font);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: var(--nt-card);
+  border: 1px solid var(--nt-border);
+  border-radius: 10px;
+}
+
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nt-danger);
+}
+
+.message {
+  margin: 0;
+  font-size: 12px;
+  color: var(--nt-muted-fg);
+  font-family: var(--nt-mono);
+  word-break: break-word;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.primaryBtn,
+.secondaryBtn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.primaryBtn {
+  background: var(--nt-primary);
+  color: var(--nt-primary-fg);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.secondaryBtn {
+  background: var(--nt-secondary);
+  color: var(--nt-secondary-fg);
+  border-color: var(--nt-border);
+}
+
+.primaryBtn:focus-visible,
+.secondaryBtn:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .card,
+  .primaryBtn,
+  .secondaryBtn {
+    border-color: ButtonText;
+  }
+}

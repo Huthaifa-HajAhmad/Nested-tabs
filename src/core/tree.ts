@@ -1,5 +1,6 @@
 import { computeDuplicateBadgeCountByNodeId } from './duplicates';
 import { computeLisKeepSet } from './lis';
+import { normalizeSplitViewId, ungroupedSectionNodeId } from './url-policy';
 import type {
   ChromeGroupSnapshot,
   ChromeTabSnapshot,
@@ -79,8 +80,9 @@ function buildTabNode(
   if (tab.favIconUrl !== undefined && tab.favIconUrl !== '') {
     node.favIconUrl = tab.favIconUrl;
   }
-  if (tab.splitViewId !== undefined && tab.splitViewId !== -1) {
-    node.splitViewId = tab.splitViewId;
+  const splitViewId = normalizeSplitViewId(tab.splitViewId);
+  if (splitViewId !== undefined) {
+    node.splitViewId = splitViewId;
   }
   return node;
 }
@@ -491,7 +493,7 @@ export function reconcileWindowFromChrome(input: ReconcileWindowInput): Reconcil
     }
   }
 
-  const ungroupedSectionId = `sec-ungrouped-${input.windowId}`;
+  const ungroupedSectionId = ungroupedSectionNodeId(input.windowId);
 
   return {
     snapshot: {
@@ -588,7 +590,7 @@ export function flattenVisibleTree(
   const roots: RootItem[] = [...windowSnapshot.groups];
   if (windowSnapshot.ungrouped.length > 0) {
     roots.push({
-      nodeId: `sec-ungrouped-${windowSnapshot.windowId}`,
+      nodeId: ungroupedSectionNodeId(windowSnapshot.windowId),
       kind: 'section',
       title: 'Ungrouped',
       collapsed: Boolean(windowSnapshot.ungroupedCollapsed),
@@ -625,9 +627,8 @@ export function flattenVisibleTree(
           countMatchingTabs(node.children, query, showKidsAll)
         : (node.kind === 'tab' ? 1 : 0) + countTreeTabs(node.children);
 
-      const row: FlatTreeRow = {
+      const base = {
         nodeId: node.nodeId,
-        kind: node.kind,
         label: node.title,
         depth,
         ancestorIsLast: [...ancestorIsLast],
@@ -641,35 +642,43 @@ export function flattenVisibleTree(
         firstChildId: hasChildren ? visibleKids[0]!.nodeId : null,
         tabCount,
         isMatchedBySearch: selfMatch,
+        ...(rootGroupNodeId !== undefined ? { rootGroupNodeId } : {}),
+        ...(isSearching
+          ? {
+              matchSource: (titleHit
+                ? 'title'
+                : urlHit
+                  ? 'url'
+                  : nodeMatchesQuery(node, query)
+                    ? 'ancestor'
+                    : 'descendant') as 'title' | 'url' | 'ancestor' | 'descendant',
+            }
+          : {}),
       };
 
-      if (rootGroupNodeId !== undefined) {
-        row.rootGroupNodeId = rootGroupNodeId;
-      }
-
-      if (isSearching) {
-        row.matchSource = titleHit
-          ? 'title'
-          : urlHit
-            ? 'url'
-            : nodeMatchesQuery(node, query)
-              ? 'ancestor'
-              : 'descendant';
-      }
-
-      if (node.kind === 'tab') {
-        row.tabId = node.tabId;
-        row.url = node.url;
-        row.active = node.active;
-        row.audible = node.audible;
-        row.muted = node.muted;
-        row.discarded = node.discarded;
-        if (node.favIconUrl !== undefined) row.favIconUrl = node.favIconUrl;
-        if (node.splitViewId !== undefined) row.splitViewId = node.splitViewId;
-        const dup = dupCounts?.get(node.nodeId);
-        if (dup !== undefined && dup >= 2) row.duplicateCount = dup;
-        if (lockedIds?.has(node.nodeId)) row.manuallyLocked = true;
-      }
+      const row: FlatTreeRow =
+        node.kind === 'tab'
+          ? {
+              ...base,
+              kind: 'tab',
+              tabId: node.tabId,
+              url: node.url,
+              active: node.active,
+              audible: node.audible,
+              muted: node.muted,
+              discarded: node.discarded,
+              ...(node.favIconUrl !== undefined ? { favIconUrl: node.favIconUrl } : {}),
+              ...(node.splitViewId !== undefined ? { splitViewId: node.splitViewId } : {}),
+              ...((() => {
+                const dup = dupCounts?.get(node.nodeId);
+                return dup !== undefined && dup >= 2 ? { duplicateCount: dup } : {};
+              })()),
+              ...(lockedIds?.has(node.nodeId) ? { manuallyLocked: true } : {}),
+            }
+          : {
+              ...base,
+              kind: 'folder',
+            };
 
       rows.push(row);
 
@@ -702,13 +711,12 @@ export function flattenVisibleTree(
       ? countMatchingTabs(root.children, query, showKidsAll)
       : countTreeTabs(root.children);
 
-    const row: FlatTreeRow = {
+    const base = {
       nodeId: root.nodeId,
-      kind: root.kind,
       label: root.title,
       depth: 0,
-      ancestorIsLast: [],
-      ancestorPath: [],
+      ancestorIsLast: [] as boolean[],
+      ancestorPath: [] as string[],
       ariaLevel: 1,
       ariaSetSize: visibleRoots.length,
       ariaPosInSet: idx + 1,
@@ -718,19 +726,24 @@ export function flattenVisibleTree(
       firstChildId: hasChildren ? visibleKids[0]!.nodeId : null,
       tabCount,
       isMatchedBySearch: selfMatch,
+      ...(isSearching ? { matchSource: (titleHit ? 'title' : 'ancestor') as 'title' | 'ancestor' } : {}),
     };
 
-    if (isSearching) {
-      row.matchSource = titleHit ? 'title' : 'ancestor';
-    }
-
     const rootGroupNodeId = root.kind === 'group' ? root.nodeId : undefined;
-    if (root.kind === 'group') {
-      row.chromeGroupId = root.chromeGroupId;
-      row.rootGroupNodeId = root.nodeId;
-      row.color = root.color;
-      row.shared = root.shared;
-    }
+    const row: FlatTreeRow =
+      root.kind === 'group'
+        ? {
+            ...base,
+            kind: 'group',
+            chromeGroupId: root.chromeGroupId,
+            rootGroupNodeId: root.nodeId,
+            color: root.color,
+            shared: root.shared,
+          }
+        : {
+            ...base,
+            kind: 'section',
+          };
 
     rows.push(row);
 
@@ -878,7 +891,7 @@ export function createFolderInWindow(
 
   const next = cloneWindow(win);
   const parentId = opts.parentId ?? null;
-  const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
+  const ungroupedSecId = ungroupedSectionNodeId(win.windowId);
 
   const expandedNodeIds: string[] = [];
   if (parentId === null || parentId === ungroupedSecId) {
@@ -1100,7 +1113,7 @@ export function moveNodeInWindow(
   }
 
   const targetParentId = opts.targetParentId;
-  const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
+  const ungroupedSecId = ungroupedSectionNodeId(win.windowId);
 
   if (targetParentId !== null && targetParentId !== ungroupedSecId) {
     if (moveMode === 'subtree' && containsNodeId(source.node, targetParentId)) {
@@ -1258,7 +1271,7 @@ export function transferNodeAcrossWindows(
     };
   }
 
-  const ungroupedSecId = `sec-ungrouped-${targetWin.windowId}`;
+  const ungroupedSecId = ungroupedSectionNodeId(targetWin.windowId);
   const targetParentId = opts.targetParentId;
   let targetList: TreeNode[];
   let targetChromeGroupId: number | null = null;

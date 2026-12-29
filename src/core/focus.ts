@@ -1,4 +1,5 @@
 import type { FlatTreeRow, FocusSettings, GroupNode, TreeNode, WindowTreeSnapshot } from './types';
+import { normalizeSplitViewId } from './url-policy';
 
 export type FocusedRootContainer =
   | { kind: 'group'; groupNodeId: string; chromeGroupId: number; title: string }
@@ -26,7 +27,7 @@ export function groupHasSplitViewTab(group: GroupNode): boolean {
   const stack: TreeNode[] = [...group.children];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (node.kind === 'tab' && node.splitViewId !== undefined && node.splitViewId !== -1) {
+    if (node.kind === 'tab' && normalizeSplitViewId(node.splitViewId) !== undefined) {
       return true;
     }
     for (const child of node.children) stack.push(child);
@@ -105,7 +106,7 @@ export function isRowDimmedByFocus(
   if (!focus.enabled) return false;
   if (focusedRoot.kind === 'pinned' || focusedRoot.kind === 'none') return false;
 
-  if (row.rootGroupNodeId === undefined) {
+  if (row.kind === 'section' || row.rootGroupNodeId === undefined) {
     return focusedRoot.kind !== 'ungrouped';
   }
   if (focusedRoot.kind === 'group' && row.rootGroupNodeId === focusedRoot.groupNodeId) {

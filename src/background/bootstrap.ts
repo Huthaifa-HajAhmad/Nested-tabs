@@ -1,9 +1,9 @@
 import {
+  buildAckMessage,
   LOCAL_PREFERENCES_KEY,
   LOCAL_RULES_KEY,
   parseClientMessage,
   PORT_NAME,
-  type ServerMessage,
 } from '../core/protocol';
 import type { ChromePortLike } from './chrome-adapter';
 import { createHydrationEventBuffer } from './event-buffer';
@@ -127,30 +127,19 @@ export function registerServiceWorkerRuntime(
         return controller.executeCommand(msg.payload);
       })
       .then((outcome) => {
-        const ack: ServerMessage = {
-          type: 'ack',
-          commandId: msg.commandId,
-          ok: outcome.ok,
-          revision: outcome.revision,
-          ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
-          ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
-          ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
-          ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
-          ...(outcome.error ? { error: outcome.error } : {}),
-        };
-        sendResponse(ack);
+        sendResponse(buildAckMessage(msg.commandId, outcome));
       })
       .catch((err) => {
-        sendResponse({
-          type: 'ack',
-          commandId: msg.commandId,
-          ok: false,
-          revision: controller.getState().revision,
-          error: {
-            code: 'HYDRATION_FAILED',
-            message: err instanceof Error ? err.message : String(err),
-          },
-        });
+        sendResponse(
+          buildAckMessage(msg.commandId, {
+            ok: false,
+            revision: controller.getState().revision,
+            error: {
+              code: 'HYDRATION_FAILED',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        );
       });
 
     return true;

@@ -494,6 +494,7 @@ describe('protocol parsing', () => {
       simulation: {
         url: 'https://github.com/acme/repo/issues/1',
         verdict: 'auto-assign' as const,
+        targetGroupNodeId: 'grp-dev',
         targetGroupTitle: 'Dev',
         score: 86,
         runnerUpScore: 10,

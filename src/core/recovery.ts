@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { RecoverySnapshotMetaSchema, TabGroupColorSchema } from './schemas';
 import { reconcileWindowFromChrome } from './tree';
+import { normalizeSplitViewId, ungroupedSectionNodeId } from './url-policy';
 import type {
   ChromeGroupSnapshot,
   ChromeTabSnapshot,
@@ -94,7 +95,7 @@ const PersistedWindowRecordSchema = v.object({
   pinnedUrls: v.array(v.string()),
   groups: v.array(PersistedGroupRecordSchema),
   ungrouped: v.array(PersistedNodeRecordSchema),
-  ungroupedCollapsed: v.optional(v.boolean()),
+  ungroupedCollapsed: v.exactOptional(v.boolean()),
 });
 
 export const PersistedWorkspaceSnapshotSchema = v.object({
@@ -271,7 +272,8 @@ function makeTabNodeFromLive(
     children,
   };
   if (tab.favIconUrl) node.favIconUrl = tab.favIconUrl;
-  if (tab.splitViewId !== undefined && tab.splitViewId !== -1) node.splitViewId = tab.splitViewId;
+  const splitViewId = normalizeSplitViewId(tab.splitViewId);
+  if (splitViewId !== undefined) node.splitViewId = splitViewId;
   return node;
 }
 
@@ -569,7 +571,7 @@ export function recoverWorkspaceAfterRestart(input: {
 
     const ungroupedCollapsed = Boolean(pw.ungroupedCollapsed);
     if (ungroupedCollapsed) {
-      recoveredCollapsed.add(`sec-ungrouped-${liveWin.windowId}`);
+      recoveredCollapsed.add(ungroupedSectionNodeId(liveWin.windowId));
     }
 
     return {

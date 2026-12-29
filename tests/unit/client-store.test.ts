@@ -517,7 +517,7 @@ describe('createWorkspaceClientStore', () => {
     fake.bridge.sendRuntimeCommand = vi.fn(async (_payload, commandId) => ({
       type: 'ack' as const,
       commandId,
-      ok: true,
+      ok: true as const,
       revision: 7,
       simulation: simPayload,
     }));

@@ -1,5 +1,6 @@
 import type { ServerMessage } from '../core/protocol';
 import type { ChromeGroupSnapshot, ChromeTabSnapshot, TabGroupColor } from '../core/types';
+import { normalizeSplitViewId } from '../core/url-policy';
 
 export interface ChromePortLike {
   name: string;
@@ -69,8 +70,10 @@ function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
   if (favIconUrl) {
     snapshot.favIconUrl = favIconUrl;
   }
-  if (typeof splitViewId === 'number' && splitViewId !== -1) {
-    snapshot.splitViewId = splitViewId;
+  const normalizedSplitViewId =
+    typeof splitViewId === 'number' ? normalizeSplitViewId(splitViewId) : undefined;
+  if (normalizedSplitViewId !== undefined) {
+    snapshot.splitViewId = normalizedSplitViewId;
   }
   if (typeof tab.openerTabId === 'number') {
     snapshot.openerTabId = tab.openerTabId;

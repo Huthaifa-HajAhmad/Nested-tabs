@@ -1136,11 +1136,16 @@ describe('v0.3 non-fighting native drag reconcile, node-only moves, split-view g
       ],
     };
     const rows = flattenVisibleTree(win);
-    expect(rows.find((r) => r.nodeId === 'g-res')?.rootGroupNodeId).toBe('g-res');
-    expect(rows.find((r) => r.nodeId === 'f-1')?.rootGroupNodeId).toBe('g-res');
-    expect(rows.find((r) => r.nodeId === 't-1')?.rootGroupNodeId).toBe('g-res');
-    expect(rows.find((r) => r.nodeId === 'sec-ungrouped-1')?.rootGroupNodeId).toBeUndefined();
-    expect(rows.find((r) => r.nodeId === 't-u')?.rootGroupNodeId).toBeUndefined();
+    const gRes = rows.find((r) => r.nodeId === 'g-res');
+    const f1 = rows.find((r) => r.nodeId === 'f-1');
+    const t1 = rows.find((r) => r.nodeId === 't-1');
+    const sec = rows.find((r) => r.nodeId === 'sec-ungrouped-1');
+    const tu = rows.find((r) => r.nodeId === 't-u');
+    expect(gRes?.kind === 'group' ? gRes.rootGroupNodeId : undefined).toBe('g-res');
+    expect(f1?.kind === 'folder' ? f1.rootGroupNodeId : undefined).toBe('g-res');
+    expect(t1?.kind === 'tab' ? t1.rootGroupNodeId : undefined).toBe('g-res');
+    expect(sec?.kind).toBe('section');
+    expect(tu?.kind === 'tab' ? tu.rootGroupNodeId : undefined).toBeUndefined();
   });
 
   it('annotates duplicateCount and manuallyLocked only when enabled via options', () => {
@@ -1155,15 +1160,19 @@ describe('v0.3 non-fighting native drag reconcile, node-only moves, split-view g
       ],
     };
     const plain = flattenVisibleTree(win);
-    expect(plain.find((r) => r.nodeId === 't-1')?.duplicateCount).toBeUndefined();
-    expect(plain.find((r) => r.nodeId === 't-2')?.manuallyLocked).toBeUndefined();
+    const p1 = plain.find((r) => r.nodeId === 't-1');
+    const p2 = plain.find((r) => r.nodeId === 't-2');
+    expect(p1?.kind === 'tab' ? p1.duplicateCount : undefined).toBeUndefined();
+    expect(p2?.kind === 'tab' ? p2.manuallyLocked : undefined).toBeUndefined();
 
     const decorated = flattenVisibleTree(win, {
       showDuplicateBadges: true,
       lockedTabNodeIds: new Set(['t-2']),
     });
-    expect(decorated.find((r) => r.nodeId === 't-1')?.duplicateCount).toBe(2);
-    expect(decorated.find((r) => r.nodeId === 't-2')?.duplicateCount).toBe(2);
-    expect(decorated.find((r) => r.nodeId === 't-2')?.manuallyLocked).toBe(true);
+    const d1 = decorated.find((r) => r.nodeId === 't-1');
+    const d2 = decorated.find((r) => r.nodeId === 't-2');
+    expect(d1?.kind === 'tab' ? d1.duplicateCount : undefined).toBe(2);
+    expect(d2?.kind === 'tab' ? d2.duplicateCount : undefined).toBe(2);
+    expect(d2?.kind === 'tab' ? d2.manuallyLocked : undefined).toBe(true);
   });
 });

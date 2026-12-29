@@ -1,4 +1,5 @@
 import type { FlatTreeRow, TreeNode, WindowTreeSnapshot } from './types';
+import { ungroupedSectionNodeId } from './url-policy';
 
 export type DropZone = 'before' | 'inside' | 'after';
 
@@ -107,7 +108,7 @@ export function resolveTreeDrop(
     return null;
   }
 
-  const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
+  const ungroupedSecId = ungroupedSectionNodeId(win.windowId);
 
   if (targetRow.kind === 'section' || targetRow.nodeId === ungroupedSecId) {
     return { targetParentId: null, targetIndex: win.ungrouped.length };

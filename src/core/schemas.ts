@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type { GroupingRule, Preferences } from './types';
+import type { AffinityRecord, GroupingRule, Preferences, TreeNode } from './types';
 
 export const TabGroupColorSchema = v.picklist([
   'grey',
@@ -24,8 +24,8 @@ export const MoveModeSchema = v.picklist(['subtree', 'node-only']);
 export const UndoSummarySchema = v.object({
   canUndo: v.boolean(),
   canRedo: v.boolean(),
-  undoLabel: v.optional(v.string()),
-  redoLabel: v.optional(v.string()),
+  undoLabel: v.exactOptional(v.string()),
+  redoLabel: v.exactOptional(v.string()),
 });
 
 const AppearanceSettingsSchema = v.object({
@@ -89,27 +89,61 @@ export const RulePromotionCandidateSchema = v.object({
   ratio: v.number(),
 });
 
-export const SimulatedUrlDecisionSchema = v.object({
+const SimulatedDecisionBaseEntries = {
   url: v.string(),
-  verdict: v.picklist([
-    'excluded',
-    'deferred-transit',
-    'rule-match',
-    'auto-assign',
-    'would-auto',
-    'suggest',
-    'no-action',
-  ]),
-  targetGroupNodeId: v.optional(v.string()),
-  targetGroupTitle: v.optional(v.string()),
-  targetFolderTitle: v.optional(v.string()),
   score: v.number(),
   runnerUpScore: v.number(),
   margin: v.number(),
   reasons: v.array(v.string()),
   signals: v.array(DecisionSignalContributionSchema),
-  note: v.optional(v.string()),
-});
+  note: v.exactOptional(v.string()),
+};
+
+export const SimulatedUrlDecisionSchema = v.variant('verdict', [
+  v.strictObject({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('excluded'),
+  }),
+  v.strictObject({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('deferred-transit'),
+  }),
+  v.object({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('rule-match'),
+    targetGroupNodeId: v.exactOptional(v.string()),
+    targetGroupTitle: v.string(),
+    targetFolderTitle: v.exactOptional(v.string()),
+  }),
+  v.object({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('auto-assign'),
+    targetGroupNodeId: v.string(),
+    targetGroupTitle: v.string(),
+    targetFolderTitle: v.exactOptional(v.string()),
+  }),
+  v.object({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('would-auto'),
+    targetGroupNodeId: v.string(),
+    targetGroupTitle: v.string(),
+    targetFolderTitle: v.exactOptional(v.string()),
+  }),
+  v.object({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('suggest'),
+    targetGroupNodeId: v.string(),
+    targetGroupTitle: v.string(),
+    targetFolderTitle: v.exactOptional(v.string()),
+  }),
+  v.object({
+    ...SimulatedDecisionBaseEntries,
+    verdict: v.literal('no-action'),
+    targetGroupNodeId: v.exactOptional(v.string()),
+    targetGroupTitle: v.exactOptional(v.string()),
+    targetFolderTitle: v.exactOptional(v.string()),
+  }),
+]);
 
 export const AssistedSuggestionSchema = v.object({
   id: v.string(),
@@ -118,11 +152,11 @@ export const AssistedSuggestionSchema = v.object({
   tabId: v.number(),
   tabTitle: v.string(),
   tabUrl: v.string(),
-  targetGroupNodeId: v.optional(v.string()),
+  targetGroupNodeId: v.exactOptional(v.string()),
   targetGroupTitle: v.string(),
   targetGroupColor: TabGroupColorSchema,
-  targetFolderNodeId: v.optional(v.string()),
-  targetFolderTitle: v.optional(v.string()),
+  targetFolderNodeId: v.exactOptional(v.string()),
+  targetFolderTitle: v.exactOptional(v.string()),
   score: v.number(),
   runnerUpScore: v.number(),
   margin: v.number(),
@@ -156,11 +190,50 @@ export const PreferencesSchema = v.object({
 });
 
 export const PartialPreferencesSchema = v.object({
-  appearance: v.optional(v.partial(AppearanceSettingsSchema)),
-  behavior: v.optional(v.partial(BehaviorSettingsSchema)),
-  focus: v.optional(v.partial(FocusSettingsSchema)),
-  grouping: v.optional(v.partial(GroupingSettingsObjectSchema)),
-  lifecycle: v.optional(v.partial(LifecycleSettingsSchema)),
+  appearance: v.exactOptional(
+    v.object({
+      density: v.exactOptional(DensityPresetSchema),
+      showConnectors: v.exactOptional(v.boolean()),
+      rowActions: v.exactOptional(RowActionModeSchema),
+      activeRowStyle: v.exactOptional(ActiveRowStyleSchema),
+      theme: v.exactOptional(ThemePreferenceSchema),
+    }),
+  ),
+  behavior: v.exactOptional(
+    v.object({
+      closeParentPolicy: v.exactOptional(CloseParentPolicySchema),
+      nestUnderOpener: v.exactOptional(v.boolean()),
+    }),
+  ),
+  focus: v.exactOptional(
+    v.object({
+      enabled: v.exactOptional(v.boolean()),
+      keepOpenGroupIds: v.exactOptional(v.array(v.string())),
+    }),
+  ),
+  grouping: v.exactOptional(
+    v.object({
+      mode: v.exactOptional(GroupingModeSchema),
+      autoThreshold: v.exactOptional(v.pipe(v.number(), v.integer(), v.minValue(55), v.maxValue(95))),
+      minMargin: v.exactOptional(v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(40))),
+      suggestThreshold: v.exactOptional(
+        v.pipe(v.number(), v.integer(), v.minValue(20), v.maxValue(70)),
+      ),
+      settleDebounceMs: v.exactOptional(
+        v.pipe(v.number(), v.integer(), v.minValue(250), v.maxValue(2000)),
+      ),
+      rulePromotionPrompts: v.exactOptional(v.boolean()),
+    }),
+  ),
+  lifecycle: v.exactOptional(
+    v.object({
+      idleDiscardEnabled: v.exactOptional(v.boolean()),
+      idleDiscardMinutes: v.exactOptional(
+        v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
+      ),
+      showDuplicateBadges: v.exactOptional(v.boolean()),
+    }),
+  ),
 });
 
 const PinnedTabItemSchema = v.object({
@@ -168,30 +241,14 @@ const PinnedTabItemSchema = v.object({
   tabId: v.number(),
   title: v.string(),
   url: v.string(),
-  favIconUrl: v.optional(v.string()),
+  favIconUrl: v.exactOptional(v.string()),
   active: v.boolean(),
   audible: v.boolean(),
   muted: v.boolean(),
   discarded: v.boolean(),
 });
 
-export interface TreeNodeSchemaShape {
-  nodeId: string;
-  kind: 'tab' | 'folder';
-  title: string;
-  collapsed: boolean;
-  children: TreeNodeSchemaShape[];
-  tabId?: number;
-  url?: string;
-  favIconUrl?: string;
-  active?: boolean;
-  audible?: boolean;
-  muted?: boolean;
-  discarded?: boolean;
-  splitViewId?: number;
-}
-
-const BaseTreeNodeSchema: v.GenericSchema<TreeNodeSchemaShape> = v.lazy(() =>
+const BaseTreeNodeSchema: v.GenericSchema<TreeNode> = v.lazy(() =>
   v.union([
     v.object({
       nodeId: v.string(),
@@ -206,13 +263,13 @@ const BaseTreeNodeSchema: v.GenericSchema<TreeNodeSchemaShape> = v.lazy(() =>
       tabId: v.number(),
       title: v.string(),
       url: v.string(),
-      favIconUrl: v.optional(v.string()),
+      favIconUrl: v.exactOptional(v.string()),
       active: v.boolean(),
       audible: v.boolean(),
       muted: v.boolean(),
       discarded: v.boolean(),
       collapsed: v.boolean(),
-      splitViewId: v.optional(v.number()),
+      splitViewId: v.exactOptional(v.number()),
       children: v.array(BaseTreeNodeSchema),
     }),
   ]),
@@ -235,15 +292,15 @@ export const WindowTreeSnapshotSchema = v.object({
   pinnedTabs: v.array(PinnedTabItemSchema),
   groups: v.array(GroupNodeSchema),
   ungrouped: v.array(BaseTreeNodeSchema),
-  ungroupedCollapsed: v.optional(v.boolean()),
+  ungroupedCollapsed: v.exactOptional(v.boolean()),
 });
 
 export const RecoverySnapshotMetaSchema = v.object({
   id: v.string(),
   createdAt: v.number(),
   reason: v.picklist(['ambiguous_restart', 'manual', 'imported']),
-  label: v.optional(v.string()),
-  scrubbedQueryParams: v.optional(v.boolean()),
+  label: v.exactOptional(v.string()),
+  scrubbedQueryParams: v.exactOptional(v.boolean()),
   windowCount: v.number(),
   tabCount: v.number(),
   folderCount: v.number(),
@@ -253,19 +310,19 @@ export const GroupingRuleSchema = v.object({
   id: v.string(),
   pattern: v.string(),
   groupTitle: v.string(),
-  folderTitle: v.optional(v.string()),
+  folderTitle: v.exactOptional(v.string()),
   color: TabGroupColorSchema,
   priority: v.number(),
   enabled: v.boolean(),
 });
 
 export const GroupingRulePatchSchema = v.object({
-  pattern: v.optional(v.string()),
-  groupTitle: v.optional(v.string()),
-  folderTitle: v.optional(v.nullable(v.string())),
-  color: v.optional(TabGroupColorSchema),
-  priority: v.optional(v.number()),
-  enabled: v.optional(v.boolean()),
+  pattern: v.exactOptional(v.string()),
+  groupTitle: v.exactOptional(v.string()),
+  folderTitle: v.exactOptional(v.nullable(v.string())),
+  color: v.exactOptional(TabGroupColorSchema),
+  priority: v.exactOptional(v.number()),
+  enabled: v.exactOptional(v.boolean()),
 });
 
 export const WorkspaceStateSchema = v.object({
@@ -273,13 +330,54 @@ export const WorkspaceStateSchema = v.object({
   windows: v.array(WindowTreeSnapshotSchema),
   preferences: PreferencesSchema,
   lastUpdatedAt: v.number(),
-  recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
-  undoSummary: v.optional(UndoSummarySchema),
-  groupingRules: v.optional(v.array(GroupingRuleSchema)),
-  suggestions: v.optional(v.array(AssistedSuggestionSchema)),
-  rulePromotions: v.optional(v.array(RulePromotionCandidateSchema)),
-  lockedTabNodeIds: v.optional(v.array(v.string())),
+  recoverySnapshots: v.exactOptional(v.array(RecoverySnapshotMetaSchema)),
+  undoSummary: v.exactOptional(UndoSummarySchema),
+  groupingRules: v.exactOptional(v.array(GroupingRuleSchema)),
+  suggestions: v.exactOptional(v.array(AssistedSuggestionSchema)),
+  rulePromotions: v.exactOptional(v.array(RulePromotionCandidateSchema)),
+  lockedTabNodeIds: v.exactOptional(v.array(v.string())),
 });
+
+const NonNegativeFiniteNumberSchema = v.pipe(
+  v.number(),
+  v.check((n) => Number.isFinite(n) && n >= 0, 'Expected non-negative finite number.'),
+);
+
+const AffinityRecordSchema = v.object({
+  key: v.string(),
+  source: v.picklist(['workspace', 'domain']),
+  pattern: v.string(),
+  groupTitle: v.string(),
+  color: TabGroupColorSchema,
+  accepted: NonNegativeFiniteNumberSchema,
+  rejected: NonNegativeFiniteNumberSchema,
+  updatedAt: NonNegativeFiniteNumberSchema,
+});
+
+export function parseAffinityRecords(raw: unknown): AffinityRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AffinityRecord[] = [];
+  for (const item of raw) {
+    const res = v.safeParse(AffinityRecordSchema, item);
+    if (res.success) {
+      out.push({
+        key: res.output.key,
+        source: res.output.source,
+        pattern: res.output.pattern,
+        groupTitle: res.output.groupTitle,
+        color: res.output.color,
+        accepted: Math.floor(res.output.accepted),
+        rejected: Math.floor(res.output.rejected),
+        updatedAt: Math.floor(res.output.updatedAt),
+      });
+    }
+  }
+  if (out.length > 500) {
+    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return out.slice(0, 500);
+  }
+  return out;
+}
 
 export function parseGroupingRules(input: unknown): GroupingRule[] {
   if (!Array.isArray(input)) return [];
@@ -287,7 +385,7 @@ export function parseGroupingRules(input: unknown): GroupingRule[] {
   for (const item of input) {
     const res = v.safeParse(GroupingRuleSchema, item);
     if (res.success) {
-      valid.push(res.output as GroupingRule);
+      valid.push(res.output);
     }
   }
   return valid;

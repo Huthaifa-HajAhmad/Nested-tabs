@@ -1,5 +1,6 @@
 import { classifyCandidateUrl } from './grouping-intelligence';
 import type { TreeNode, WindowTreeSnapshot } from './types';
+import { normalizeSplitViewId } from './url-policy';
 
 const TRACKING_QUERY_PARAMS = new Set([
   'fbclid',
@@ -116,7 +117,7 @@ function findWindowDuplicates(win: WindowTreeSnapshot): Map<string, DuplicateTab
             active: node.active,
             audible: node.audible,
             shared,
-            splitView: node.splitViewId !== undefined && node.splitViewId !== -1,
+            splitView: normalizeSplitViewId(node.splitViewId) !== undefined,
             grouped,
             order: order++,
           });

@@ -12,7 +12,9 @@ import {
   simulateUrlDecision,
   type TabRuntimeHint,
 } from '../core/grouping-intelligence';
+import { assertWorkspaceInvariants } from '../core/invariants';
 import {
+  buildAckMessage,
   IDLE_DISCARD_ALARM_NAME,
   LOCAL_AFFINITY_KEY,
   LOCAL_PREFERENCES_KEY,
@@ -28,6 +30,7 @@ import {
   SESSION_SUMMARY_KEY,
   SESSION_TAB_ACTIVITY_KEY,
   type CommandError,
+  type CommandOutcome,
   type ServerMessage,
   type WorkspaceCommand,
 } from '../core/protocol';
@@ -44,7 +47,13 @@ import {
   compileGroupingRules,
   evaluateUrlAgainstRules,
 } from '../core/rules';
-import { DEFAULT_PREFERENCES, mergePreferences, parseGroupingRules } from '../core/schemas';
+import {
+  DEFAULT_PREFERENCES,
+  mergePreferences,
+  parseAffinityRecords,
+  parseGroupingRules,
+} from '../core/schemas';
+import { normalizeSplitViewId, ungroupedSectionNodeId } from '../core/url-policy';
 import {
   buildExportWorkspaceBundle,
   MAX_GROUPING_RULES,
@@ -90,7 +99,6 @@ import type {
   LiveBindingMap,
   Preferences,
   RecoverySnapshotMeta,
-  SimulatedUrlDecision,
   TabGroupColor,
   TabNode,
   TreeMutationResult,
@@ -122,16 +130,6 @@ export type ChromeWorkspaceEvent =
   | { type: 'preferences.changed'; value: unknown }
   | { type: 'rules.changed'; value: unknown }
   | { type: 'alarm.fired'; name: string };
-
-interface CommandOutcome {
-  ok: boolean;
-  revision: number;
-  affectedCount?: number;
-  exportedJson?: string;
-  snapshotId?: string;
-  simulation?: SimulatedUrlDecision;
-  error?: CommandError;
-}
 
 export interface WorkspaceControllerOptions {
   coalesceMs?: number;
@@ -189,58 +187,18 @@ function preferencesSignature(prefs: Preferences): string {
   ]);
 }
 
-const VALID_GROUP_COLORS = new Set<string>([
-  'grey',
-  'blue',
-  'red',
-  'yellow',
-  'green',
-  'pink',
-  'purple',
-  'cyan',
-  'orange',
-]);
-
-function parseAffinityRecords(raw: unknown): AffinityRecord[] {
-  if (!Array.isArray(raw)) return [];
-  const out: AffinityRecord[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Partial<AffinityRecord>;
-    if (
-      typeof rec.key === 'string' &&
-      (rec.source === 'workspace' || rec.source === 'domain') &&
-      typeof rec.pattern === 'string' &&
-      typeof rec.groupTitle === 'string' &&
-      typeof rec.color === 'string' &&
-      VALID_GROUP_COLORS.has(rec.color) &&
-      typeof rec.accepted === 'number' &&
-      Number.isFinite(rec.accepted) &&
-      rec.accepted >= 0 &&
-      typeof rec.rejected === 'number' &&
-      Number.isFinite(rec.rejected) &&
-      rec.rejected >= 0 &&
-      typeof rec.updatedAt === 'number' &&
-      Number.isFinite(rec.updatedAt) &&
-      rec.updatedAt >= 0
-    ) {
-      out.push({
-        key: rec.key,
-        source: rec.source,
-        pattern: rec.pattern,
-        groupTitle: rec.groupTitle,
-        color: rec.color as TabGroupColor,
-        accepted: Math.floor(rec.accepted),
-        rejected: Math.floor(rec.rejected),
-        updatedAt: Math.floor(rec.updatedAt),
-      });
-    }
+function verifyDevWorkspaceInvariants(
+  nextState: WorkspaceState,
+  nextBindings: LiveBindingMap,
+  liveTabs: readonly ChromeTabSnapshot[],
+  liveGroups: readonly ChromeGroupSnapshot[],
+): void {
+  if (import.meta.env.DEV) {
+    assertWorkspaceInvariants(nextState, nextBindings, {
+      tabs: liveTabs,
+      groups: liveGroups,
+    });
   }
-  if (out.length > 500) {
-    out.sort((a, b) => b.updatedAt - a.updatedAt);
-    return out.slice(0, 500);
-  }
-  return out;
 }
 
 function parseTabActivityMap(raw: unknown): Map<number, number> {
@@ -395,7 +353,7 @@ function collectLiveNodeIds(windows: WindowTreeSnapshot[]): Set<string> {
     }
     walk(win.ungrouped);
     if (win.ungrouped.length > 0) {
-      ids.add(`sec-ungrouped-${win.windowId}`);
+      ids.add(ungroupedSectionNodeId(win.windowId));
     }
   }
   return ids;
@@ -463,9 +421,10 @@ function buildWarmSnapshotsFromDurable(
             discarded: liveTab.discarded,
             collapsed: node.collapsed,
             ...(liveTab.favIconUrl ? { favIconUrl: liveTab.favIconUrl } : {}),
-            ...(liveTab.splitViewId !== undefined && liveTab.splitViewId !== -1
-              ? { splitViewId: liveTab.splitViewId }
-              : {}),
+            ...((() => {
+              const sv = normalizeSplitViewId(liveTab.splitViewId);
+              return sv !== undefined ? { splitViewId: sv } : {};
+            })()),
             children,
           });
         } else {
@@ -790,7 +749,7 @@ export function createWorkspaceController(
       lt.audible ||
       lt.groupId !== -1 ||
       lt.autoDiscardable === false ||
-      (lt.splitViewId !== undefined && lt.splitViewId !== -1)
+      normalizeSplitViewId(lt.splitViewId) !== undefined
     ) {
       return;
     }
@@ -813,7 +772,7 @@ export function createWorkspaceController(
         liveSub.audible ||
         liveSub.groupId !== -1 ||
         liveSub.autoDiscardable === false ||
-        (liveSub.splitViewId !== undefined && liveSub.splitViewId !== -1)
+        normalizeSplitViewId(liveSub.splitViewId) !== undefined
       ) {
         return;
       }
@@ -844,15 +803,29 @@ export function createWorkspaceController(
 
     eligibleNewTabIds.delete(tabId);
     lastAutoMovedAtByNodeId.set(tabNode.nodeId, adapter.now());
-    await runUndoable(`Smart Auto: ${pick.targetGroupTitle}`, async () => {
+    const smartAutoOutcome = await runUndoable(`Smart Auto: ${pick.targetGroupTitle}`, async () => {
       if (pick.targetGroupNodeId) {
         const grp = win.groups.find((g) => g.nodeId === pick.targetGroupNodeId);
         if (!grp || grp.shared) {
-          return { ok: false, revision: state.revision };
+          return {
+            ok: false,
+            revision: state.revision,
+            error: {
+              code: 'GROUP_UNAVAILABLE',
+              message: 'Target group is missing or shared.',
+            },
+          };
         }
         const mutability = await resolveGroupMutability(grp.chromeGroupId, grp);
         if (mutability !== 'mutable') {
-          return { ok: false, revision: state.revision };
+          return {
+            ok: false,
+            revision: state.revision,
+            error: {
+              code: 'GROUP_NOT_MUTABLE',
+              message: 'Target group cannot be modified.',
+            },
+          };
         }
         const targetFolder = pick.targetFolderNodeId
           ? findFolderByIdInTree(grp.children, pick.targetFolderNodeId)
@@ -864,10 +837,28 @@ export function createWorkspaceController(
         });
         return commitWindowMutation(moveRes, true);
       }
-      if (!adapter.groupTabs) return { ok: false, revision: state.revision };
+      if (!adapter.groupTabs) {
+        return {
+          ok: false,
+          revision: state.revision,
+          error: {
+            code: 'GROUP_API_UNAVAILABLE',
+            message: 'Tab grouping API is unavailable.',
+          },
+        };
+      }
       const subtreeTabIds = collectDfsTabIds([tabNode]);
       const groupRes = await runChromeTabOpWithRetry(() => adapter.groupTabs!(subtreeTabIds));
-      if (!groupRes.ok || groupRes.value === -1) return { ok: false, revision: state.revision };
+      if (!groupRes.ok || groupRes.value === -1) {
+        return {
+          ok: false,
+          revision: state.revision,
+          error: {
+            code: 'GROUP_CREATE_FAILED',
+            message: 'Could not create a new tab group.',
+          },
+        };
+      }
       const newGroupId = groupRes.value;
       const rollbackNewGroup = async () => {
         if (adapter.ungroupTabs) {
@@ -884,7 +875,14 @@ export function createWorkspaceController(
         );
         if (!metaRes.ok) {
           await rollbackNewGroup();
-          return { ok: false, revision: state.revision };
+          return {
+            ok: false,
+            revision: state.revision,
+            error: {
+              code: 'GROUP_META_FAILED',
+              message: 'Could not update title or color on the new group.',
+            },
+          };
         }
       }
       await reconcileFromChromeLocked(undefined, false);
@@ -892,7 +890,14 @@ export function createWorkspaceController(
       const newGrp = updatedWin?.groups.find((g) => g.chromeGroupId === newGroupId);
       if (!updatedWin || !newGrp) {
         await rollbackNewGroup();
-        return { ok: false, revision: state.revision };
+        return {
+          ok: false,
+          revision: state.revision,
+          error: {
+            code: 'GROUP_SYNC_FAILED',
+            message: 'New tab group could not be found after syncing.',
+          },
+        };
       }
       if (pick.targetFolderTitle) {
         const created = createFolderInWindow(updatedWin, {
@@ -901,7 +906,14 @@ export function createWorkspaceController(
         });
         if (!created.ok || !created.createdNodeId) {
           await rollbackNewGroup();
-          return { ok: false, revision: state.revision };
+          return {
+            ok: false,
+            revision: state.revision,
+            error: {
+              code: 'FOLDER_CREATE_FAILED',
+              message: 'Could not create target folder inside the new group.',
+            },
+          };
         }
         const moved = moveNodeInWindow(created.window, {
           nodeId: tabNode.nodeId,
@@ -917,6 +929,13 @@ export function createWorkspaceController(
       }
       return { ok: true, revision: state.revision };
     });
+    if (!smartAutoOutcome.ok) {
+      console.warn(
+        '[nested-tabs] Smart Auto skipped:',
+        smartAutoOutcome.error.code,
+        smartAutoOutcome.error.message,
+      );
+    }
   }
 
   async function runIdleDiscardLocked(windowId?: number): Promise<number> {
@@ -938,7 +957,7 @@ export function createWorkspaceController(
         t.audible ||
         t.discarded ||
         t.autoDiscardable === false ||
-        (t.splitViewId !== undefined && t.splitViewId !== -1) ||
+        normalizeSplitViewId(t.splitViewId) !== undefined ||
         (t.groupId !== -1 && sharedGroupIds.has(t.groupId))
       ) {
         continue;
@@ -1392,7 +1411,7 @@ export function createWorkspaceController(
         focused: win.focused,
         tabs: winTabs,
         groups: winGroups,
-        previousSnapshot: effectivePrev,
+        ...(effectivePrev !== undefined ? { previousSnapshot: effectivePrev } : {}),
         bindings: nextBindings,
         collapsedNodeIds,
         pruneStaleBindings: false,
@@ -1500,6 +1519,21 @@ export function createWorkspaceController(
               if (collapsedNodeIds.delete(expandedId)) collapsedPruned = true;
             }
           }
+          const winRaw = windowsRaw.find((w) => w.id === winId);
+          if (winRaw) {
+            const synced = reconcileWindowFromChrome({
+              windowId: winRaw.id,
+              focused: winRaw.focused,
+              tabs: freshTabs.filter((t) => t.windowId === winRaw.id),
+              groups: freshGroups.filter((g) => g.windowId === winRaw.id),
+              previousSnapshot: nextWindows[i]!,
+              bindings: nextBindings,
+              collapsedNodeIds,
+              pruneStaleBindings: false,
+            });
+            nextBindings = synced.bindings;
+            nextWindows[i] = synced.snapshot;
+          }
           continue;
         }
 
@@ -1508,12 +1542,13 @@ export function createWorkspaceController(
           projectedWindowIds.delete(winId);
           continue;
         }
+        const prevForWinRaw = prevByWindow.get(winRaw.id);
         const fallback = reconcileWindowFromChrome({
           windowId: winRaw.id,
           focused: winRaw.focused,
           tabs: freshTabs.filter((t) => t.windowId === winRaw.id),
           groups: freshGroups.filter((g) => g.windowId === winRaw.id),
-          previousSnapshot: prevByWindow.get(winRaw.id),
+          ...(prevForWinRaw !== undefined ? { previousSnapshot: prevForWinRaw } : {}),
           bindings: nextBindings,
           collapsedNodeIds,
           pruneStaleBindings: false,
@@ -1689,7 +1724,7 @@ export function createWorkspaceController(
       state.preferences,
       state.groupingRules ?? [],
     );
-    state = {
+    const nextState: WorkspaceState = {
       ...state,
       revision: nextRevision,
       windows: nextWindows,
@@ -1699,6 +1734,8 @@ export function createWorkspaceController(
       lockedTabNodeIds: Array.from(manualLockedNodeIds),
       lastUpdatedAt,
     };
+    verifyDevWorkspaceInvariants(nextState, nextBindings, liveTabsForCleanup, liveGroupsForCleanup);
+    state = nextState;
 
     const writes: Promise<void>[] = [persistBindings(), persistSessionSummary()];
     if (collapsedPruned) {
@@ -2031,7 +2068,7 @@ export function createWorkspaceController(
       (win) =>
         win.groups.some((g) => g.nodeId === nodeId || walk(g.children)) ||
         walk(win.ungrouped) ||
-        nodeId === `sec-ungrouped-${win.windowId}`,
+        nodeId === ungroupedSectionNodeId(win.windowId),
     );
   }
 
@@ -2152,7 +2189,7 @@ export function createWorkspaceController(
         if (n.kind === 'tab') {
           const tid = nodeIdToTabId.get(n.nodeId);
           const lt = tid !== undefined ? liveTabById.get(tid) : undefined;
-          const inSplitView = lt?.splitViewId !== undefined && lt.splitViewId !== -1;
+          const inSplitView = normalizeSplitViewId(lt?.splitViewId) !== undefined;
           if (lt && !lt.pinned && !inSplitView) {
             const curGroup = lt.groupId !== -1 ? liveGroupById.get(lt.groupId) : undefined;
             if (!curGroup?.shared) ids.push(lt.id);
@@ -2338,9 +2375,10 @@ export function createWorkspaceController(
               discarded: lt.discarded,
               collapsed: n.collapsed,
               ...(lt.favIconUrl ? { favIconUrl: lt.favIconUrl } : {}),
-              ...(lt.splitViewId !== undefined && lt.splitViewId !== -1
-                ? { splitViewId: lt.splitViewId }
-                : {}),
+              ...((() => {
+                const sv = normalizeSplitViewId(lt.splitViewId);
+                return sv !== undefined ? { splitViewId: sv } : {};
+              })()),
               children,
             });
           } else {
@@ -2467,7 +2505,7 @@ export function createWorkspaceController(
           let anyChanged = false;
 
           const nextWindows = state.windows.map((win) => {
-            const ungroupedSecId = `sec-ungrouped-${win.windowId}`;
+            const ungroupedSecId = ungroupedSectionNodeId(win.windowId);
             if (command.nodeId === ungroupedSecId && win.ungrouped.length > 0) {
               found = true;
               const prevCollapsed = Boolean(win.ungroupedCollapsed);
@@ -2526,7 +2564,7 @@ export function createWorkspaceController(
           }
           const result = createFolderInWindow(win, {
             parentId: command.parentId ?? null,
-            title: command.title,
+            ...(command.title !== undefined ? { title: command.title } : {}),
           });
           return runUndoable('Create folder', () => commitWindowMutation(result));
         }
@@ -2616,8 +2654,8 @@ export function createWorkspaceController(
               moveNodeInWindow(win, {
                 nodeId: command.nodeId,
                 targetParentId: command.targetParentId,
-                targetIndex: command.targetIndex,
-                moveMode: command.moveMode,
+                ...(command.targetIndex !== undefined ? { targetIndex: command.targetIndex } : {}),
+                ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
               }),
             );
             if (out.ok) {
@@ -2724,8 +2762,10 @@ export function createWorkspaceController(
                 moveNodeInWindow(sourceWin, {
                   nodeId: command.nodeId,
                   targetParentId: command.targetParentId,
-                  targetIndex: command.targetIndex,
-                  moveMode: command.moveMode,
+                  ...(command.targetIndex !== undefined
+                    ? { targetIndex: command.targetIndex }
+                    : {}),
+                  ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
                 }),
               ),
             );
@@ -2734,8 +2774,8 @@ export function createWorkspaceController(
           const transfer = transferNodeAcrossWindows(sourceWin, targetWin, {
             nodeId: command.nodeId,
             targetParentId: command.targetParentId,
-            targetIndex: command.targetIndex,
-            moveMode: command.moveMode,
+            ...(command.targetIndex !== undefined ? { targetIndex: command.targetIndex } : {}),
+            ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
           });
           if (!transfer.ok) {
             return { ok: false, revision: state.revision, error: transfer.error };
@@ -2828,7 +2868,7 @@ export function createWorkspaceController(
                 const fallbackSameWin = moveNodeInWindow(sourceWin, {
                   nodeId: command.nodeId,
                   targetParentId: null,
-                  moveMode: command.moveMode,
+                  ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
                 });
                 await reconcileFromChromeLocked(
                   fallbackSameWin.ok
@@ -2842,7 +2882,7 @@ export function createWorkspaceController(
                 const fallbackTransfer = transferNodeAcrossWindows(sourceWin, targetWin, {
                   nodeId: command.nodeId,
                   targetParentId: null,
-                  moveMode: command.moveMode,
+                  ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
                 });
                 await reconcileFromChromeLocked(
                   fallbackTransfer.ok
@@ -3295,7 +3335,9 @@ export function createWorkspaceController(
             };
           }
           const parsed = parseImportedWorkspaceBundle(command.json, {
-            scrubQueryParams: command.scrubQueryParams,
+            ...(command.scrubQueryParams !== undefined
+              ? { scrubQueryParams: command.scrubQueryParams }
+              : {}),
           });
           if (!parsed.ok) {
             return {
@@ -3769,7 +3811,7 @@ export function createWorkspaceController(
                   collectTabs(n.children, winId, curGroupTitle, n.title);
                   continue;
                 }
-                if (n.splitViewId === undefined || n.splitViewId === -1) {
+                if (normalizeSplitViewId(n.splitViewId) === undefined) {
                   const evalRes = evaluateUrlAgainstRules(n.url, compiled);
                   if (evalRes.kind === 'match') {
                     const r = evalRes.rule;
@@ -4410,7 +4452,7 @@ export function createWorkspaceController(
               lt.pinned ||
               lt.active ||
               lt.audible ||
-              (lt.splitViewId !== undefined && lt.splitViewId !== -1) ||
+              normalizeSplitViewId(lt.splitViewId) !== undefined ||
               (lt.groupId !== -1 && sharedGroupIds.has(lt.groupId))
             ) {
               return false;
@@ -4623,6 +4665,7 @@ export function createWorkspaceController(
                 state.groupingRules ?? [],
               ),
             };
+            verifyDevWorkspaceInvariants(state, bindings, tabs, groups);
             await Promise.all([
               persistBindings(),
               persistCollapsed(),
@@ -4692,30 +4735,19 @@ export function createWorkspaceController(
     }
     void executeCommand(msg.payload)
       .then((outcome) => {
-        const ack: ServerMessage = {
-          type: 'ack',
-          commandId: msg.commandId,
-          ok: outcome.ok,
-          revision: outcome.revision,
-          ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
-          ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
-          ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
-          ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
-          ...(outcome.error ? { error: outcome.error } : {}),
-        };
-        client.send(ack);
+        client.send(buildAckMessage(msg.commandId, outcome));
       })
       .catch((err) => {
-        client.send({
-          type: 'ack',
-          commandId: msg.commandId,
-          ok: false,
-          revision: state.revision,
-          error: {
-            code: 'COMMAND_FAILED',
-            message: err instanceof Error ? err.message : String(err),
-          },
-        });
+        client.send(
+          buildAckMessage(msg.commandId, {
+            ok: false,
+            revision: state.revision,
+            error: {
+              code: 'COMMAND_FAILED',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        );
       });
   }
 
@@ -4773,13 +4805,13 @@ export function createWorkspaceController(
             for (const item of queue) {
               const parsed = parseClientMessage(item);
               if (parsed?.type === 'command') {
-                client.send({
-                  type: 'ack',
-                  commandId: parsed.commandId,
-                  ok: false,
-                  revision: state.revision,
-                  error: { code: 'HYDRATION_FAILED', message },
-                });
+                client.send(
+                  buildAckMessage(parsed.commandId, {
+                    ok: false,
+                    revision: state.revision,
+                    error: { code: 'HYDRATION_FAILED', message },
+                  }),
+                );
               }
             }
           });

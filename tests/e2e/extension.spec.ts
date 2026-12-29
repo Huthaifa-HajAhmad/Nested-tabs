@@ -38,7 +38,7 @@ async function launchExtension(): Promise<{
 
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
-    executablePath,
+    ...(executablePath !== undefined ? { executablePath } : {}),
     args: [
       '--headless=new',
       `--disable-extensions-except=${DIST_DIR}`,

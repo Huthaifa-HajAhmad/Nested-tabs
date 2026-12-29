@@ -7,15 +7,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { DEFERRED_OAUTH_HOSTS } from '../core/grouping-intelligence';
 import {
   analyzeRuleDiagnostics,
   compileGroupingRules,
   evaluateUrlAgainstRules,
   parseRuleTargetInput,
   sortGroupingRules,
-  TRANSIT_HOSTS,
 } from '../core/rules';
+import { DEFERRED_OAUTH_HOSTS, TRANSIT_HOSTS } from '../core/url-policy';
 import { DEFAULT_PREFERENCES } from '../core/schemas';
 import { MAX_IMPORT_JSON_BYTES } from '../core/snapshots';
 import { countTabsInWindow } from '../core/tree';
@@ -373,10 +372,11 @@ export function OptionsApp({ store }: OptionsAppProps) {
       setSnapStatus('Paste snapshot JSON or choose a file first.');
       return;
     }
+    const trimmedLabel = snapLabel.trim();
     const res = await store.sendCommand({
       type: 'importSnapshotJson',
       json: trimmed,
-      label: snapLabel.trim() || undefined,
+      ...(trimmedLabel ? { label: trimmedLabel } : {}),
       scrubQueryParams,
       importRules: importRulesOnImport,
     });
@@ -1727,7 +1727,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
                   <div className={styles.simScoreRow}>
                     <div className={styles.keepOpenMeta}>
                       <span className={styles.verdictPill}>{simResult.verdict}</span>
-                      {simResult.targetGroupTitle && (
+                      {'targetGroupTitle' in simResult && simResult.targetGroupTitle && (
                         <strong>
                           →{' '}
                           {simResult.targetFolderTitle

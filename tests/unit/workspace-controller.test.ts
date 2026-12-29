@@ -260,7 +260,7 @@ describe('WorkspaceController', () => {
       collapsed: true,
     });
     expect(res.ok).toBe(false);
-    expect(res.error?.code).toBe('SHARED_GROUP');
+    if (!res.ok) expect(res.error.code).toBe('SHARED_GROUP');
     expect(fake.updatedGroups).toEqual([]);
   });
 
@@ -405,7 +405,7 @@ describe('WorkspaceController', () => {
       collapsed: true,
     });
     expect(bad.ok).toBe(false);
-    expect(bad.error?.code).toBe('NODE_NOT_FOUND');
+    if (!bad.ok) expect(bad.error.code).toBe('NODE_NOT_FOUND');
 
     const ok = await controller.executeCommand({
       type: 'toggleNodeCollapse',
@@ -551,7 +551,7 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
       if (t) t.index = index;
     };
     fake.adapter.groupTabs = async (tabIds, groupId) => {
-      groupCalls.push({ tabIds, groupId });
+      groupCalls.push({ tabIds, ...(groupId !== undefined ? { groupId } : {}) });
       for (const tid of tabIds) {
         const t = fake.tabs.find((x) => x.id === tid);
         if (t && groupId !== undefined) t.groupId = groupId;
@@ -1313,7 +1313,7 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
 
     const outcome = await controller.executeCommand({ type: 'deleteFolder', nodeId: folderId });
     expect(outcome.ok).toBe(false);
-    expect(outcome.error?.code).toBe('SHARED_GROUP');
+    if (!outcome.ok) expect(outcome.error.code).toBe('SHARED_GROUP');
     const savedCollapsed = (fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? [];
     expect(savedCollapsed).toContain(folderId);
   });
@@ -1881,7 +1881,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       url: 'javascript:alert(1)',
     });
     expect(unsafe.ok).toBe(false);
-    expect(unsafe.error?.code).toBe('INVALID_URL');
+    if (!unsafe.ok) expect(unsafe.error.code).toBe('INVALID_URL');
     expect(createdUrls).toHaveLength(0);
 
     const dataUnsafe = await controller.executeCommand({
@@ -1890,7 +1890,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       url: 'data:text/html,<h1>x</h1>',
     });
     expect(dataUnsafe.ok).toBe(false);
-    expect(dataUnsafe.error?.code).toBe('INVALID_URL');
+    if (!dataUnsafe.ok) expect(dataUnsafe.error.code).toBe('INVALID_URL');
 
     const ok1 = await controller.executeCommand({
       type: 'createTabInNewGroup',
@@ -1955,7 +1955,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       groupTitle: 'Bad',
     });
     expect(badPrivate.ok).toBe(false);
-    expect(badPrivate.error?.code).toBe('INVALID_RULE_PATTERN');
+    if (!badPrivate.ok) expect(badPrivate.error.code).toBe('INVALID_RULE_PATTERN');
 
     const badPublic = await controller.executeCommand({
       type: 'addGroupingRule',
@@ -1963,7 +1963,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       groupTitle: 'Bad',
     });
     expect(badPublic.ok).toBe(false);
-    expect(badPublic.error?.code).toBe('INVALID_RULE_PATTERN');
+    if (!badPublic.ok) expect(badPublic.error.code).toBe('INVALID_RULE_PATTERN');
 
     // Valid rules accepted
     const r1 = await controller.executeCommand({
@@ -2005,7 +2005,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       scope: 'ungrouped',
     });
     expect(applied.ok).toBe(true);
-    expect(applied.affectedCount).toBe(2);
+    if (applied.ok) expect(applied.affectedCount).toBe(2);
 
     // Tab 2 reused existing group 10 (Development) inside folder PRs
     expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
@@ -2179,7 +2179,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       priority: 0,
     });
     expect(badZero.ok).toBe(false);
-    expect(badZero.error?.code).toBe('INVALID_PRIORITY');
+    if (!badZero.ok) expect(badZero.error.code).toBe('INVALID_PRIORITY');
 
     const badNeg = await controller.executeCommand({
       type: 'addGroupingRule',
@@ -2188,7 +2188,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       priority: -3,
     });
     expect(badNeg.ok).toBe(false);
-    expect(badNeg.error?.code).toBe('INVALID_PRIORITY');
+    if (!badNeg.ok) expect(badNeg.error.code).toBe('INVALID_PRIORITY');
 
     const badNan = await controller.executeCommand({
       type: 'addGroupingRule',
@@ -2197,7 +2197,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       priority: Number.NaN,
     });
     expect(badNan.ok).toBe(false);
-    expect(badNan.error?.code).toBe('INVALID_PRIORITY');
+    if (!badNan.ok) expect(badNan.error.code).toBe('INVALID_PRIORITY');
 
     const r1 = await controller.executeCommand({
       type: 'addGroupingRule',
@@ -2222,7 +2222,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       patch: { priority: 0 },
     });
     expect(badUpdate.ok).toBe(false);
-    expect(badUpdate.error?.code).toBe('INVALID_PRIORITY');
+    if (!badUpdate.ok) expect(badUpdate.error.code).toBe('INVALID_PRIORITY');
 
     // scope:'all' moves tab 1 out of OldFolder to group root AND moves tab 2 into Development; group 20 fails safely
     const applyRes = await controller.executeCommand({
@@ -2231,7 +2231,7 @@ describe('WorkspaceController v0.4 Focus Mode, createTabInNewGroup, and tldts Ru
       scope: 'all',
     });
     expect(applyRes.ok).toBe(true);
-    expect(applyRes.affectedCount).toBe(2);
+    if (applyRes.ok) expect(applyRes.affectedCount).toBe(2);
     const devGroup = controller.getState().windows[0]!.groups.find((g) => g.chromeGroupId === 10)!;
     expect(devGroup.children.some((n) => n.nodeId === t1NodeId)).toBe(true);
     expect(fake.tabs.find((t) => t.id === 2)?.groupId).toBe(10);
@@ -2382,6 +2382,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       scrubQueryParams: true,
     });
     expect(manualRes.ok).toBe(true);
+    if (!manualRes.ok) throw new Error('Expected manualRes.ok');
     expect(manualRes.snapshotId).toBeTruthy();
     expect(manualRes.affectedCount).toBe(1);
     const manualSnapId = manualRes.snapshotId!;
@@ -2406,7 +2407,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       snapshotId: 'missing-id',
     });
     expect(expMissing.ok).toBe(false);
-    expect(expMissing.error?.code).toBe('SNAPSHOT_NOT_FOUND');
+    if (!expMissing.ok) expect(expMissing.error.code).toBe('SNAPSHOT_NOT_FOUND');
 
     // Export live workspace JSON with scrubQueryParams & includeRules
     const expLive = await controller.executeCommand({
@@ -2415,6 +2416,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       includeRules: true,
     });
     expect(expLive.ok).toBe(true);
+    if (!expLive.ok) throw new Error('Expected expLive.ok');
     expect(expLive.exportedJson).toBeTruthy();
     expect(expLive.exportedJson).toContain('https://example.com/project/roadmap');
     expect(expLive.exportedJson).not.toContain('secret123');
@@ -2448,6 +2450,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       importRules: true,
     });
     expect(goodImport.ok).toBe(true);
+    if (!goodImport.ok) throw new Error('Expected goodImport.ok');
     expect(goodImport.snapshotId).toBeTruthy();
     expect(controller.getState().groupingRules).toHaveLength(2);
     expect(savedRecovery.get(goodImport.snapshotId!)?.meta.reason).toBe('imported');
@@ -2543,6 +2546,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       includeRules: true,
     });
     expect(exp.ok).toBe(true);
+    if (!exp.ok) throw new Error('Expected exp.ok');
     const bundle = JSON.parse(exp.exportedJson!);
     bundle.groupingRules = [
       ...bundle.groupingRules,
@@ -2559,7 +2563,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       importRules: true,
     });
     expect(resLocalFail.ok).toBe(false);
-    expect(resLocalFail.error?.code).toBe('STORAGE_WRITE_FAILED');
+    if (!resLocalFail.ok) expect(resLocalFail.error.code).toBe('STORAGE_WRITE_FAILED');
     expect(savedRecovery.size).toBe(0);
     expect(controller.getState().revision).toBe(priorRev);
 
@@ -2573,7 +2577,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       importRules: true,
     });
     expect(resIdbFail.ok).toBe(false);
-    expect(resIdbFail.error?.code).toBe('STORAGE_WRITE_FAILED');
+    if (!resIdbFail.ok) expect(resIdbFail.error.code).toBe('STORAGE_WRITE_FAILED');
     expect(savedRecovery.size).toBe(0);
     expect(controller.getState().groupingRules).toEqual(priorRules);
     expect(fake.local.get(LOCAL_RULES_KEY)).toEqual(priorRules);
@@ -2952,7 +2956,7 @@ describe('WorkspaceController v1.1 Assisted Grouping, OAuth settlement, dismissa
       suggestionId: rSug.id,
     } as never);
     expect(badGroupRes.ok).toBe(false);
-    expect(badGroupRes.error?.code).toBe('GROUP_FAILED');
+    if (!badGroupRes.ok) expect(badGroupRes.error.code).toBe('GROUP_FAILED');
 
     failMetaOnce = true;
     const badMetaRes = await c2.executeCommand({
@@ -2960,7 +2964,7 @@ describe('WorkspaceController v1.1 Assisted Grouping, OAuth settlement, dismissa
       suggestionId: c2.getState().suggestions![0]!.id,
     } as never);
     expect(badMetaRes.ok).toBe(false);
-    expect(badMetaRes.error?.code).toBe('GROUP_META_FAILED');
+    if (!badMetaRes.ok) expect(badMetaRes.error.code).toBe('GROUP_META_FAILED');
     expect(ungroupedCalled).toBe(true);
     expect(fake2.tabs[0]!.groupId).toBe(-1);
 
@@ -3281,7 +3285,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
       windowId: 1,
     } as never);
     expect(dupRes.ok).toBe(true);
-    expect(dupRes.affectedCount).toBe(1);
+    if (dupRes.ok) expect(dupRes.affectedCount).toBe(1);
     const remainingDupes = fake.tabs.filter((t) => t.id === 7 || t.id === 8);
     expect(remainingDupes).toHaveLength(1);
   });
@@ -3408,7 +3412,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
       locked: true,
     } as never);
     expect(badLockUnknown.ok).toBe(false);
-    expect(badLockUnknown.error?.code).toBe('NODE_NOT_FOUND');
+    if (!badLockUnknown.ok) expect(badLockUnknown.error.code).toBe('NODE_NOT_FOUND');
 
     const badLockFolder = await c2.executeCommand({
       type: 'toggleTabManualLock',
@@ -3416,7 +3420,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
       locked: true,
     } as never);
     expect(badLockFolder.ok).toBe(false);
-    expect(badLockFolder.error?.code).toBe('NODE_NOT_FOUND');
+    if (!badLockFolder.ok) expect(badLockFolder.error.code).toBe('NODE_NOT_FOUND');
 
     const okUnlockMissing = await c2.executeCommand({
       type: 'toggleTabManualLock',
@@ -3440,7 +3444,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     await c4.hydrate();
     const failBatchRes = await c4.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
     expect(failBatchRes.ok).toBe(false);
-    expect(failBatchRes.error?.code).toBe('CHROME_TAB_OP_FAILED');
+    if (!failBatchRes.ok) expect(failBatchRes.error.code).toBe('CHROME_TAB_OP_FAILED');
 
     const fake5 = createFakeAdapter({
       tabs: [
@@ -3449,7 +3453,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
       ],
       groups: [],
     });
-    fake5.adapter.closeTabs = undefined;
+    delete fake5.adapter.closeTabs;
     fake5.adapter.closeTab = async () => {
       throw new Error('single close denied');
     };
@@ -3457,7 +3461,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     await c5.hydrate();
     const failSingleRes = await c5.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
     expect(failSingleRes.ok).toBe(false);
-    expect(failSingleRes.error?.code).toBe('CHROME_TAB_OP_FAILED');
+    if (!failSingleRes.ok) expect(failSingleRes.error.code).toBe('CHROME_TAB_OP_FAILED');
   });
 
   it('addresses all 15 v1.2 Helium review findings (nested locks, intra-group affinity, alarm hydration, auto suggest cards, pre-opt-in eligibility, debounce reset, child protections, new-group affinity, tab activity persistence, rule priority & import promotions, live dup check, affinity bounds)', async () => {
@@ -3786,7 +3790,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     fake7.tabs[1]!.audible = true;
     const dupLiveRes = await c7.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
     expect(dupLiveRes.ok).toBe(true);
-    expect(dupLiveRes.affectedCount).toBe(0);
+    if (dupLiveRes.ok) expect(dupLiveRes.affectedCount).toBe(0);
     expect(closedDupIds).toEqual([]);
   });
 
@@ -3806,7 +3810,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     fake1.tabs[0]!.url = 'https://example.com/other';
     const dupRes = await c1.executeCommand({ type: 'closeDuplicateTabs', windowId: 1 } as never);
     expect(dupRes.ok).toBe(true);
-    expect(dupRes.affectedCount).toBe(0);
+    if (dupRes.ok) expect(dupRes.affectedCount).toBe(0);
     expect(closedIds).toEqual([]);
 
     // 2. Nit 2: positive affinity updates recompute state.suggestions immediately
@@ -3902,5 +3906,80 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     });
     expect(addRes.ok).toBe(true);
     expect(c4.getState().groupingRules?.find((r) => r.pattern === 'figma.com/*')?.priority).toBe(9999);
+  });
+
+  it('resyncs sibling windows against fresh snapshots when opener groupTabs fails mid-flight (Minor 1)', async () => {
+    const fake = createFakeAdapter({
+      tabs: [
+        { id: 1, windowId: 1, index: 0, title: 'Opener', url: 'https://example.com/1', pinned: false, active: true, groupId: 10, audible: false, muted: false, discarded: false },
+        { id: 3, windowId: 2, index: 0, title: 'Win2 Keep', url: 'https://example.com/3', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
+        { id: 4, windowId: 2, index: 1, title: 'Win2 Removed', url: 'https://example.com/4', pinned: false, active: false, groupId: -1, audible: false, muted: false, discarded: false },
+      ],
+      groups: [
+        { id: 10, windowId: 1, title: 'Work', color: 'blue', collapsed: false, shared: false },
+      ],
+    });
+    fake.adapter.getWindows = async () => [
+      { id: 1, focused: true },
+      { id: 2, focused: false },
+    ];
+    let mutated = false;
+    const origGroupTabs = fake.adapter.groupTabs;
+    fake.adapter.groupTabs = async (tabIds, groupId) => {
+      if (!mutated) {
+        mutated = true;
+        // Mutate sibling window 2 mid-retry before post-failure getTabs() refresh runs.
+        const idx = fake.tabs.findIndex((t) => t.id === 4);
+        if (idx !== -1) fake.tabs.splice(idx, 1);
+        fake.tabs.push({
+          id: 5,
+          windowId: 2,
+          index: 1,
+          title: 'Win2 Added',
+          url: 'https://example.com/5',
+          pinned: false,
+          active: false,
+          groupId: -1,
+          audible: false,
+          muted: false,
+          discarded: false,
+        });
+      }
+      if (groupId === 10) {
+        throw new Error('group 10 transiently locked');
+      }
+      return origGroupTabs ? origGroupTabs(tabIds, groupId) : -1;
+    };
+
+    const controller = createWorkspaceController(fake.adapter, { coalesceMs: 5, maxCoalesceMs: 20 });
+    await controller.hydrate();
+    fake.tabs.push({
+      id: 2,
+      windowId: 1,
+      index: 1,
+      title: 'Child',
+      url: 'https://example.com/2',
+      pinned: false,
+      active: false,
+      groupId: -1,
+      audible: false,
+      muted: false,
+      discarded: false,
+    });
+    vi.useFakeTimers();
+    try {
+      controller.handleExternalEvent({ type: 'navigation.createdTarget', sourceTabId: 1, tabId: 2 });
+      controller.handleExternalEvent({ type: 'tabs.created' });
+      await vi.advanceTimersByTimeAsync(25);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const win2 = controller.getState().windows.find((w) => w.windowId === 2)!;
+    const win2TabIds = win2.ungrouped.filter((n) => n.kind === 'tab').map((n) => n.tabId);
+    expect(win2TabIds).toEqual([3, 5]);
+    const savedBindings = fake.session.get('nt_bindings_v1') as { tabToNodeId: Record<string, string> };
+    expect(savedBindings.tabToNodeId['4']).toBeUndefined();
+    expect(savedBindings.tabToNodeId['5']).toBeTruthy();
   });
 });

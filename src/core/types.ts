@@ -220,21 +220,8 @@ export interface RulePromotionCandidate {
   ratio: number;
 }
 
-type SimulatedUrlVerdict =
-  | 'excluded'
-  | 'deferred-transit'
-  | 'rule-match'
-  | 'auto-assign'
-  | 'would-auto'
-  | 'suggest'
-  | 'no-action';
-
-export interface SimulatedUrlDecision {
+interface SimulatedUrlDecisionBase {
   url: string;
-  verdict: SimulatedUrlVerdict;
-  targetGroupNodeId?: string;
-  targetGroupTitle?: string;
-  targetFolderTitle?: string;
   score: number;
   runnerUpScore: number;
   margin: number;
@@ -242,6 +229,29 @@ export interface SimulatedUrlDecision {
   signals: DecisionSignalContribution[];
   note?: string;
 }
+
+export type SimulatedUrlDecision =
+  | (SimulatedUrlDecisionBase & {
+      verdict: 'excluded' | 'deferred-transit';
+    })
+  | (SimulatedUrlDecisionBase & {
+      verdict: 'rule-match';
+      targetGroupNodeId?: string;
+      targetGroupTitle: string;
+      targetFolderTitle?: string;
+    })
+  | (SimulatedUrlDecisionBase & {
+      verdict: 'auto-assign' | 'would-auto' | 'suggest';
+      targetGroupNodeId: string;
+      targetGroupTitle: string;
+      targetFolderTitle?: string;
+    })
+  | (SimulatedUrlDecisionBase & {
+      verdict: 'no-action';
+      targetGroupNodeId?: string;
+      targetGroupTitle?: string;
+      targetFolderTitle?: string;
+    });
 
 export interface DecisionSignalContribution {
   id: DecisionSignalId;
@@ -286,22 +296,9 @@ export interface WorkspaceState {
   lockedTabNodeIds?: string[];
 }
 
-export interface FlatTreeRow {
+interface FlatTreeRowBase {
   nodeId: string;
-  kind: 'group' | 'folder' | 'tab' | 'section';
   label: string;
-  url?: string;
-  favIconUrl?: string;
-  tabId?: number;
-  chromeGroupId?: number;
-  rootGroupNodeId?: string;
-  color?: TabGroupColor;
-  shared?: boolean;
-  active?: boolean;
-  audible?: boolean;
-  muted?: boolean;
-  discarded?: boolean;
-  splitViewId?: number;
   depth: number;
   ancestorIsLast: boolean[];
   ancestorPath: string[];
@@ -315,9 +312,37 @@ export interface FlatTreeRow {
   tabCount: number;
   isMatchedBySearch: boolean;
   matchSource?: 'title' | 'url' | 'ancestor' | 'descendant';
-  duplicateCount?: number;
-  manuallyLocked?: boolean;
 }
+
+export type FlatTreeRow =
+  | (FlatTreeRowBase & {
+      kind: 'group';
+      chromeGroupId: number;
+      rootGroupNodeId: string;
+      color: TabGroupColor;
+      shared: boolean;
+    })
+  | (FlatTreeRowBase & {
+      kind: 'section';
+    })
+  | (FlatTreeRowBase & {
+      kind: 'folder';
+      rootGroupNodeId?: string;
+    })
+  | (FlatTreeRowBase & {
+      kind: 'tab';
+      tabId: number;
+      url: string;
+      favIconUrl?: string;
+      active: boolean;
+      audible: boolean;
+      muted: boolean;
+      discarded: boolean;
+      splitViewId?: number;
+      duplicateCount?: number;
+      manuallyLocked?: boolean;
+      rootGroupNodeId?: string;
+    });
 
 type TreeMutationErrorCode =
   | 'SHARED_GROUP'

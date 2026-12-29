@@ -47,17 +47,17 @@ export interface WorkspacePersistence {
 
 function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
   const res = v.safeParse(PersistedWorkspaceSnapshotSchema, raw);
-  return res.success ? (res.output as PersistedWorkspaceSnapshot) : null;
+  return res.success ? res.output : null;
 }
 
 function parseRecovery(raw: unknown): StoredRecoverySnapshot | null {
   const res = v.safeParse(StoredRecoverySnapshotSchema, raw);
-  return res.success ? (res.output as StoredRecoverySnapshot) : null;
+  return res.success ? res.output : null;
 }
 
 function parseUndoJournal(raw: unknown): PersistedUndoJournal {
   const res = v.safeParse(PersistedUndoJournalSchema, raw);
-  return res.success ? (res.output as PersistedUndoJournal) : emptyUndoJournal();
+  return res.success ? res.output : emptyUndoJournal();
 }
 
 export function createWorkspacePersistence(

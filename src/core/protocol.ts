@@ -144,6 +144,25 @@ export interface CommandError {
   message: string;
 }
 
+interface CommandSuccessPayload {
+  affectedCount?: number;
+  exportedJson?: string;
+  snapshotId?: string;
+  simulation?: SimulatedUrlDecision;
+}
+
+export type CommandOutcome =
+  | ({ ok: true; revision: number } & CommandSuccessPayload)
+  | { ok: false; revision: number; error: CommandError };
+
+export type CommandResult =
+  | ({ ok: true; revision: number } & CommandSuccessPayload)
+  | { ok: false; revision?: number; error: CommandError };
+
+type AckMessage =
+  | ({ type: 'ack'; commandId: string; ok: true; revision: number } & CommandSuccessPayload)
+  | { type: 'ack'; commandId: string; ok: false; revision: number; error: CommandError };
+
 export type ServerMessage =
   | { type: 'snapshot'; state: WorkspaceState }
   | {
@@ -160,17 +179,12 @@ export type ServerMessage =
       rulePromotions?: RulePromotionCandidate[];
       lockedTabNodeIds?: string[];
     }
-  | {
-      type: 'ack';
-      commandId: string;
-      ok: boolean;
-      revision: number;
-      affectedCount?: number;
-      exportedJson?: string;
-      snapshotId?: string;
-      simulation?: SimulatedUrlDecision;
-      error?: CommandError;
-    };
+  | AckMessage;
+
+const CommandErrorSchema = v.object({
+  code: v.string(),
+  message: v.string(),
+});
 
 const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('activateTab'), tabId: v.number(), windowId: v.number() }),
@@ -191,8 +205,8 @@ const WorkspaceCommandSchema = v.variant('type', [
   v.object({
     type: v.literal('createFolder'),
     windowId: v.number(),
-    parentId: v.optional(v.nullable(v.string())),
-    title: v.optional(v.string()),
+    parentId: v.exactOptional(v.nullable(v.string())),
+    title: v.exactOptional(v.string()),
   }),
   v.object({ type: v.literal('renameFolder'), nodeId: v.string(), title: v.string() }),
   v.object({ type: v.literal('deleteFolder'), nodeId: v.string() }),
@@ -202,16 +216,16 @@ const WorkspaceCommandSchema = v.variant('type', [
     type: v.literal('moveNodeToParent'),
     nodeId: v.string(),
     targetParentId: v.nullable(v.string()),
-    targetIndex: v.optional(v.number()),
-    moveMode: v.optional(MoveModeSchema),
+    targetIndex: v.exactOptional(v.number()),
+    moveMode: v.exactOptional(MoveModeSchema),
   }),
   v.object({
     type: v.literal('moveNodeAcrossWindows'),
     nodeId: v.string(),
     targetWindowId: v.number(),
     targetParentId: v.nullable(v.string()),
-    targetIndex: v.optional(v.number()),
-    moveMode: v.optional(MoveModeSchema),
+    targetIndex: v.exactOptional(v.number()),
+    moveMode: v.exactOptional(MoveModeSchema),
   }),
   v.object({ type: v.literal('undo') }),
   v.object({ type: v.literal('redo') }),
@@ -221,9 +235,9 @@ const WorkspaceCommandSchema = v.variant('type', [
   v.object({
     type: v.literal('toggleGroupKeepOpen'),
     groupNodeId: v.string(),
-    keepOpen: v.optional(v.boolean()),
+    keepOpen: v.exactOptional(v.boolean()),
   }),
-  v.object({ type: v.literal('applyFocusMode'), windowId: v.optional(v.number()) }),
+  v.object({ type: v.literal('applyFocusMode'), windowId: v.exactOptional(v.number()) }),
   v.object({
     type: v.literal('setWindowGroupsCollapsed'),
     windowId: v.number(),
@@ -232,19 +246,19 @@ const WorkspaceCommandSchema = v.variant('type', [
   v.object({
     type: v.literal('createTabInNewGroup'),
     windowId: v.number(),
-    title: v.optional(v.string()),
-    color: v.optional(TabGroupColorSchema),
-    url: v.optional(v.string()),
-    active: v.optional(v.boolean()),
+    title: v.exactOptional(v.string()),
+    color: v.exactOptional(TabGroupColorSchema),
+    url: v.exactOptional(v.string()),
+    active: v.exactOptional(v.boolean()),
   }),
   v.object({
     type: v.literal('addGroupingRule'),
     pattern: v.string(),
     groupTitle: v.string(),
-    folderTitle: v.optional(v.string()),
-    color: v.optional(TabGroupColorSchema),
-    priority: v.optional(v.number()),
-    enabled: v.optional(v.boolean()),
+    folderTitle: v.exactOptional(v.string()),
+    color: v.exactOptional(TabGroupColorSchema),
+    priority: v.exactOptional(v.number()),
+    enabled: v.exactOptional(v.boolean()),
   }),
   v.object({
     type: v.literal('updateGroupingRule'),
@@ -255,51 +269,51 @@ const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('reorderGroupingRules'), orderedRuleIds: v.array(v.string()) }),
   v.object({
     type: v.literal('applyGroupingRules'),
-    windowId: v.optional(v.number()),
-    scope: v.optional(v.picklist(['ungrouped', 'all'])),
+    windowId: v.exactOptional(v.number()),
+    scope: v.exactOptional(v.picklist(['ungrouped', 'all'])),
   }),
   v.object({
     type: v.literal('createManualSnapshot'),
-    label: v.optional(v.string()),
-    scrubQueryParams: v.optional(v.boolean()),
+    label: v.exactOptional(v.string()),
+    scrubQueryParams: v.exactOptional(v.boolean()),
   }),
   v.object({
     type: v.literal('exportSnapshotJson'),
-    snapshotId: v.optional(v.string()),
-    scrubQueryParams: v.optional(v.boolean()),
-    includeRules: v.optional(v.boolean()),
+    snapshotId: v.exactOptional(v.string()),
+    scrubQueryParams: v.exactOptional(v.boolean()),
+    includeRules: v.exactOptional(v.boolean()),
   }),
   v.object({
     type: v.literal('importSnapshotJson'),
     json: v.string(),
-    label: v.optional(v.string()),
-    scrubQueryParams: v.optional(v.boolean()),
-    importRules: v.optional(v.boolean()),
+    label: v.exactOptional(v.string()),
+    scrubQueryParams: v.exactOptional(v.boolean()),
+    importRules: v.exactOptional(v.boolean()),
   }),
   v.object({ type: v.literal('acceptSuggestion'), suggestionId: v.string() }),
   v.object({ type: v.literal('dismissSuggestion'), suggestionId: v.string() }),
-  v.object({ type: v.literal('dismissAllSuggestions'), windowId: v.optional(v.number()) }),
+  v.object({ type: v.literal('dismissAllSuggestions'), windowId: v.exactOptional(v.number()) }),
   v.object({
     type: v.literal('simulateUrlDecision'),
     url: v.string(),
-    windowId: v.optional(v.number()),
-    openerTabId: v.optional(v.number()),
+    windowId: v.exactOptional(v.number()),
+    openerTabId: v.exactOptional(v.number()),
   }),
   v.object({ type: v.literal('promoteAffinityToRule'), promotionId: v.string() }),
   v.object({ type: v.literal('dismissRulePromotion'), promotionId: v.string() }),
   v.object({
     type: v.literal('toggleTabManualLock'),
     nodeId: v.string(),
-    locked: v.optional(v.boolean()),
+    locked: v.exactOptional(v.boolean()),
   }),
-  v.object({ type: v.literal('discardIdleTabs'), windowId: v.optional(v.number()) }),
-  v.object({ type: v.literal('closeDuplicateTabs'), windowId: v.optional(v.number()) }),
+  v.object({ type: v.literal('discardIdleTabs'), windowId: v.exactOptional(v.number()) }),
+  v.object({ type: v.literal('closeDuplicateTabs'), windowId: v.exactOptional(v.number()) }),
 ]);
 
 const ClientMessageSchema = v.variant('type', [
   v.object({
     type: v.literal('subscribe'),
-    lastKnownRevision: v.optional(v.number()),
+    lastKnownRevision: v.exactOptional(v.number()),
   }),
   v.object({
     type: v.literal('command'),
@@ -308,42 +322,91 @@ const ClientMessageSchema = v.variant('type', [
   }),
 ]);
 
-const ServerMessageSchema = v.variant('type', [
-  v.object({
-    type: v.literal('snapshot'),
-    state: WorkspaceStateSchema,
-  }),
-  v.object({
-    type: v.literal('patch'),
-    baseRevision: v.number(),
-    revision: v.number(),
-    windows: v.array(WindowTreeSnapshotSchema),
-    preferences: PreferencesSchema,
-    lastUpdatedAt: v.number(),
-    recoverySnapshots: v.optional(v.array(RecoverySnapshotMetaSchema)),
-    undoSummary: v.optional(UndoSummarySchema),
-    groupingRules: v.optional(v.array(GroupingRuleSchema)),
-    suggestions: v.optional(v.array(AssistedSuggestionSchema)),
-    rulePromotions: v.optional(v.array(RulePromotionCandidateSchema)),
-    lockedTabNodeIds: v.optional(v.array(v.string())),
-  }),
-  v.object({
-    type: v.literal('ack'),
-    commandId: v.string(),
-    ok: v.boolean(),
-    revision: v.number(),
-    affectedCount: v.optional(v.number()),
-    exportedJson: v.optional(v.string()),
-    snapshotId: v.optional(v.string()),
-    simulation: v.optional(SimulatedUrlDecisionSchema),
-    error: v.optional(
-      v.object({
-        code: v.string(),
-        message: v.string(),
-      }),
-    ),
-  }),
+const SnapshotServerMessageSchema = v.object({
+  type: v.literal('snapshot'),
+  state: WorkspaceStateSchema,
+});
+
+const PatchServerMessageSchema = v.object({
+  type: v.literal('patch'),
+  baseRevision: v.number(),
+  revision: v.number(),
+  windows: v.array(WindowTreeSnapshotSchema),
+  preferences: PreferencesSchema,
+  lastUpdatedAt: v.number(),
+  recoverySnapshots: v.exactOptional(v.array(RecoverySnapshotMetaSchema)),
+  undoSummary: v.exactOptional(UndoSummarySchema),
+  groupingRules: v.exactOptional(v.array(GroupingRuleSchema)),
+  suggestions: v.exactOptional(v.array(AssistedSuggestionSchema)),
+  rulePromotions: v.exactOptional(v.array(RulePromotionCandidateSchema)),
+  lockedTabNodeIds: v.exactOptional(v.array(v.string())),
+});
+
+const AckOkServerMessageSchema = v.strictObject({
+  type: v.literal('ack'),
+  commandId: v.string(),
+  ok: v.literal(true),
+  revision: v.number(),
+  affectedCount: v.exactOptional(v.number()),
+  exportedJson: v.exactOptional(v.string()),
+  snapshotId: v.exactOptional(v.string()),
+  simulation: v.exactOptional(SimulatedUrlDecisionSchema),
+});
+
+const AckErrorServerMessageSchema = v.strictObject({
+  type: v.literal('ack'),
+  commandId: v.string(),
+  ok: v.literal(false),
+  revision: v.number(),
+  error: CommandErrorSchema,
+});
+
+const ServerMessageSchema = v.union([
+  SnapshotServerMessageSchema,
+  PatchServerMessageSchema,
+  AckOkServerMessageSchema,
+  AckErrorServerMessageSchema,
 ]);
+
+export function buildAckMessage(commandId: string, outcome: CommandOutcome): AckMessage {
+  if (outcome.ok) {
+    return {
+      type: 'ack',
+      commandId,
+      ok: true,
+      revision: outcome.revision,
+      ...(outcome.affectedCount !== undefined ? { affectedCount: outcome.affectedCount } : {}),
+      ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
+      ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
+      ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
+    };
+  }
+  return {
+    type: 'ack',
+    commandId,
+    ok: false,
+    revision: outcome.revision,
+    error: outcome.error,
+  };
+}
+
+export function ackToCommandResult(ack: AckMessage): CommandResult {
+  if (ack.ok) {
+    return {
+      ok: true,
+      revision: ack.revision,
+      ...(ack.affectedCount !== undefined ? { affectedCount: ack.affectedCount } : {}),
+      ...(ack.exportedJson !== undefined ? { exportedJson: ack.exportedJson } : {}),
+      ...(ack.snapshotId !== undefined ? { snapshotId: ack.snapshotId } : {}),
+      ...(ack.simulation !== undefined ? { simulation: ack.simulation } : {}),
+    };
+  }
+  return {
+    ok: false,
+    revision: ack.revision,
+    error: ack.error,
+  };
+}
 
 export function parseClientMessage(input: unknown): ClientMessage | null {
   const result = v.safeParse(ClientMessageSchema, input);
@@ -352,5 +415,5 @@ export function parseClientMessage(input: unknown): ClientMessage | null {
 
 export function parseServerMessage(input: unknown): ServerMessage | null {
   const result = v.safeParse(ServerMessageSchema, input);
-  return result.success ? (result.output as ServerMessage) : null;
+  return result.success ? result.output : null;
 }

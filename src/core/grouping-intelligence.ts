@@ -1,9 +1,9 @@
 import { hasSplitViewTab } from './dnd';
 import {
   evaluateUrlAgainstRules,
-  TRANSIT_HOSTS,
   type CompiledGroupingRule,
 } from './rules';
+import { isDeferredOAuthHost, isProtectedOrNonHttpProtocol } from './url-policy';
 import type {
   AffinityRecord,
   AssistedSuggestion,
@@ -54,22 +54,6 @@ export interface SimulateUrlDecisionInput {
 export const MAX_WINDOW_SUGGESTIONS = 25;
 const MAX_URL_CACHE = 2_048;
 const MAX_TITLE_CACHE = 2_048;
-
-const PROTECTED_SCHEMES = new Set([
-  'chrome:',
-  'chrome-extension:',
-  'about:',
-  'data:',
-  'file:',
-  'edge:',
-  'brave:',
-  'chrome-search:',
-  'devtools:',
-]);
-
-const EXTRA_TRANSIT_HOSTS = ['login.live.com', 'appleid.apple.com', 'signin.aws.amazon.com'] as const;
-
-export const DEFERRED_OAUTH_HOSTS = [...TRANSIT_HOSTS, ...EXTRA_TRANSIT_HOSTS] as const;
 
 const MULTI_PURPOSE_DOMAINS = new Set([
   'google.com',
@@ -250,14 +234,7 @@ function cacheSet<K, V>(cache: Map<K, V>, key: K, value: V, maxSize: number) {
 }
 
 function isTransitHost(hostname: string): boolean {
-  if (hostname.startsWith('sso.')) return true;
-  for (const h of TRANSIT_HOSTS) {
-    if (hostname === h || hostname.endsWith(`.${h}`)) return true;
-  }
-  for (const h of EXTRA_TRANSIT_HOSTS) {
-    if (hostname === h || hostname.endsWith(`.${h}`)) return true;
-  }
-  return false;
+  return isDeferredOAuthHost(hostname);
 }
 
 function isTransitPathOrQuery(parsed: URL): boolean {
@@ -400,7 +377,7 @@ function analyzeUrl(
   }
 
   const protocol = parsed.protocol.toLowerCase();
-  if (PROTECTED_SCHEMES.has(protocol) || (protocol !== 'http:' && protocol !== 'https:')) {
+  if (isProtectedOrNonHttpProtocol(protocol)) {
     const res: CachedUrlFeature = {
       status: 'excluded',
       reason: 'protected_scheme',
@@ -1286,15 +1263,6 @@ export function simulateUrlDecision(input: SimulateUrlDecisionInput): SimulatedU
 
   const bestProfile = indexed.profiles[bestIdx]!;
   const margin = bestScore - runnerScore;
-  const verdict: SimulatedUrlDecision['verdict'] =
-    settings.mode !== 'manual' && bestScore >= settings.autoThreshold && margin >= settings.minMargin
-      ? settings.mode === 'auto'
-        ? 'auto-assign'
-        : 'would-auto'
-      : settings.mode !== 'manual' && bestScore >= settings.suggestThreshold
-        ? 'suggest'
-        : 'no-action';
-
   const reasons: string[] = [];
   if (bestParts.ws > 0 && bestParts.wsKey) reasons.push(formatWorkspaceReason(bestParts.wsKey));
   if (bestParts.opener > 0) reasons.push('Opened from tab in group');
@@ -1309,9 +1277,8 @@ export function simulateUrlDecision(input: SimulateUrlDecisionInput): SimulatedU
       : undefined;
   const folder = findBestFolder(bestProfile, candidateWs, candidateTokens, openerFolder);
 
-  return {
+  const shared = {
     url: trimmed,
-    verdict,
     targetGroupNodeId: bestProfile.group.nodeId,
     targetGroupTitle: bestProfile.group.title || 'Untitled group',
     ...(folder ? { targetFolderTitle: folder.folderTitle } : {}),
@@ -1326,7 +1293,17 @@ export function simulateUrlDecision(input: SimulateUrlDecisionInput): SimulatedU
       { id: 'lexical', label: 'Path / Title Lexical', points: bestParts.lex, max: 15 },
       { id: 'affinity', label: 'Feedback Affinity', points: bestParts.affinity, max: 10 },
       { id: 'conflict', label: 'Conflicting Workspace', points: bestParts.conflict, max: 25 },
-    ],
+    ] satisfies SimulatedUrlDecision['signals'],
     note: `Gate: score >= ${settings.autoThreshold} and margin >= ${settings.minMargin}`,
   };
+
+  if (settings.mode !== 'manual' && bestScore >= settings.autoThreshold && margin >= settings.minMargin) {
+    return settings.mode === 'auto'
+      ? { ...shared, verdict: 'auto-assign' }
+      : { ...shared, verdict: 'would-auto' };
+  }
+  if (settings.mode !== 'manual' && bestScore >= settings.suggestThreshold) {
+    return { ...shared, verdict: 'suggest' };
+  }
+  return { ...shared, verdict: 'no-action' };
 }

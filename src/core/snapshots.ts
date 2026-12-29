@@ -28,10 +28,10 @@ const ExportedWorkspaceBundleSchema = v.object({
   format: v.literal(SNAPSHOT_BUNDLE_FORMAT),
   version: v.literal(SNAPSHOT_BUNDLE_VERSION),
   exportedAt: v.number(),
-  label: v.optional(v.string()),
-  scrubbedQueryParams: v.optional(v.boolean()),
+  label: v.exactOptional(v.string()),
+  scrubbedQueryParams: v.exactOptional(v.boolean()),
   snapshot: PersistedWorkspaceSnapshotSchema,
-  groupingRules: v.optional(v.array(GroupingRuleSchema)),
+  groupingRules: v.exactOptional(v.array(GroupingRuleSchema)),
 });
 
 export type ImportSnapshotParseResult =
@@ -376,14 +376,14 @@ export function parseImportedWorkspaceBundle(
   const bundleRes = v.safeParse(ExportedWorkspaceBundleSchema, parsedRaw);
   if (bundleRes.success) {
     const bundle = bundleRes.output;
-    const valid = validateSnapshotTree(bundle.snapshot as PersistedWorkspaceSnapshot);
+    const valid = validateSnapshotTree(bundle.snapshot);
     if (!valid.ok) return valid;
     const shouldScrub = Boolean(options.scrubQueryParams);
-    const snapshot = scrubSnapshotUrls(bundle.snapshot as PersistedWorkspaceSnapshot, shouldScrub);
+    const snapshot = scrubSnapshotUrls(bundle.snapshot, shouldScrub);
     return {
       ok: true,
       snapshot,
-      groupingRules: ((bundle.groupingRules ?? []) as GroupingRule[]).slice(0, MAX_GROUPING_RULES),
+      groupingRules: (bundle.groupingRules ?? []).slice(0, MAX_GROUPING_RULES),
       ...(bundle.label ? { label: bundle.label } : {}),
       scrubbedQueryParams:
         shouldScrub || (Boolean(bundle.scrubbedQueryParams) && isSnapshotActuallyScrubbed(snapshot)),
@@ -400,12 +400,12 @@ export function parseImportedWorkspaceBundle(
 
   const bareRes = v.safeParse(PersistedWorkspaceSnapshotSchema, parsedRaw);
   if (bareRes.success) {
-    const valid = validateSnapshotTree(bareRes.output as PersistedWorkspaceSnapshot);
+    const valid = validateSnapshotTree(bareRes.output);
     if (!valid.ok) return valid;
     const shouldScrub = Boolean(options.scrubQueryParams);
     return {
       ok: true,
-      snapshot: scrubSnapshotUrls(bareRes.output as PersistedWorkspaceSnapshot, shouldScrub),
+      snapshot: scrubSnapshotUrls(bareRes.output, shouldScrub),
       groupingRules: [],
       scrubbedQueryParams: shouldScrub,
     };

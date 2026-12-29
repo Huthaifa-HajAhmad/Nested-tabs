@@ -74,7 +74,7 @@ const UndoGroupRecordSchema = v.object({
 
 const UndoWindowStateRecordSchema = v.object({
   windowId: v.number(),
-  ungroupedCollapsed: v.optional(v.boolean()),
+  ungroupedCollapsed: v.exactOptional(v.boolean()),
   groups: v.array(UndoGroupRecordSchema),
   ungrouped: v.array(UndoTreeNodeRecordSchema),
 });

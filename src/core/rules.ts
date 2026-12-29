@@ -1,26 +1,8 @@
 import type { GroupingRule } from './types';
+import { isProtectedOrNonHttpProtocol, isRuleTransitHost } from './url-policy';
 
 const MAX_RULE_PATTERN_LENGTH = 512;
 const MAX_GLOB_WILDCARDS = 8;
-
-export const TRANSIT_HOSTS = [
-  'accounts.google.com',
-  'login.microsoftonline.com',
-  'auth0.com',
-  'okta.com',
-] as const;
-
-const PROTECTED_SCHEMES = new Set([
-  'chrome:',
-  'chrome-extension:',
-  'about:',
-  'data:',
-  'file:',
-  'edge:',
-  'brave:',
-  'chrome-search:',
-  'devtools:',
-]);
 
 export type DomainValidationResult =
   | { ok: true; hostname: string; domain: string; isPrivate: boolean }
@@ -132,11 +114,6 @@ function splitHostAndPort(authority: string): { host: string; port?: string } | 
   return { host, port };
 }
 
-function isTransitHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return TRANSIT_HOSTS.some((h) => lower === h || lower.endsWith(`.${h}`));
-}
-
 function normalizeUrlForRuleMatch(rawUrl: string):
   | { ok: true; protocol: string; hostname: string; port: string; pathname: string }
   | { ok: false; reason: 'protected_scheme' | 'transit_host' | 'invalid_url' } {
@@ -151,13 +128,13 @@ function normalizeUrlForRuleMatch(rawUrl: string):
   }
 
   const protocol = parsed.protocol.toLowerCase();
-  if (PROTECTED_SCHEMES.has(protocol) || (protocol !== 'http:' && protocol !== 'https:')) {
+  if (isProtectedOrNonHttpProtocol(protocol)) {
     return { ok: false, reason: 'protected_scheme' };
   }
 
   const hostname = parsed.hostname.toLowerCase();
   if (!hostname) return { ok: false, reason: 'invalid_url' };
-  if (isTransitHost(hostname)) {
+  if (isRuleTransitHost(hostname)) {
     return { ok: false, reason: 'transit_host' };
   }
 

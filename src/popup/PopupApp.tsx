@@ -267,15 +267,16 @@ function VirtualTreeRow({
   }, [row.nodeId, activeWindow.windowId]);
 
   const isGroupOrSection = row.kind === 'group' || row.kind === 'section';
+  const isActiveTab = row.kind === 'tab' && row.active;
   const rowClasses = [styles.row];
   if (isGroupOrSection) rowClasses.push(styles.rowGroup);
-  if (row.active) {
+  if (isActiveTab) {
     rowClasses.push(styles.rowActive);
     if (activeRowStyle === 'accent-bar') {
       rowClasses.push(styles.rowActiveBar);
     }
   }
-  if (row.discarded) rowClasses.push(styles.rowDiscarded);
+  if (row.kind === 'tab' && row.discarded) rowClasses.push(styles.rowDiscarded);
   if (isFocusDimmed) rowClasses.push(styles.rowFocusDimmed);
   if (isDragging) rowClasses.push(styles.rowDragging);
   if (dropZone === 'inside') rowClasses.push(styles.rowDropInside);
@@ -296,7 +297,7 @@ function VirtualTreeRow({
       aria-level={row.ariaLevel}
       aria-setsize={row.ariaSetSize}
       aria-posinset={row.ariaPosInSet}
-      aria-selected={Boolean(row.active)}
+      aria-selected={isActiveTab}
       aria-expanded={row.hasChildren ? row.isExpanded : undefined}
       className={rowClasses.join(' ')}
       style={{
@@ -343,7 +344,7 @@ function VirtualTreeRow({
         <span className={styles.chevSpacer} aria-hidden="true" />
       )}
 
-      {row.kind === 'group' && row.color && (
+      {row.kind === 'group' && (
         <span
           className={styles.groupDot}
           style={{ background: GROUP_COLOR_VARS[row.color] }}
@@ -375,7 +376,7 @@ function VirtualTreeRow({
           }}
         />
       ) : (
-        <span className={styles.rowTitle} title={row.url ?? row.label}>
+        <span className={styles.rowTitle} title={row.kind === 'tab' ? row.url : row.label}>
           {row.label}
         </span>
       )}
@@ -386,7 +387,7 @@ function VirtualTreeRow({
         </span>
       )}
 
-      {row.shared && (
+      {row.kind === 'group' && row.shared && (
         <span className={`${styles.pill} ${styles.pillShared}`}>
           <Lock size={9} aria-hidden="true" />
           Shared
@@ -470,7 +471,7 @@ function VirtualTreeRow({
         </span>
       )}
 
-      {row.kind === 'tab' && row.tabId !== undefined && (
+      {row.kind === 'tab' && (
         <span className={styles.rowActions}>
           {(row.audible || row.muted) && (
             <button
@@ -480,7 +481,7 @@ function VirtualTreeRow({
               aria-label={`${row.muted ? 'Unmute' : 'Mute'} ${row.label}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleMute(row.tabId!);
+                onToggleMute(row.tabId);
               }}
             >
               {row.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
@@ -709,7 +710,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       {
         activeWindow,
         preferences,
-        undoSummary,
+        ...(undoSummary !== undefined ? { undoSummary } : {}),
         ruleCount: state?.groupingRules?.length ?? 0,
         focusedParentId,
         ...(windowSuggestions[0] ? { topSuggestion: windowSuggestions[0] } : {}),
@@ -943,7 +944,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
   }
 
   function toggleRowExpand(row: FlatTreeRow) {
-    if (row.kind === 'group' && row.chromeGroupId !== undefined) {
+    if (row.kind === 'group') {
       void store.sendCommand({
         type: 'toggleChromeGroupCollapse',
         groupId: row.chromeGroupId,
@@ -951,17 +952,15 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       });
       return;
     }
-    if (row.kind === 'folder' || row.kind === 'tab' || row.kind === 'section') {
-      void store.sendCommand({
-        type: 'toggleNodeCollapse',
-        nodeId: row.nodeId,
-        collapsed: row.isExpanded,
-      });
-    }
+    void store.sendCommand({
+      type: 'toggleNodeCollapse',
+      nodeId: row.nodeId,
+      collapsed: row.isExpanded,
+    });
   }
 
   function activateRow(row: FlatTreeRow) {
-    if (row.kind === 'tab' && row.tabId !== undefined && activeWindow) {
+    if (row.kind === 'tab' && activeWindow) {
       void store.sendCommand({
         type: 'activateTab',
         tabId: row.tabId,
@@ -1529,7 +1528,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
                   onCloseRow={(r) => {
                     if (r.hasChildren && closeParentPolicy === 'close-subtree') {
                       void store.sendCommand({ type: 'closeSubtree', nodeId: r.nodeId });
-                    } else if (r.tabId !== undefined) {
+                    } else if (r.kind === 'tab') {
                       void store.sendCommand({ type: 'closeTab', tabId: r.tabId });
                     }
                   }}

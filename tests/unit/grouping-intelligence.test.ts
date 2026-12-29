@@ -566,7 +566,9 @@ describe('v1.1 Zero-AI Grouping Intelligence', () => {
     });
     expect(autoSim.verdict).toBe('auto-assign');
     expect(autoSim.score).toBeGreaterThanOrEqual(75);
-    expect(autoSim.targetGroupTitle).toBe('Development');
+    if (autoSim.verdict === 'auto-assign') {
+      expect(autoSim.targetGroupTitle).toBe('Development');
+    }
 
     const noneSim = simulateUrlDecision({
       url: 'https://unrelated.example.org/weather',

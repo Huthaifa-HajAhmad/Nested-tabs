@@ -1259,7 +1259,7 @@ describe('OptionsApp', () => {
     expect(within(panel).getByText('appleid.apple.com/*')).toBeInTheDocument();
 
     // Accept / Dismiss buttons disable while command is in flight
-    let resolveAccept!: (v: { ok: boolean; revision: number }) => void;
+    let resolveAccept!: (v: { ok: true; revision: number }) => void;
     mock.sendCommand.mockImplementationOnce(
       () => new Promise((resolve) => { resolveAccept = resolve; }),
     );
@@ -1336,6 +1336,7 @@ describe('OptionsApp', () => {
           simulation: {
             url: cmd.url,
             verdict: 'auto-assign',
+            targetGroupNodeId: 'grp-research',
             targetGroupTitle: 'Research',
             score: 86,
             runnerUpScore: 18,
