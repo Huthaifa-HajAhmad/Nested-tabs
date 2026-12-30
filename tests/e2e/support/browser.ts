@@ -49,6 +49,8 @@ export function launchProfile(
   const executablePath = CHANNEL ? undefined : resolveChromiumExecutable();
   return chromium.launchPersistentContext(userDataDir, {
     headless: false,
+    // Shorter than the time limit of a test, so a failed start reports the browser's own messages.
+    timeout: 20_000,
     ...(CHANNEL ? { channel: CHANNEL } : {}),
     ...(executablePath ? { executablePath } : {}),
     ignoreDefaultArgs: ['--disable-extensions'],
