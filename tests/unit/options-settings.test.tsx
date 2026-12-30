@@ -62,7 +62,7 @@ describe('settings', () => {
       type: 'updatePreferences',
       patch: { snapshots: { intervalHours: 168 } },
     });
-    fireEvent.click(screen.getByRole('switch', { name: 'Save snapshots automatically' }));
+    fireEvent.click(screen.getByRole('switch', { name: /^Save snapshots automatically/ }));
     expect(sendCommand).toHaveBeenLastCalledWith({
       type: 'updatePreferences',
       patch: { snapshots: { scheduleEnabled: false } },
@@ -90,11 +90,34 @@ describe('settings', () => {
       expect.objectContaining({ type: 'importSnapshotJson', importPreferences: false }),
     );
     fireEvent.change(screen.getByLabelText('Snapshot JSON payload'), { target: { value: '{}' } });
-    fireEvent.click(screen.getByRole('switch', { name: 'Import settings' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Replace my settings' }));
     await importNow();
     expect(sendCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'importSnapshotJson', importPreferences: true }),
     );
+  });
+
+  it('names every switch with the text next to it', () => {
+    render(<OptionsApp store={setup().store} />);
+    openTab('Snapshots');
+    for (const control of screen.getAllByRole('switch')) {
+      expect(control).toHaveAccessibleName(control.parentElement!.textContent!);
+    }
+  });
+
+  it('gives buttons of snapshots with the same name different names', () => {
+    const meta = { windowCount: 1, tabCount: 1, folderCount: 0, reason: 'scheduled' as const };
+    const label = 'Scheduled snapshot';
+    const { store } = setup([
+      { ...meta, id: 'a', label, createdAt: Date.UTC(2026, 0, 2, 12) },
+      { ...meta, id: 'b', label, createdAt: Date.UTC(2026, 0, 1, 12) },
+    ]);
+    render(<OptionsApp store={store} />);
+    openTab('Snapshots');
+    const names = screen
+      .getAllByRole('button', { name: /^Restore Scheduled snapshot/ })
+      .map((button) => button.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(2);
   });
 
   it('names where each snapshot came from', () => {

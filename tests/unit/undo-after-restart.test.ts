@@ -61,6 +61,41 @@ describe('undo after a browser restart', () => {
     ]);
   });
 
+  it("does not mix up windows when the browser gives them each other's old IDs", async () => {
+    const { browser, memory, controller } = await browserWithFolderInFirstWindow();
+    await settleEvents(controller);
+    const [one, two] = [browser.closeWindow(1), browser.closeWindow(2)];
+    browser.session.clear();
+    browser.reopenWindow(one, 2);
+    browser.reopenWindow(two, 1);
+    const restarted = await startController(browser, memory);
+    browser.mutations.length = 0;
+
+    expect((await restarted.executeCommand({ type: 'undo' })).ok).toBe(true);
+
+    expect(browser.mutations).not.toContain('moveTabsToWindow');
+    const treeOf = (id: number) =>
+      outline(restarted.getState().windows.find((w) => w.windowId === id)!.ungrouped);
+    expect(treeOf(2)).toEqual(['https://a.test/', 'https://b.test/']);
+    expect(treeOf(1)).toEqual(['https://c.test/[https://d.test/]']);
+  });
+
+  it('ignores a closed window whose old ID now belongs to another window', async () => {
+    const { browser, memory, controller } = await browserWithFolderInFirstWindow();
+    await settleEvents(controller);
+    browser.closeWindow(1);
+    const two = browser.closeWindow(2);
+    browser.session.clear();
+    browser.reopenWindow(two, 1);
+    const restarted = await startController(browser, memory);
+
+    await restarted.executeCommand({ type: 'undo' });
+
+    expect(outline(restarted.getState().windows[0]!.ungrouped)).toEqual([
+      'https://c.test/[https://d.test/]',
+    ]);
+  });
+
   it('keeps the structure of a window that was opened after the undone change', async () => {
     const { browser, controller } = await browserWithFolderInFirstWindow();
     browser.addTab({ id: 5, windowId: 3, url: 'https://e.test/', active: true });

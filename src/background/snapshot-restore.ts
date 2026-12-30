@@ -18,6 +18,7 @@ function createRestoreRun(ctx: ControllerContext) {
   const usedNodeIds = collectLiveNodeIds(ctx.data.state.windows);
   const createdTabIds: number[] = [];
   let failedCount = 0;
+  let failedGroupCount = 0;
 
   function claimNodeId(preferred: string): string {
     let id = preferred;
@@ -92,11 +93,15 @@ function createRestoreRun(ctx: ControllerContext) {
     const children = await openNodes(saved.children, windowId, tabIds);
     if (tabIds.length === 0) return { group: null, loose: children };
     const res = await ctx.runTabOp(() => ctx.adapter.groupTabs!(tabIds));
-    if (!res.ok || res.value === -1) return { group: null, loose: children };
+    if (!res.ok || res.value === -1) {
+      failedGroupCount += 1;
+      return { group: null, loose: children };
+    }
     const { title, color, collapsed } = saved;
-    await ctx.runTabOp(async () =>
+    const look = await ctx.runTabOp(async () =>
       ctx.adapter.updateTabGroupMeta?.(res.value, { title, color, collapsed }),
     );
+    if (!look.ok) failedGroupCount += 1;
     const nodeId = claimNodeId(saved.nodeId);
     ctx.data.bindings.groupToNodeId[String(res.value)] = nodeId;
     const chromeGroupId = res.value;
@@ -139,7 +144,11 @@ function createRestoreRun(ctx: ControllerContext) {
     return { windowId, focused: false, pinnedTabs: [], groups, ungrouped };
   }
 
-  return { openWindow, createdTabIds, getFailedCount: () => failedCount };
+  return {
+    openWindow,
+    createdTabIds,
+    getFailures: () => ({ tabs: failedCount, groups: failedGroupCount }),
+  };
 }
 
 export function createSnapshotRestore(ctx: ControllerContext, reconcile: WorkspaceReconcile) {
@@ -163,7 +172,7 @@ export function createSnapshotRestore(ctx: ControllerContext, reconcile: Workspa
       const opened = await run.openWindow(saved);
       if (opened) windows.push(opened);
     }
-    return { windows, tabIds: run.createdTabIds, failedCount: run.getFailedCount() };
+    return { windows, tabIds: run.createdTabIds, failed: run.getFailures() };
   }
 
   async function restore(
@@ -173,7 +182,8 @@ export function createSnapshotRestore(ctx: ControllerContext, reconcile: Workspa
   ): Promise<CommandOutcome> {
     const openUrls = (await ctx.adapter.getTabs()).map((t) => t.url);
     const plan = planSnapshotRestore(snapshot, mode, openUrls);
-    const { windows, tabIds, failedCount } = await openWindows(plan);
+    const { windows, tabIds, failed } = await openWindows(plan);
+    const failedCount = failed.tabs + failed.groups;
     if (failedCount > 0 && tabIds.length === 0) {
       return fail('RESTORE_FAILED', 'Failed to create tabs from recovery snapshot.');
     }
@@ -186,7 +196,7 @@ export function createSnapshotRestore(ctx: ControllerContext, reconcile: Workspa
     await ctx.saveDurableNow();
     unloader.unloadWhenReady(tabIds);
     if (failedCount > 0) {
-      const message = `${failedCount} tab(s) could not be restored; snapshot kept.`;
+      const message = `${failed.tabs} tab(s) and ${failed.groups} group(s) could not be restored completely; snapshot kept.`;
       return fail('PARTIAL_RESTORE_FAILED', message);
     }
     return { ok: true, revision: ctx.data.state.revision, affectedCount: tabIds.length };

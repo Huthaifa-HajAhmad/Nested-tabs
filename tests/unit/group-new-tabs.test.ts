@@ -16,7 +16,7 @@ async function setup(groupNewTabs: boolean) {
     type: 'updatePreferences',
     patch: { behavior: { groupNewTabs } },
   });
-  const openTab = async (seed: { pinned?: boolean } = {}) => {
+  const openTab = async (seed: { pinned?: boolean; splitViewId?: number } = {}) => {
     const tab = browser.addTab({ id: 3, url: 'https://new.test/', ...seed });
     await settleEvents(controller);
     return tab;
@@ -39,6 +39,20 @@ describe('always group new tabs', () => {
   it('leaves a new pinned tab pinned', async () => {
     const { openTab } = await setup(true);
     expect((await openTab({ pinned: true })).groupId).toBe(-1);
+  });
+
+  it('leaves a new tab in a split view alone', async () => {
+    const { openTab } = await setup(true);
+    expect((await openTab({ splitViewId: 7 })).groupId).toBe(-1);
+  });
+
+  it('does not treat a tab whose ID the browser replaced as new', async () => {
+    const { browser, controller } = await setup(true);
+    const loose = browser.tabs.find((t) => t.id === 2)!;
+    loose.id = 99;
+    controller.handleExternalEvent({ type: 'tabs.replaced', addedTabId: 99, removedTabId: 2 });
+    await settleEvents(controller);
+    expect(loose.groupId).toBe(-1);
   });
 
   it('does not add tabs to a shared group', async () => {

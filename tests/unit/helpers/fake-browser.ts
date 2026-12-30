@@ -18,6 +18,7 @@ export interface TabSeed {
   pinned?: boolean;
   active?: boolean;
   openerTabId?: number;
+  splitViewId?: number;
 }
 
 /** An in-memory browser that keeps tab order, groups and windows consistent like Chrome does. */
@@ -75,6 +76,7 @@ export function createFakeBrowser() {
       muted: false,
       discarded: false,
       ...(seed.openerTabId !== undefined ? { openerTabId: seed.openerTabId } : {}),
+      ...(seed.splitViewId !== undefined ? { splitViewId: seed.splitViewId } : {}),
     };
     tabs.push(tab);
     settle();
@@ -220,8 +222,11 @@ export function createFakeBrowser() {
       return closed;
     },
     /** Reopens a closed window. Like Chrome, every ID is new and opener links are gone. */
-    reopenWindow(closed: { tabs: ChromeTabSnapshot[]; groups: ChromeGroupSnapshot[] }) {
-      const windowId = addWindow();
+    reopenWindow(
+      closed: { tabs: ChromeTabSnapshot[]; groups: ChromeGroupSnapshot[] },
+      reusedId?: number,
+    ) {
+      const windowId = addWindow(reusedId);
       const groupIds = new Map(closed.groups.map((g) => [g.id, nextId++]));
       for (const g of closed.groups) groups.push({ ...g, id: groupIds.get(g.id)!, windowId });
       for (const t of closed.tabs) {

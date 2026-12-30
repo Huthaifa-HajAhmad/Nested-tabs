@@ -1,4 +1,5 @@
 import type { ChromeTabSnapshot } from '../core/types';
+import { normalizeSplitViewId } from '../core/url-policy';
 import type { ControllerContext } from './controller-context';
 
 const POLL_MS = 500;
@@ -13,6 +14,11 @@ function hasLoaded(tab: ChromeTabSnapshot): boolean {
   return hasRealTitle(tab) || tab.status === 'complete';
 }
 
+function mustStayLoaded(tab: ChromeTabSnapshot): boolean {
+  const isInSplitView = normalizeSplitViewId(tab.splitViewId) !== undefined;
+  return tab.active || tab.pinned || tab.audible || tab.autoDiscardable === false || isInSplitView;
+}
+
 function hasReachedPage(tab: ChromeTabSnapshot): boolean {
   return tab.url !== '' && tab.pendingUrl === undefined;
 }
@@ -25,7 +31,7 @@ export function createTabUnloader(ctx: ControllerContext) {
   async function poll(waiting: Set<number>, pollsLeft: number): Promise<void> {
     for (const tab of await ctx.adapter.getTabs()) {
       if (!waiting.has(tab.id)) continue;
-      if (tab.active || tab.discarded) {
+      if (tab.discarded || mustStayLoaded(tab)) {
         waiting.delete(tab.id);
       } else if (hasReachedPage(tab) && (hasLoaded(tab) || pollsLeft === 0)) {
         waiting.delete(tab.id);

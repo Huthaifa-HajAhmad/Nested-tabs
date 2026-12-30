@@ -1237,7 +1237,7 @@ describe('OptionsApp', () => {
     expect(screen.getByText('Auto Recovery')).toBeInTheDocument();
 
     // Save Manual Snapshot with query scrubbing toggled ON
-    fireEvent.click(screen.getByRole('switch', { name: /scrub url query parameters/i }));
+    fireEvent.click(screen.getByRole('switch', { name: /scrub query params/i }));
     fireEvent.change(screen.getByLabelText(/snapshot label/i), { target: { value: 'Release v1' } });
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /save manual snapshot/i }));
@@ -1839,9 +1839,9 @@ describe('OptionsApp', () => {
     fireEvent.change(within(container).getByLabelText(/snapshot json payload/i), {
       target: { value: '{"format":"nested-tabs-snapshot","version":1}' },
     });
-    fireEvent.click(within(container).getByRole('switch', { name: /scrub url query parameters/i }));
+    fireEvent.click(within(container).getByRole('switch', { name: /scrub query params/i }));
     fireEvent.click(
-      within(container).getByRole('switch', { name: /include grouping rules on export/i }),
+      within(container).getByRole('switch', { name: /include rules/i }),
     );
 
     // Switch away to Appearance and verify every draft survived unmount/remount
@@ -1865,10 +1865,10 @@ describe('OptionsApp', () => {
       '{"format":"nested-tabs-snapshot","version":1}',
     );
     expect(
-      within(container).getByRole('switch', { name: /scrub url query parameters/i }),
+      within(container).getByRole('switch', { name: /scrub query params/i }),
     ).toHaveAttribute('aria-checked', 'true');
     expect(
-      within(container).getByRole('switch', { name: /include grouping rules on export/i }),
+      within(container).getByRole('switch', { name: /include rules/i }),
     ).toHaveAttribute('aria-checked', 'false');
   });
 

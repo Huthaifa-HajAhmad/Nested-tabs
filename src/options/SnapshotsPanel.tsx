@@ -58,19 +58,16 @@ export function SnapshotsPanel({
             />
           </div>
           <SettingSwitch
-            name="Scrub URL query parameters"
             label="Scrub query params & hashes"
             checked={transfer.scrubQueryParams}
             onToggle={transfer.toggleScrubQueryParams}
           />
           <SettingSwitch
-            name="Include grouping rules on export"
             label="Include rules"
             checked={transfer.includeRulesOnExport}
             onToggle={transfer.toggleIncludeRulesOnExport}
           />
           <SettingSwitch
-            name="Include settings on export"
             label="Include settings"
             checked={transfer.includeSettingsOnExport}
             onToggle={transfer.toggleIncludeSettingsOnExport}

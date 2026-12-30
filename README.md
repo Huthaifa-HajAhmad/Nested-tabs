@@ -10,7 +10,7 @@ A zero-content-script **Chrome Manifest V3** extension providing **virtual neste
 
 - **Restart and restore safety:** folders, groups and Undo survive closing the browser. Restoring a snapshot opens the saved windows as new windows, with all tabs or only the missing ones.
 - **Automatic snapshots:** the seven newest are kept. The copy saved at installation is kept as well.
-- **Group new tabs (off by default):** a new tab without a group gets its own group.
+- **Group new tabs (off by default):** a new tab joins the group you used last in that window.
 - **Welcome page** after installation, and the shortcut `Alt+Shift+N` to open the popup.
 - **Private windows are excluded.** The extension cannot be turned on for InPrivate or Incognito windows.
 
@@ -75,3 +75,7 @@ npm run generate:icons  # regenerate deterministic public/icons/*.png (pass --ch
 | **`v1.1`** | Zero-AI grouping intelligence + Assisted Grouping (`0–100` score & margin gating, explainable popup cards) |
 | **`v1.2`** | Opt-in Smart Auto Grouping (new ungrouped tabs only), hysteresis, affinity counters, idle `tabs.discard()`, duplicate detector |
 | **`v1.3`** | Restart, restore and Undo safety, automatic snapshots, optional group for new tabs, welcome page, Microsoft Edge tests |
+
+## License
+
+[MIT](LICENSE)

@@ -1,4 +1,5 @@
 import type { ChromeTabSnapshot, WindowTreeSnapshot } from '../core/types';
+import { normalizeSplitViewId } from '../core/url-policy';
 import type { LiveBrowserView } from './closed-windows';
 import type { ControllerContext } from './controller-context';
 import { collectWindowTabIds, type WorkspaceProjection } from './workspace-projection';
@@ -21,6 +22,15 @@ export function createNewTabPlacement(ctx: ControllerContext, projection: Worksp
     return tabs.some((t) => t.id === tab.openerTabId && t.groupId !== -1);
   }
 
+  /** The browser can give a tab a new ID. Its binding already uses that ID, the tree does not. */
+  function isNew(tab: ChromeTabSnapshot, knownTabIds: ReadonlySet<number>): boolean {
+    return !knownTabIds.has(tab.id) && !(String(tab.id) in ctx.data.bindings.tabToNodeId);
+  }
+
+  function isLoose(tab: ChromeTabSnapshot): boolean {
+    return tab.groupId === -1 && !tab.pinned && normalizeSplitViewId(tab.splitViewId) === undefined;
+  }
+
   /** Returns true when tabs were grouped, so the caller must read the browser again. */
   return async function groupNewTabs(
     live: LiveBrowserView,
@@ -33,8 +43,8 @@ export function createNewTabPlacement(ctx: ControllerContext, projection: Worksp
       const groupId = lastUsedGroupId(windowId, known);
       if (groupId === undefined) continue;
       const newTabIds = live.tabs
-        .filter((t) => t.windowId === windowId && t.groupId === -1 && !t.pinned)
-        .filter((t) => !knownTabIds.has(t.id) && !followsOpener(t, live.tabs))
+        .filter((t) => t.windowId === windowId && isLoose(t) && isNew(t, knownTabIds))
+        .filter((t) => !followsOpener(t, live.tabs))
         .map((t) => t.id);
       if (newTabIds.length === 0) continue;
       if ((await projection.resolveGroupMutability(groupId)) !== 'mutable') continue;

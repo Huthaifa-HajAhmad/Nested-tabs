@@ -107,8 +107,8 @@ export function scrubSnapshotUrls(
 }
 
 /** Group IDs exist only in this browser, so the keep-open list cannot move to another one. */
-function portablePreferences(preferences: Preferences): Record<string, unknown> {
-  return { ...preferences, focus: { enabled: preferences.focus.enabled } };
+function portablePreferences(preferences: Record<string, unknown>): Record<string, unknown> {
+  return { ...preferences, focus: { ...Object(preferences.focus), keepOpenGroupIds: undefined } };
 }
 
 export function buildExportWorkspaceBundle(input: {
@@ -128,7 +128,7 @@ export function buildExportWorkspaceBundle(input: {
     scrubbedQueryParams: input.scrubQueryParams,
     snapshot: scrubSnapshotUrls(input.snapshot, input.scrubQueryParams),
     groupingRules: (input.groupingRules ?? []).slice(0, MAX_GROUPING_RULES).map((r) => ({ ...r })),
-    ...(input.preferences ? { preferences: portablePreferences(input.preferences) } : {}),
+    ...(input.preferences ? { preferences: portablePreferences({ ...input.preferences }) } : {}),
   };
 }
 
@@ -396,7 +396,7 @@ export function parseImportedWorkspaceBundle(
       snapshot,
       groupingRules: (bundle.groupingRules ?? []).slice(0, MAX_GROUPING_RULES),
       ...(bundle.label ? { label: bundle.label } : {}),
-      ...(bundle.preferences ? { preferences: bundle.preferences } : {}),
+      ...(bundle.preferences ? { preferences: portablePreferences(bundle.preferences) } : {}),
       scrubbedQueryParams:
         shouldScrub || (Boolean(bundle.scrubbedQueryParams) && isSnapshotActuallyScrubbed(snapshot)),
     };

@@ -122,6 +122,39 @@ describe('windows that come back later', () => {
     expect(treeOf(controller, 9)).toEqual(['https://other.test/', 'https://two.test/1']);
   });
 
+  it('leaves an open window with the same pages alone and waits for the closed one', async () => {
+    const { browser, memory, controller } = await twoFoldedWindows();
+    seedWindow(browser, 3, 'two');
+    await settleEvents(controller);
+    const flat = ['https://two.test/1', 'https://two.test/2', 'https://two.test/3'];
+    expect(treeOf(controller, 3)).toEqual(flat);
+
+    const closed = browser.closeWindow(2);
+    await settleEvents(controller);
+    expect(treeOf(controller, 3)).toEqual(flat);
+
+    // The browser stops an idle worker and starts it again later.
+    const woken = await startController(browser, memory);
+    await settleEvents(woken);
+    expect(treeOf(woken, 3)).toEqual(flat);
+
+    const reopened = browser.reopenWindow(closed);
+    await settleEvents(woken);
+    expect(treeOf(woken, reopened)).toEqual(expectedTree('two'));
+  });
+
+  it('remembers a window that closed while the worker was stopped', async () => {
+    const { browser, memory } = await twoFoldedWindows();
+    const closed = browser.closeWindow(2);
+    const woken = await startController(browser, memory);
+    await settleEvents(woken);
+
+    const reopened = browser.reopenWindow(closed);
+    await settleEvents(woken);
+
+    expect(treeOf(woken, reopened)).toEqual(expectedTree('two'));
+  });
+
   it('does not restore a window whose tabs were moved into another window', async () => {
     const { browser, controller } = await twoFoldedWindows();
     await browser.adapter.moveTabsToWindow!([201, 202, 203], 1);

@@ -37,6 +37,16 @@ describe('unloading restored tabs', () => {
     expect(tab.discarded).toBe(false);
   });
 
+  it.each([{ pinned: true }, { audible: true }, { autoDiscardable: false }, { splitViewId: 1 }])(
+    'keeps a protected tab loaded: %o',
+    async (protection) => {
+      const tab = setup();
+      Object.assign(tab, protection, { title: 'Real page title' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(tab.discarded).toBe(false);
+    },
+  );
+
   it('leaves a tab alone while it still has no address', async () => {
     const tab = setup();
     tab.url = '';

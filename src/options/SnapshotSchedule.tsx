@@ -21,8 +21,7 @@ export function SnapshotSchedule({ settings, updatePrefs }: SnapshotScheduleProp
       <h2 className={styles.subTitle}>Automatic Snapshots</h2>
       <div className={styles.snapControlsRow}>
         <SettingSwitch
-          name="Save snapshots automatically"
-          label="Keep the 7 newest automatic snapshots on this computer"
+          label="Save snapshots automatically (the 7 newest are kept)"
           checked={scheduleEnabled}
           onToggle={() => updatePrefs({ snapshots: { scheduleEnabled: !scheduleEnabled } })}
         />

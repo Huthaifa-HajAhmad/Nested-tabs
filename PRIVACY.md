@@ -16,7 +16,7 @@ The browser gives the extension the title, address, icon and state of your open 
 | :--- | :--- | :--- |
 | Settings, grouping rules and grouping counts per site | Extension storage | Until you change them or remove the extension |
 | The tree with titles and addresses of open tabs, snapshots and Undo steps | The extension's own database | Older Undo steps and automatic snapshots are replaced by newer ones |
-| Folders of windows you closed | The extension's own database | 7 days |
+| Folders of windows you closed | The extension's own database | 7 days, at most 10 windows |
 | Session diagnostics: command names, times and error codes, without titles or addresses | Memory only | Until the browser closes |
 
 Removing the extension deletes all of it. Export the snapshots you want to keep first.

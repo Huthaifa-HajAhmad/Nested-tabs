@@ -49,13 +49,11 @@ export function SnapshotImport({ transfer }: SnapshotImportProps) {
             }}
           />
           <SettingSwitch
-            name="Import bundled grouping rules"
             label="Import bundled rules"
             checked={transfer.importRulesOnImport}
             onToggle={transfer.toggleImportRulesOnImport}
           />
           <SettingSwitch
-            name="Import settings"
             label="Replace my settings"
             checked={transfer.importSettingsOnImport}
             onToggle={transfer.toggleImportSettingsOnImport}

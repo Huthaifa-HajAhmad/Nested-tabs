@@ -897,7 +897,7 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
       await optionsPage.getByRole('tab', { name: /snapshots/i }).click();
 
-      await optionsPage.getByRole('switch', { name: /scrub url query parameters/i }).click();
+      await optionsPage.getByRole('switch', { name: /scrub query params/i }).click();
       await optionsPage.getByLabel(/snapshot label/i).fill('Q4 Clean');
       await optionsPage.getByRole('button', { name: /export current workspace json/i }).click();
 

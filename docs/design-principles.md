@@ -16,7 +16,7 @@ Use this page when two good things compete, for example speed against safety. It
 | :--- | :--- | :--- |
 | Installing or updating moves nothing. | The first start projects an empty saved tree onto the tab strip and reorders existing tabs. | `tests/e2e/data-safety.spec.ts` |
 | Browser IDs are temporary. Window, tab and group numbers change after a browser restart. Saved data uses `nodeId`. | Undo stores a window number, and after a restart it changes a different window. | `tests/e2e/data-safety.spec.ts`, `tests/unit/undo-after-restart.test.ts` |
-| A failed save is reported as a failure. | "Snapshot saved" appears although the database write failed. | Unit tests with a failing storage driver |
+| A failed save is reported: to the user after a command that saves, and in Session Diagnostics for background saves. | "Snapshot saved" appears although the database write failed. | Unit tests with a failing storage driver |
 | Restore only adds windows. | Restoring closes or fills the windows the user is working in. | `tests/e2e/data-safety.spec.ts` |
 | One user action changes only what it names. | Closing a branch in one window clears folders in another window. | Unit tests with two windows |
 | Shared groups, Split Views, pinned tabs and tabs the user just moved by hand are left alone. | Smart Auto moves a tab back that the user dragged out of a group. | Unit tests, eval suite and review |

@@ -17,12 +17,21 @@ interface SnapshotListProps {
   onExportSnapshot: (snapshotId: string) => Promise<void>;
 }
 
+function formatDate(createdAt: number): string {
+  return new Date(createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function SnapshotRow({
   snapshot,
   name,
+  buttonName,
   recovery,
   onExportSnapshot,
-}: Omit<SnapshotListProps, 'snapshots'> & { snapshot: RecoverySnapshotMeta; name: string }) {
+}: Omit<SnapshotListProps, 'snapshots'> & {
+  snapshot: RecoverySnapshotMeta;
+  name: string;
+  buttonName: string;
+}) {
   const isBusy = recovery.busySnapshotId !== null;
   return (
     <div className={`${styles.keepOpenRow} ${styles.snapshotRow}`}>
@@ -30,12 +39,7 @@ function SnapshotRow({
         <strong>{name}</strong>
         <span className={styles.phaseTag}>{REASON_LABELS[snapshot.reason]}</span>
         {snapshot.scrubbedQueryParams && <span className={styles.badgeOk}>Scrubbed</span>}
-        <span className={styles.subtitle}>
-          {new Date(snapshot.createdAt).toLocaleString(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          })}
-        </span>
+        <span className={styles.subtitle}>{formatDate(snapshot.createdAt)}</span>
         <span className={styles.subtitle}>
           {snapshot.tabCount} tabs · {snapshot.folderCount} folders
         </span>
@@ -44,7 +48,7 @@ function SnapshotRow({
         <button
           type="button"
           className={styles.smallBtn}
-          aria-label={`Restore ${name}`}
+          aria-label={`Restore ${buttonName}`}
           disabled={isBusy}
           onClick={() => void recovery.askRestore(snapshot.id)}
         >
@@ -53,7 +57,7 @@ function SnapshotRow({
         <button
           type="button"
           className={styles.smallBtn}
-          aria-label={`Export ${name} JSON`}
+          aria-label={`Export ${buttonName} JSON`}
           onClick={() => void onExportSnapshot(snapshot.id)}
         >
           Export
@@ -61,7 +65,7 @@ function SnapshotRow({
         <button
           type="button"
           className={styles.smallBtn}
-          aria-label={`Delete ${name}`}
+          aria-label={`Delete ${buttonName}`}
           disabled={isBusy}
           onClick={() => void recovery.dismiss(snapshot.id)}
         >
@@ -74,6 +78,10 @@ function SnapshotRow({
 }
 
 export function SnapshotList({ snapshots, ...rowProps }: SnapshotListProps) {
+  const names = snapshots.map((snapshot, idx) => snapshot.label || `Snapshot ${idx + 1}`);
+  /** Snapshots can share a name. The date then tells their buttons apart in a screen reader. */
+  const buttonNameOf = (name: string, createdAt: number) =>
+    names.filter((n) => n === name).length > 1 ? `${name}, ${formatDate(createdAt)}` : name;
   return (
     <div className={styles.subSection}>
       <h2 className={styles.subTitle}>Saved Snapshots</h2>
@@ -85,7 +93,8 @@ export function SnapshotList({ snapshots, ...rowProps }: SnapshotListProps) {
             <SnapshotRow
               key={snapshot.id}
               snapshot={snapshot}
-              name={snapshot.label || `Snapshot ${idx + 1}`}
+              name={names[idx]!}
+              buttonName={buttonNameOf(names[idx]!, snapshot.createdAt)}
               {...rowProps}
             />
           ))}

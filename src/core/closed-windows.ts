@@ -35,15 +35,20 @@ export function pruneClosedWindows(
     .slice(0, MAX_CLOSED_WINDOWS);
 }
 
+export function collectRecordNodeIds(record: PersistedWorkspaceSnapshot): string[] {
+  const walk = (nodes: PersistedNodeRecord[]): string[] =>
+    nodes.flatMap((n) => [n.nodeId, ...walk(n.children)]);
+  return record.windows.flatMap((w) => [
+    ...w.groups.flatMap((g) => [g.nodeId, ...walk(g.children)]),
+    ...walk(w.ungrouped),
+  ]);
+}
+
 export function recordSharesNode(
   record: PersistedWorkspaceSnapshot,
   nodeIds: ReadonlySet<string>,
 ): boolean {
-  const walk = (nodes: PersistedNodeRecord[]): boolean =>
-    nodes.some((n) => nodeIds.has(n.nodeId) || walk(n.children));
-  return record.windows.some(
-    (w) => w.groups.some((g) => nodeIds.has(g.nodeId) || walk(g.children)) || walk(w.ungrouped),
-  );
+  return collectRecordNodeIds(record).some((id) => nodeIds.has(id));
 }
 
 export function findReopenedWindow(

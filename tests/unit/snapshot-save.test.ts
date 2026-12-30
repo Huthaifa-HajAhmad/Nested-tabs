@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_DIAGNOSTICS_KEY } from '../../src/core/protocol';
 import { createFakeBrowser, createMemoryDriver, startController } from './helpers/fake-browser';
 
 async function startWithOneTab() {
@@ -6,7 +7,7 @@ async function startWithOneTab() {
   browser.addTab({ id: 1, url: 'https://a.test/', active: true });
   const memory = createMemoryDriver();
   const controller = await startController(browser, memory);
-  return { memory, controller };
+  return { browser, memory, controller };
 }
 
 describe('saving and deleting snapshots', () => {
@@ -32,5 +33,30 @@ describe('saving and deleting snapshots', () => {
     const res = await controller.executeCommand({ type: 'dismissRecoverySnapshot', snapshotId });
 
     expect(res).toMatchObject({ ok: false, error: { code: 'STORAGE_WRITE_FAILED' } });
+  });
+});
+
+describe('saving in the background', () => {
+  it.each([
+    ['the tree', 'putLatest'],
+    ['the Undo history', 'putUndoJournal'],
+  ] as const)('lists a failed save of %s in the diagnostics', async (_what, method) => {
+    const { browser, memory, controller } = await startWithOneTab();
+    memory.driver[method] = async () => {
+      throw new Error('QuotaExceededError');
+    };
+
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, title: 'New' });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(browser.session.get(SESSION_DIAGNOSTICS_KEY)).toMatchObject({
+      records: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'sw.storage',
+          outcome: 'error',
+          errorCode: 'STORAGE_WRITE_FAILED',
+        }),
+      ]),
+    });
   });
 });

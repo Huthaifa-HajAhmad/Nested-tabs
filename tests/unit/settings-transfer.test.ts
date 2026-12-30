@@ -37,3 +37,21 @@ it.each([
   expect(result.ok).toBe(true);
   expect(target.getState().preferences.snapshots.scheduleEnabled).toBe(scheduled);
 });
+
+it('keeps the local keep-open list when a file contains one from another browser', async () => {
+  const bundle = JSON.parse(await exportChangedSettings());
+  bundle.preferences.focus.keepOpenGroupIds = ['foreign'];
+  const target = await startWithTab();
+  await target.executeCommand({
+    type: 'updatePreferences',
+    patch: { focus: { keepOpenGroupIds: ['mine'] } },
+  });
+
+  await target.executeCommand({
+    type: 'importSnapshotJson',
+    json: JSON.stringify(bundle),
+    importPreferences: true,
+  });
+
+  expect(target.getState().preferences.focus.keepOpenGroupIds).toEqual(['mine']);
+});

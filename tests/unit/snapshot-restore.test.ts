@@ -156,6 +156,22 @@ describe('restoring a snapshot', () => {
     expect(memory.recovery.has('saved')).toBe(true);
   });
 
+  it.each(['groupTabs', 'updateTabGroupMeta'] as const)(
+    'keeps the snapshot and reports it when %s fails',
+    async (method) => {
+      const { browser, memory, restore } = await setup([FIRST_WINDOW], 'ambiguous_restart');
+      browser.adapter[method] = async () => {
+        throw new Error('Browser refused.');
+      };
+
+      expect(await restore()).toMatchObject({
+        ok: false,
+        error: { code: 'PARTIAL_RESTORE_FAILED' },
+      });
+      expect(memory.recovery.has('saved')).toBe(true);
+    },
+  );
+
   it('leaves no empty window behind when no tab can be opened', async () => {
     const { browser, restore } = await setup([SECOND_WINDOW]);
     browser.failingUrls.add('https://second.test/');

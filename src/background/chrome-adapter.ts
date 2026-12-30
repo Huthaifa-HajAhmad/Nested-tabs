@@ -66,7 +66,8 @@ function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
     windowId: tab.windowId,
     index: tab.index,
     title: tab.title ?? '',
-    url: tab.url ?? tab.pendingUrl ?? '',
+    // The address is empty, not missing, while a tab still loads its first page.
+    url: tab.url || tab.pendingUrl || '',
     pinned: Boolean(tab.pinned),
     active: Boolean(tab.active),
     groupId: typeof tab.groupId === 'number' ? tab.groupId : -1,

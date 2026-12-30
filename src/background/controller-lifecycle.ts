@@ -19,7 +19,6 @@ import {
   SESSION_TAB_ACTIVITY_KEY,
   type WorkspaceCommand,
 } from '../core/protocol';
-import { splitIntoWindowRecords } from '../core/closed-windows';
 import {
   computeSnapshotCounts,
   persistedSnapshotHasStructure,
@@ -191,6 +190,7 @@ export function createControllerLifecycle(
 
           if (hasLiveBindingHit) {
             hydrateOutcome = 'warm';
+            await closedWindows.rememberClosedWhileStopped(latestDurable, tabs);
             // Tier 1: Warm 30s SW wakeup — restore exact folders & nesting via live bindings
             const warmPrev = buildWarmSnapshots(latestDurable, ctx.data.bindings, {
               tabs,
@@ -255,9 +255,7 @@ export function createControllerLifecycle(
               ctx.persistSessionSummary(),
             ]);
             await ctx.saveDurableNow();
-            await closedWindows.remember(
-              splitIntoWindowRecords(latestDurable, recovered.unmatchedWindowIndexes),
-            );
+            await closedWindows.rememberUnmatched(latestDurable, recovered);
             if (
               (ctx.data.pendingFocusAllWindows || ctx.data.pendingFocusWindowIds.size > 0) &&
               ctx.data.state.preferences.focus.enabled

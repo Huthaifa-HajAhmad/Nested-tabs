@@ -1,12 +1,7 @@
 import * as v from 'valibot';
 import { TabGroupColorSchema } from './schemas';
 import { ungroupedSectionNodeId } from './url-policy';
-import type {
-  TabGroupColor,
-  TreeNode,
-  UndoSummary,
-  WindowTreeSnapshot,
-} from './types';
+import type { TabGroupColor, TreeNode, UndoSummary, WindowTreeSnapshot } from './types';
 
 export const MAX_UNDO_ENTRIES = 100;
 export const UNDO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -135,10 +130,7 @@ export function captureUndoCheckpoint(
   };
 }
 
-export function pruneUndoJournal(
-  journal: PersistedUndoJournal,
-  now: number,
-): PersistedUndoJournal {
+export function pruneUndoJournal(journal: PersistedUndoJournal, now: number): PersistedUndoJournal {
   const cutoff = now - UNDO_TTL_MS;
   const undoStack = journal.undoStack
     .filter((entry) => entry.createdAt >= cutoff)
@@ -197,10 +189,7 @@ export function popRedoEntry(
   };
 }
 
-export function summarizeUndoJournal(
-  journal: PersistedUndoJournal,
-  now: number,
-): UndoSummary {
+export function summarizeUndoJournal(journal: PersistedUndoJournal, now: number): UndoSummary {
   const pruned = pruneUndoJournal(journal, now);
   const topUndo = pruned.undoStack.at(-1);
   const topRedo = pruned.redoStack.at(-1);
@@ -223,7 +212,13 @@ export function undoCheckpointsStructurallyEqual(
   const norm = (cp: UndoWorkspaceCheckpoint) =>
     cp.windows.map((w) => [
       w.windowId,
-      w.groups.map((g) => [g.nodeId, g.chromeGroupId, g.title, g.color, serializeStructureNodes(g.children)]),
+      w.groups.map((g) => [
+        g.nodeId,
+        g.chromeGroupId,
+        g.title,
+        g.color,
+        serializeStructureNodes(g.children),
+      ]),
       serializeStructureNodes(w.ungrouped),
     ]);
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
@@ -254,37 +249,42 @@ function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
 }
 
 /**
- * Window IDs change when the browser restarts, but node IDs do not. This finds the live window
- * for every window ID in the given checkpoints. A window ID without an entry is closed.
+ * A window with the same ID wins when it shares a node, because the user may have dragged most of
+ * its tabs elsewhere. Otherwise the window that shares the most nodes wins.
+ */
+function findLiveWindow(
+  saved: UndoWindowStateRecord,
+  free: UndoWindowStateRecord[],
+): UndoWindowStateRecord | undefined {
+  const nodeIds = new Set(collectCheckpointNodeIds(saved));
+  const ranked = free
+    .map((live) => ({
+      live,
+      hits: collectCheckpointNodeIds(live).filter((id) => nodeIds.has(id)).length,
+      sameId: live.windowId === saved.windowId ? 1 : 0,
+    }))
+    .filter(({ hits }) => hits > 0);
+  return ranked.sort((x, y) => y.sameId - x.sameId || y.hits - x.hits)[0]?.live;
+}
+
+/**
+ * Window IDs change when the browser restarts, and an old ID can then belong to another window.
+ * Node IDs stay the same, so they decide which live window a saved window is. A window ID without
+ * an entry is closed. Give the checkpoint that is closest to the present state first.
  */
 export function mapCheckpointWindows(
   checkpoints: UndoWorkspaceCheckpoint[],
   liveWindows: UndoWorkspaceCheckpoint['windows'],
 ): Map<number, number> {
   const mapped = new Map<number, number>();
-  const taken = new Set<number>();
-  const claim = (oldId: number, liveId: number) => {
-    mapped.set(oldId, liveId);
-    taken.add(liveId);
-  };
-  const saved = checkpoints.flatMap((cp) => cp.windows);
-  for (const win of saved) {
-    if (liveWindows.some((w) => w.windowId === win.windowId)) claim(win.windowId, win.windowId);
-  }
-  for (const win of saved) {
-    if (mapped.has(win.windowId)) continue;
-    const nodeIds = new Set(collectCheckpointNodeIds(win));
-    let bestId: number | undefined;
-    let bestHits = 0;
-    for (const live of liveWindows) {
-      if (taken.has(live.windowId)) continue;
-      const hits = collectCheckpointNodeIds(live).filter((id) => nodeIds.has(id)).length;
-      if (hits > bestHits) {
-        bestId = live.windowId;
-        bestHits = hits;
-      }
-    }
-    if (bestId !== undefined) claim(win.windowId, bestId);
+  for (const saved of checkpoints.flatMap((cp) => cp.windows)) {
+    if (mapped.has(saved.windowId)) continue;
+    const taken = new Set(mapped.values());
+    const live = findLiveWindow(
+      saved,
+      liveWindows.filter((w) => !taken.has(w.windowId)),
+    );
+    if (live) mapped.set(saved.windowId, live.windowId);
   }
   return mapped;
 }

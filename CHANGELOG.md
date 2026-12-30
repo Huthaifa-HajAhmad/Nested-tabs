@@ -8,11 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Chro
 ### Added
 - **Restore choice:** open the saved windows with all tabs, or only the tabs that are not open now.
 - **Automatic snapshots** every 6, 12, 24 or 168 hours. The seven newest are kept, and so is the copy saved at installation.
-- **Group new tabs** (off by default): a new tab without a group gets its own group.
+- **Group new tabs** (off by default): a new tab joins the group used last in its window.
 - **Settings in exported files:** exporting and importing settings are separate choices.
 - **Welcome page** after installation, and the suggested shortcut `Alt+Shift+N`.
 - **Microsoft Edge tests** (`npm run test:e2e:edge`) and tests that restart the whole browser.
-- Privacy, security and contributing documents, project goals and design principles.
+- MIT license, privacy, security and contributing documents, project goals and design principles.
 - Lint limits for file length and complexity (`eslint-size-limits.mjs`).
 
 ### Changed
@@ -25,10 +25,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Chro
 - Installing no longer moves existing tabs.
 - Undo and Redo work after a browser restart and do not change other windows. Undo no longer gives two groups the same identity.
 - Restoring a snapshot keeps windows, pinned tabs, groups and folders, skips pages the browser blocks, and unloads background tabs.
-- Folders of a closed window return when the window is reopened within 7 days.
+- Folders of a closed window return when the window is reopened within 7 days. Other open windows with the same pages stay as they are.
 - Folders stay with tabs and groups that changed while the background worker was stopped.
 - Closing a branch no longer clears folders in other windows.
-- A snapshot that could not be saved or deleted is reported as an error.
+- A snapshot that could not be saved or deleted is reported as an error. Failed background saves are listed in Session Diagnostics.
 - New groups are created in the window of their tabs, and rules find nested folders.
 - Moving tabs between windows updates locks and suggestions. A failed move creates the source group again.
 

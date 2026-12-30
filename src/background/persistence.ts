@@ -40,6 +40,8 @@ export interface WorkspacePersistenceDriver {
 }
 
 export interface WorkspacePersistence {
+  /** Called when a write fails, also for saves that no user command is waiting for. */
+  onWriteFailed?: () => void;
   loadLatest(): Promise<PersistedWorkspaceSnapshot | null>;
   saveLatest(snapshot: PersistedWorkspaceSnapshot): Promise<void>;
   listRecoveryMetas(): Promise<RecoverySnapshotMeta[]>;
@@ -110,6 +112,7 @@ export function createWorkspacePersistence(
         await driver.putLatest(snapshot);
       } catch (err) {
         console.warn('[nested-tabs] Failed to save durable snapshot:', err);
+        this.onWriteFailed?.();
       }
     },
 
@@ -145,6 +148,7 @@ export function createWorkspacePersistence(
         return all.map((x) => x.meta);
       } catch (err) {
         console.warn('[nested-tabs] Failed to save recovery snapshot:', err);
+        this.onWriteFailed?.();
         return this.listRecoveryMetas();
       }
     },
@@ -154,6 +158,7 @@ export function createWorkspacePersistence(
         await driver.deleteRecovery(id);
       } catch (err) {
         console.warn('[nested-tabs] Failed to delete recovery snapshot:', err);
+        this.onWriteFailed?.();
       }
       return this.listRecoveryMetas();
     },
@@ -173,6 +178,7 @@ export function createWorkspacePersistence(
         await driver.putUndoJournal(journal);
       } catch (err) {
         console.warn('[nested-tabs] Failed to save undo journal:', err);
+        this.onWriteFailed?.();
       }
     },
 
@@ -190,6 +196,7 @@ export function createWorkspacePersistence(
         await driver.putClosedWindows?.(records);
       } catch (err) {
         console.warn('[nested-tabs] Failed to save closed windows:', err);
+        this.onWriteFailed?.();
       }
     },
   };

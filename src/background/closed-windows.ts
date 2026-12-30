@@ -1,4 +1,11 @@
-import { findReopenedWindow, pruneClosedWindows, recordSharesNode } from '../core/closed-windows';
+import * as v from 'valibot';
+import {
+  collectRecordNodeIds,
+  findReopenedWindow,
+  pruneClosedWindows,
+  recordSharesNode,
+  splitIntoWindowRecords,
+} from '../core/closed-windows';
 import {
   persistedSnapshotHasStructure,
   type PersistedWorkspaceSnapshot,
@@ -13,6 +20,9 @@ import type {
 } from '../core/types';
 import type { ControllerContext } from './controller-context';
 import { collectLiveNodeIds, collectWindowTabIds } from './workspace-projection';
+
+const SESSION_OTHER_WINDOWS_KEY = 'nt_other_windows_v1';
+const WindowIdsSchema = v.array(v.number());
 
 export interface LiveBrowserView {
   windows: Array<{ id: number; focused: boolean }>;
@@ -33,23 +43,37 @@ function hasVirtualStructure(win: WindowTreeSnapshot | undefined): boolean {
  */
 export function createClosedWindows(ctx: ControllerContext) {
   let records: PersistedWorkspaceSnapshot[] = [];
+  /** Windows that were open when another one closed. They cannot be the closed one. */
+  let otherWindowIds = new Set<number>();
 
   async function load(): Promise<void> {
     if (!ctx.persistence) return;
     records = pruneClosedWindows(await ctx.persistence.loadClosedWindows(), ctx.adapter.now());
+    const saved = await ctx.adapter.getSessionStorage(SESSION_OTHER_WINDOWS_KEY);
+    otherWindowIds = new Set(v.is(WindowIdsSchema, saved) ? saved : []);
   }
 
-  async function remember(closed: PersistedWorkspaceSnapshot[]): Promise<void> {
+  async function remember(
+    closed: PersistedWorkspaceSnapshot[],
+    openWindowIds: number[],
+  ): Promise<void> {
     const useful = closed.filter(persistedSnapshotHasStructure);
     if (useful.length === 0) return;
-    records = pruneClosedWindows([...useful, ...records], ctx.adapter.now());
-    await ctx.persistence?.saveClosedWindows(records);
+    const nodeIds = new Set(useful.flatMap(collectRecordNodeIds));
+    const older = records.filter((r) => !recordSharesNode(r, nodeIds));
+    records = pruneClosedWindows([...useful, ...older], ctx.adapter.now());
+    for (const id of openWindowIds) otherWindowIds.add(id);
+    await Promise.all([
+      ctx.persistence?.saveClosedWindows(records),
+      ctx.adapter.setSessionStorage(SESSION_OTHER_WINDOWS_KEY, [...otherWindowIds]),
+    ]);
   }
 
   async function rememberMissingWindows(live: LiveBrowserView): Promise<void> {
     const liveWindowIds = new Set(live.windows.map((w) => w.id));
     const liveTabIds = new Set(live.tabs.map((t) => t.id));
-    const closed = ctx.data.state.windows.filter(
+    const known = ctx.data.state.windows;
+    const closed = known.filter(
       (w) =>
         !liveWindowIds.has(w.windowId) &&
         // A window also disappears when its tabs move elsewhere. Those tabs are not closed.
@@ -59,6 +83,37 @@ export function createClosedWindows(ctx: ControllerContext) {
       closed.map((w) =>
         serializeWorkspaceForPersistence([w], ctx.data.collapsedNodeIds, ctx.adapter.now()),
       ),
+      known.map((w) => w.windowId).filter((id) => liveWindowIds.has(id)),
+    );
+  }
+
+  /** After the browser started the worker again: finds windows that closed in the meantime. */
+  async function rememberClosedWhileStopped(
+    saved: PersistedWorkspaceSnapshot,
+    tabs: ChromeTabSnapshot[],
+  ): Promise<void> {
+    const { tabToNodeId } = ctx.data.bindings;
+    const knownTabs = tabs.filter((t) => tabToNodeId[String(t.id)] !== undefined);
+    const openNodeIds = new Set(knownTabs.map((t) => tabToNodeId[String(t.id)]!));
+    await remember(
+      splitIntoWindowRecords(saved, [...saved.windows.keys()]).filter(
+        (r) => !recordSharesNode(r, openNodeIds),
+      ),
+      knownTabs.map((t) => t.windowId),
+    );
+  }
+
+  /** After a browser restart: keeps saved windows that no open window matched. */
+  async function rememberUnmatched(
+    saved: PersistedWorkspaceSnapshot,
+    recovered: { windows: WindowTreeSnapshot[]; unmatchedWindowIndexes: number[] },
+  ): Promise<void> {
+    const matched = recovered.windows.filter((w) =>
+      recordSharesNode(saved, collectLiveNodeIds([w])),
+    );
+    await remember(
+      splitIntoWindowRecords(saved, recovered.unmatchedWindowIndexes),
+      matched.map((w) => w.windowId),
     );
   }
 
@@ -71,7 +126,7 @@ export function createClosedWindows(ctx: ControllerContext) {
     const next = new Map(previous.map((w) => [w.windowId, w]));
     let changed = false;
     for (const win of live.windows) {
-      if (hasVirtualStructure(next.get(win.id))) continue;
+      if (otherWindowIds.has(win.id) || hasVirtualStructure(next.get(win.id))) continue;
       const usedNodeIds = collectLiveNodeIds([...next.values()]);
       const free = records.filter((r) => !recordSharesNode(r, usedNodeIds));
       const tabs = live.tabs.filter((t) => t.windowId === win.id);
@@ -117,8 +172,9 @@ export function createClosedWindows(ctx: ControllerContext) {
 
   return {
     load,
-    remember,
     rememberMissingWindows,
+    rememberClosedWhileStopped,
+    rememberUnmatched,
     reattach,
     hasRecords: () => records.length > 0,
   };

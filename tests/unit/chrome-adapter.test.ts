@@ -18,6 +18,15 @@ describe('createChromePlatformAdapter', () => {
     });
   });
 
+  it('uses the pending address of a tab that has not loaded yet', async () => {
+    const loading = { id: 1, windowId: 1, index: 0, url: '', pendingUrl: 'https://example.test/' };
+    vi.stubGlobal('chrome', { tabs: { query: vi.fn().mockResolvedValue([loading]) } });
+
+    const [tab] = await createChromePlatformAdapter().getTabs();
+
+    expect(tab!.url).toBe('https://example.test/');
+  });
+
   it('adds tabs to an existing group without asking for a window', async () => {
     const group = vi.fn().mockResolvedValue(9);
     vi.stubGlobal('chrome', { tabs: { group } });

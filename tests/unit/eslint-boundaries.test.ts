@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 const cwd = process.cwd();
 const eslint = new ESLint({ cwd });
+/** The first test loads the whole TypeScript project, which is slow on a busy computer. */
+const LINT_TIMEOUT_MS = 60_000;
 
 async function lintSnippet(code: string, filePath: string) {
   const [result] = await eslint.lintText(code, { filePath });
@@ -33,7 +35,7 @@ describe('ESLint architectural, hooks, and chrome global boundaries', () => {
     expect(restrictedImports.length).toBeGreaterThanOrEqual(4);
     expect(msgs.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);
     expect(msgs.some((m) => m.ruleId === 'no-restricted-globals')).toBe(true);
-  }, 15_000);
+  }, LINT_TIMEOUT_MS);
 
   it('blocks background/node imports and chrome/globalThis.chrome/window.chrome/self.chrome in UI modules', async () => {
     for (const filePath of ['src/popup/main.tsx', 'src/options/main.tsx', 'src/ui/density.ts']) {
@@ -58,7 +60,7 @@ describe('ESLint architectural, hooks, and chrome global boundaries', () => {
       const restrictedProps = msgs.filter((m) => m.ruleId === 'no-restricted-properties');
       expect(restrictedProps.length).toBeGreaterThanOrEqual(3);
     }
-  }, 15_000);
+  }, LINT_TIMEOUT_MS);
 
   it('blocks UI/node imports, dynamic import(), and non-exempt chrome access in Service Worker modules', async () => {
     const msgs = await lintSnippet(
