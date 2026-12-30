@@ -42,7 +42,7 @@ interface PersistedGroupRecord {
   children: PersistedNodeRecord[];
 }
 
-interface PersistedWindowRecord {
+export interface PersistedWindowRecord {
   pinnedUrls: string[];
   groups: PersistedGroupRecord[];
   ungrouped: PersistedNodeRecord[];
@@ -230,6 +230,14 @@ function collectPersistedTabs(nodes: PersistedNodeRecord[]): PersistedTabRecord[
   return tabs;
 }
 
+export function collectPersistedWindowUrls(win: PersistedWindowRecord): string[] {
+  return [
+    ...win.pinnedUrls,
+    ...win.groups.flatMap((g) => collectPersistedUrls(g.children)),
+    ...collectPersistedUrls(win.ungrouped),
+  ];
+}
+
 function countPersistedItems(nodes: PersistedNodeRecord[]): number {
   let count = 0;
   for (const node of nodes) {
@@ -238,7 +246,7 @@ function countPersistedItems(nodes: PersistedNodeRecord[]): number {
   return count;
 }
 
-function urlOverlapScore(a: string[], b: string[]): number {
+export function urlOverlapScore(a: string[], b: string[]): number {
   const counts = new Map<string, number>();
   for (const u of a) counts.set(u, (counts.get(u) ?? 0) + 1);
   let score = 0;
@@ -391,6 +399,8 @@ export function recoverWorkspaceAfterRestart(input: {
   collapsedNodeIds: Set<string>;
   ambiguous: boolean;
   unmatchedCount: number;
+  /** Positions in `persisted.windows` that no live window matched. */
+  unmatchedWindowIndexes: number[];
 } {
   const makeId = (fallback: () => string): string =>
     input.createId
@@ -415,11 +425,7 @@ export function recoverWorkspaceAfterRestart(input: {
 
     input.persisted.windows.forEach((pw, idx) => {
       if (usedPersistedWindows.has(idx)) return;
-      const pwUrls = [
-        ...pw.pinnedUrls,
-        ...pw.groups.flatMap((g) => collectPersistedUrls(g.children)),
-        ...collectPersistedUrls(pw.ungrouped),
-      ];
+      const pwUrls = collectPersistedWindowUrls(pw);
       const urlHits = urlOverlapScore(pwUrls, liveUrlList);
       const namedGroupHits = pw.groups.filter(
         (pg) =>
@@ -583,8 +589,10 @@ export function recoverWorkspaceAfterRestart(input: {
     };
   });
 
+  const unmatchedWindowIndexes: number[] = [];
   input.persisted.windows.forEach((pw, idx) => {
     if (usedPersistedWindows.has(idx)) return;
+    unmatchedWindowIndexes.push(idx);
     for (const pg of pw.groups) {
       unmatchedCount += countPersistedItems(pg.children);
     }
@@ -597,5 +605,6 @@ export function recoverWorkspaceAfterRestart(input: {
     collapsedNodeIds: recoveredCollapsed,
     ambiguous,
     unmatchedCount,
+    unmatchedWindowIndexes,
   };
 }

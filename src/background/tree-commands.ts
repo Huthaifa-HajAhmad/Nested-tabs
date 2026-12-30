@@ -1,4 +1,3 @@
-import { recordExplicitUserAffinity } from '../core/grouping-intelligence';
 import { type CommandOutcome, type WorkspaceCommand } from '../core/protocol';
 import {
   closeSubtreeInWindow,
@@ -8,26 +7,34 @@ import {
   moveNodeInWindow,
   outdentNodeInWindow,
   renameFolderInWindow,
-  transferNodeAcrossWindows,
 } from '../core/tree';
-import { type TabNode, type TreeMutationResult, type TreeNode } from '../core/types';
+import { type TreeMutationResult } from '../core/types';
 import { ungroupedSectionNodeId } from '../core/url-policy';
 import { type ControllerContext } from './controller-context';
+import { createCrossWindowMove } from './cross-window-move';
+import { captureMovedTabs, createManualMoveEffects } from './manual-move-effects';
 import {
-  collectTabNodesInSubtree,
-  findEnclosingGroupInWindow,
-  findNodeInWindow,
   updateNodeCollapsed,
   type WorkspaceProjection,
 } from './workspace-projection';
 import { type WorkspaceReconcile } from './workspace-reconcile';
 import { type HistoryCommands } from './history-commands';
+
 export function createTreeCommands(
   ctx: ControllerContext,
   projection: WorkspaceProjection,
   reconcile: WorkspaceReconcile,
   history: HistoryCommands,
 ) {
+  const applyManualMoveEffects = createManualMoveEffects(ctx, reconcile);
+  const moveAcrossWindows = createCrossWindowMove(
+    ctx,
+    projection,
+    reconcile,
+    history,
+    applyManualMoveEffects,
+  );
+
   async function commitWindowMutation(
     result: TreeMutationResult,
     syncGroupMembership = true,
@@ -257,18 +264,7 @@ export function createTreeCommands(
       };
     }
     return history.runUndoable('Move item', async () => {
-      const preMovedNode = findNodeInWindow(win, command.nodeId);
-      const movedTabNodes: TabNode[] = [];
-      if (preMovedNode) {
-        if (command.moveMode === 'node-only') {
-          if (preMovedNode.kind === 'tab') movedTabNodes.push(preMovedNode);
-        } else {
-          collectTabNodesInSubtree(preMovedNode, movedTabNodes);
-        }
-      }
-      const srcGroupIdByTabNodeId = new Map<string, string | undefined>(
-        movedTabNodes.map((tn) => [tn.nodeId, findEnclosingGroupInWindow(win, tn.nodeId)?.nodeId]),
-      );
+      const moved = captureMovedTabs(win, command.nodeId, command.moveMode);
       const out = await commitWindowMutation(
         moveNodeInWindow(win, {
           nodeId: command.nodeId,
@@ -277,84 +273,7 @@ export function createTreeCommands(
           ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
         }),
       );
-      if (out.ok) {
-        const destWin = ctx.data.state.windows.find((w) => w.windowId === win.windowId);
-        const destGroup =
-          command.targetParentId && destWin
-            ? findEnclosingGroupInWindow(destWin, command.targetParentId)
-            : undefined;
-        const isMovingToUngrouped = !destGroup;
-        if (isMovingToUngrouped) {
-          let locksAdded = false;
-          for (const tabNode of movedTabNodes) {
-            if (!ctx.data.manualLockedNodeIds.has(tabNode.nodeId)) {
-              ctx.data.manualLockedNodeIds.add(tabNode.nodeId);
-              locksAdded = true;
-            }
-          }
-          if (locksAdded) {
-            const baseRev2 = ctx.data.state.revision;
-            ctx.data.state = {
-              ...ctx.data.state,
-              revision: baseRev2 + 1,
-              lockedTabNodeIds: Array.from(ctx.data.manualLockedNodeIds),
-              suggestions: reconcile.computeWorkspaceSuggestions(
-                ctx.data.state.windows,
-                ctx.data.state.preferences,
-                ctx.data.state.groupingRules ?? [],
-              ),
-              lastUpdatedAt: ctx.adapter.now(),
-            };
-            await Promise.all([ctx.persistManualLocks(), ctx.persistSessionSummary()]);
-            ctx.broadcastPatch(baseRev2);
-          }
-        } else if (movedTabNodes.length > 0 && destGroup) {
-          let hadLock = false;
-          for (const tabNode of movedTabNodes) {
-            if (ctx.data.manualLockedNodeIds.delete(tabNode.nodeId)) {
-              hadLock = true;
-            }
-          }
-          let recordedAffinity = false;
-          if (!destGroup.shared) {
-            for (const tabNode of movedTabNodes) {
-              if (srcGroupIdByTabNodeId.get(tabNode.nodeId) !== destGroup.nodeId) {
-                ctx.data.affinityRecords = recordExplicitUserAffinity(ctx.data.affinityRecords, {
-                  url: tabNode.url,
-                  groupTitle: destGroup.title,
-                  color: destGroup.color,
-                  accepted: true,
-                  now: ctx.adapter.now(),
-                });
-                recordedAffinity = true;
-              }
-            }
-            if (recordedAffinity) {
-              await ctx.persistAffinityRecords();
-            }
-          }
-          if (hadLock || recordedAffinity) {
-            const baseRev2 = ctx.data.state.revision;
-            ctx.data.state = {
-              ...ctx.data.state,
-              revision: baseRev2 + 1,
-              rulePromotions: reconcile.computePromotions(
-                ctx.data.state.groupingRules ?? [],
-                ctx.data.state.preferences,
-              ),
-              lockedTabNodeIds: Array.from(ctx.data.manualLockedNodeIds),
-              suggestions: reconcile.computeWorkspaceSuggestions(
-                ctx.data.state.windows,
-                ctx.data.state.preferences,
-                ctx.data.state.groupingRules ?? [],
-              ),
-              lastUpdatedAt: ctx.adapter.now(),
-            };
-            await Promise.all([ctx.persistManualLocks(), ctx.persistSessionSummary()]);
-            ctx.broadcastPatch(baseRev2);
-          }
-        }
-      }
+      if (out.ok) await applyManualMoveEffects(moved, win.windowId, command.targetParentId);
       return out;
     });
   }
@@ -362,198 +281,11 @@ export function createTreeCommands(
   async function handleMoveNodeAcrossWindows(
     command: Extract<WorkspaceCommand, { type: 'moveNodeAcrossWindows' }>,
   ): Promise<CommandOutcome> {
-    const sourceWin = projection.findWindowContainingNode(command.nodeId);
-    if (!sourceWin) {
-      return {
-        ok: false,
-        revision: ctx.data.state.revision,
-        error: { code: 'NODE_NOT_FOUND', message: `Unknown node: ${command.nodeId}` },
-      };
+    const source = projection.findWindowContainingNode(command.nodeId);
+    if (source && source.windowId !== command.targetWindowId) {
+      return moveAcrossWindows(command, source);
     }
-    const targetWin = ctx.data.state.windows.find((w) => w.windowId === command.targetWindowId);
-    if (!targetWin) {
-      return {
-        ok: false,
-        revision: ctx.data.state.revision,
-        error: {
-          code: 'WINDOW_NOT_FOUND',
-          message: `Unknown target window: ${command.targetWindowId}`,
-        },
-      };
-    }
-    if (sourceWin.windowId === targetWin.windowId) {
-      return history.runUndoable('Move item', () =>
-        commitWindowMutation(
-          moveNodeInWindow(sourceWin, {
-            nodeId: command.nodeId,
-            targetParentId: command.targetParentId,
-            ...(command.targetIndex !== undefined ? { targetIndex: command.targetIndex } : {}),
-            ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
-          }),
-        ),
-      );
-    }
-
-    const transfer = transferNodeAcrossWindows(sourceWin, targetWin, {
-      nodeId: command.nodeId,
-      targetParentId: command.targetParentId,
-      ...(command.targetIndex !== undefined ? { targetIndex: command.targetIndex } : {}),
-      ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
-    });
-    if (!transfer.ok) {
-      return { ok: false, revision: ctx.data.state.revision, error: transfer.error };
-    }
-
-    const sourceGroupNode = sourceWin.groups.find((g) => {
-      const walk = (nodes: TreeNode[]): boolean =>
-        nodes.some((n) => n.nodeId === command.nodeId || walk(n.children));
-      return walk(g.children);
-    });
-    const sourceLocGroupId = sourceGroupNode?.chromeGroupId ?? null;
-
-    return history.runUndoable('Move across windows', async () => {
-      if (transfer.movedTabIds.length > 0 && transfer.targetChromeGroupId !== null) {
-        const mutability = await projection.resolveGroupMutability(
-          transfer.targetChromeGroupId,
-          targetWin.groups.find((g) => g.chromeGroupId === transfer.targetChromeGroupId),
-        );
-        if (mutability === 'shared') {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: {
-              code: 'SHARED_GROUP',
-              message: 'Shared tab groups are read-only for automated moves.',
-            },
-          };
-        }
-        if (mutability === 'missing') {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: {
-              code: 'GROUP_NOT_FOUND',
-              message: `Tab group ${transfer.targetChromeGroupId} no longer exists.`,
-            },
-          };
-        }
-      }
-
-      if (transfer.movedTabIds.length > 0 && ctx.adapter.moveTabsToWindow) {
-        const moveWinRes = await ctx.runTabOp(() =>
-          ctx.adapter.moveTabsToWindow!(transfer.movedTabIds, targetWin.windowId),
-        );
-        if (!moveWinRes.ok) {
-          await reconcile.reconcileFromChromeLocked(undefined, false);
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: { code: moveWinRes.code, message: moveWinRes.message },
-          };
-        }
-      }
-
-      const projRes = await projection.syncPhysicalTabProjection(
-        transfer.targetWindow,
-        transfer.movedTabIds,
-        transfer.targetChromeGroupId,
-      );
-      if (!projRes.ok) {
-        let rolledBack = true;
-        let movedBackToSource = false;
-        if (transfer.movedTabIds.length > 0) {
-          if (!ctx.adapter.moveTabsToWindow) {
-            rolledBack = false;
-          } else {
-            const rbWin = await ctx.runTabOp(() =>
-              ctx.adapter.moveTabsToWindow!(transfer.movedTabIds, sourceWin.windowId),
-            );
-            if (!rbWin.ok) {
-              rolledBack = false;
-            } else {
-              movedBackToSource = true;
-              if (sourceLocGroupId !== null) {
-                if (!ctx.adapter.groupTabs) {
-                  rolledBack = false;
-                } else {
-                  const rbGrp = await ctx.runTabOp(() =>
-                    ctx.adapter.groupTabs!(transfer.movedTabIds, sourceLocGroupId),
-                  );
-                  if (!rbGrp.ok) rolledBack = false;
-                }
-              }
-            }
-          }
-        }
-        if (rolledBack) {
-          await reconcile.reconcileFromChromeLocked(undefined, false);
-        } else if (movedBackToSource) {
-          const fallbackSameWin = moveNodeInWindow(sourceWin, {
-            nodeId: command.nodeId,
-            targetParentId: null,
-            ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
-          });
-          await reconcile.reconcileFromChromeLocked(
-            fallbackSameWin.ok
-              ? ctx.data.state.windows.map((w) =>
-                  w.windowId === fallbackSameWin.window.windowId ? fallbackSameWin.window : w,
-                )
-              : undefined,
-            false,
-          );
-        } else {
-          const fallbackTransfer = transferNodeAcrossWindows(sourceWin, targetWin, {
-            nodeId: command.nodeId,
-            targetParentId: null,
-            ...(command.moveMode !== undefined ? { moveMode: command.moveMode } : {}),
-          });
-          await reconcile.reconcileFromChromeLocked(
-            fallbackTransfer.ok
-              ? ctx.data.state.windows.map((w) => {
-                  if (w.windowId === fallbackTransfer.sourceWindow.windowId) {
-                    return fallbackTransfer.sourceWindow;
-                  }
-                  if (w.windowId === fallbackTransfer.targetWindow.windowId) {
-                    return fallbackTransfer.targetWindow;
-                  }
-                  return w;
-                })
-              : undefined,
-            false,
-          );
-        }
-        return { ok: false, revision: ctx.data.state.revision, error: projRes.error };
-      }
-
-      const prunedSource =
-        transfer.movedTabIds.length > 0
-          ? await projection.pruneVanishedChromeGroups(transfer.sourceWindow)
-          : { window: transfer.sourceWindow, bindingsChanged: false };
-
-      let collapsedChanged = false;
-      for (const expandedId of transfer.expandedNodeIds) {
-        if (ctx.data.collapsedNodeIds.delete(expandedId)) collapsedChanged = true;
-      }
-
-      const baseRevision = ctx.data.state.revision;
-      const nextWindows = ctx.data.state.windows.map((w) => {
-        if (w.windowId === prunedSource.window.windowId) return prunedSource.window;
-        if (w.windowId === transfer.targetWindow.windowId) return transfer.targetWindow;
-        return w;
-      });
-      ctx.data.state = {
-        ...ctx.data.state,
-        revision: baseRevision + 1,
-        windows: nextWindows,
-        lastUpdatedAt: ctx.adapter.now(),
-      };
-      const writes: Promise<void>[] = [ctx.persistSessionSummary(), ctx.saveDurableNow()];
-      if (collapsedChanged) writes.push(ctx.persistCollapsed());
-      if (prunedSource.bindingsChanged) writes.push(ctx.persistBindings());
-      await Promise.all(writes);
-      ctx.broadcastPatch(baseRevision);
-      return { ok: true, revision: ctx.data.state.revision };
-    });
+    return handleMoveNodeToParent({ ...command, type: 'moveNodeToParent' });
   }
 
   async function handleCloseSubtree(

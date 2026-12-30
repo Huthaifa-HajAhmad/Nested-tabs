@@ -11,10 +11,12 @@ import {
   PersistedUndoJournalSchema,
   type PersistedUndoJournal,
 } from '../core/undo';
+import { ClosedWindowsSchema } from '../core/closed-windows';
 import type { RecoverySnapshotMeta } from '../core/types';
 
 export const MAX_RECOVERY_SNAPSHOTS = 10;
 const MAX_USER_SNAPSHOTS = 25;
+const MAX_SCHEDULED_SNAPSHOTS = 7;
 const DB_NAME = 'nested-tabs-db';
 const DB_VERSION = 2;
 const STORE_STATE = 'workspace_state';
@@ -22,6 +24,7 @@ const STORE_RECOVERY = 'recovery_snapshots';
 const STORE_UNDO = 'undo_journal';
 const LATEST_KEY = 'latest';
 const UNDO_KEY = 'journal';
+const CLOSED_WINDOWS_KEY = 'closed-windows';
 
 export interface WorkspacePersistenceDriver {
   getLatest(): Promise<unknown>;
@@ -32,6 +35,8 @@ export interface WorkspacePersistenceDriver {
   deleteRecovery(id: string): Promise<void>;
   getUndoJournal?(): Promise<unknown>;
   putUndoJournal?(journal: PersistedUndoJournal): Promise<void>;
+  getClosedWindows?(): Promise<unknown>;
+  putClosedWindows?(records: PersistedWorkspaceSnapshot[]): Promise<void>;
 }
 
 export interface WorkspacePersistence {
@@ -43,6 +48,8 @@ export interface WorkspacePersistence {
   deleteRecoverySnapshot(id: string): Promise<RecoverySnapshotMeta[]>;
   loadUndoJournal(): Promise<PersistedUndoJournal>;
   saveUndoJournal(journal: PersistedUndoJournal): Promise<void>;
+  loadClosedWindows(): Promise<PersistedWorkspaceSnapshot[]>;
+  saveClosedWindows(records: PersistedWorkspaceSnapshot[]): Promise<void>;
 }
 
 function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
@@ -53,6 +60,17 @@ function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {
 function parseRecovery(raw: unknown): StoredRecoverySnapshot | null {
   const res = v.safeParse(StoredRecoverySnapshotSchema, raw);
   return res.success ? res.output : null;
+}
+
+/** Snapshots beyond the limit of their kind, oldest first out. The baseline is never removed. */
+function selectExpiredSnapshots(newestFirst: StoredRecoverySnapshot[]): StoredRecoverySnapshot[] {
+  const ofKind = (...reasons: Array<RecoverySnapshotMeta['reason']>) =>
+    newestFirst.filter((entry) => reasons.includes(entry.meta.reason));
+  return [
+    ...ofKind('ambiguous_restart').slice(MAX_RECOVERY_SNAPSHOTS),
+    ...ofKind('scheduled').slice(MAX_SCHEDULED_SNAPSHOTS),
+    ...ofKind('manual', 'imported').slice(MAX_USER_SNAPSHOTS),
+  ];
 }
 
 function parseUndoJournal(raw: unknown): PersistedUndoJournal {
@@ -116,15 +134,7 @@ export function createWorkspacePersistence(
       try {
         await driver.putRecovery(entry);
         const all = await loadAllValidRecovery();
-        const autoEntries = all.filter((x) => x.meta.reason === 'ambiguous_restart');
-        const userEntries = all.filter((x) => x.meta.reason !== 'ambiguous_restart');
-        const toDelete: StoredRecoverySnapshot[] = [];
-        if (autoEntries.length > MAX_RECOVERY_SNAPSHOTS) {
-          toDelete.push(...autoEntries.slice(MAX_RECOVERY_SNAPSHOTS));
-        }
-        if (userEntries.length > MAX_USER_SNAPSHOTS) {
-          toDelete.push(...userEntries.slice(MAX_USER_SNAPSHOTS));
-        }
+        const toDelete = selectExpiredSnapshots(all);
         if (toDelete.length > 0) {
           const deleteIds = new Set(toDelete.map((x) => x.meta.id));
           for (const old of toDelete) {
@@ -163,6 +173,23 @@ export function createWorkspacePersistence(
         await driver.putUndoJournal(journal);
       } catch (err) {
         console.warn('[nested-tabs] Failed to save undo journal:', err);
+      }
+    },
+
+    async loadClosedWindows() {
+      try {
+        const res = v.safeParse(ClosedWindowsSchema, await driver.getClosedWindows?.());
+        return res.success ? res.output : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async saveClosedWindows(records) {
+      try {
+        await driver.putClosedWindows?.(records);
+      } catch (err) {
+        console.warn('[nested-tabs] Failed to save closed windows:', err);
       }
     },
   };
@@ -248,6 +275,14 @@ export function createIdbWorkspacePersistence(
     async putUndoJournal(journal) {
       const db = await getDb();
       await db.put(STORE_UNDO, journal, UNDO_KEY);
+    },
+    async getClosedWindows() {
+      const db = await getDb();
+      return db.get(STORE_STATE, CLOSED_WINDOWS_KEY);
+    },
+    async putClosedWindows(records) {
+      const db = await getDb();
+      await db.put(STORE_STATE, records, CLOSED_WINDOWS_KEY);
     },
   });
 }

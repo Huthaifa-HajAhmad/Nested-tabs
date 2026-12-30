@@ -14,7 +14,6 @@ import { compileGroupingRule, compileGroupingRules, evaluateUrlAgainstRules } fr
 import { mergePreferences, parseGroupingRules } from '../core/schemas';
 import { createFolderInWindow, moveNodeInWindow } from '../core/tree';
 import {
-  type AssistedSuggestion,
   type GroupingRule,
   type Preferences,
   type TreeNode,
@@ -24,7 +23,6 @@ import { normalizeSplitViewId } from '../core/url-policy';
 import { extractRegistrableDomainWithTldts, validateDomainWithTldts } from './tldts-parser';
 import { validateRulePriority, type ControllerContext } from './controller-context';
 import {
-  collectDfsTabIds,
   findFolderByIdInTree,
   findFolderByTitleInTree,
   findNodeInWindow,
@@ -32,32 +30,12 @@ import {
 } from './workspace-projection';
 import { type WorkspaceReconcile } from './workspace-reconcile';
 import { type HistoryCommands } from './history-commands';
-import { type TreeCommands } from './tree-commands';
-function preferencesSignature(prefs: Preferences): string {
-  return JSON.stringify([
-    prefs.appearance.density,
-    prefs.appearance.showConnectors,
-    prefs.appearance.rowActions,
-    prefs.appearance.activeRowStyle,
-    prefs.appearance.theme,
-    prefs.behavior.closeParentPolicy,
-    prefs.behavior.nestUnderOpener,
-    prefs.focus.enabled,
-    prefs.focus.keepOpenGroupIds,
-    prefs.grouping.mode,
-    prefs.grouping.autoThreshold,
-    prefs.grouping.minMargin,
-    prefs.grouping.suggestThreshold,
-    prefs.grouping.settleDebounceMs,
-    prefs.grouping.rulePromotionPrompts,
-    prefs.lifecycle.idleDiscardEnabled,
-    prefs.lifecycle.idleDiscardMinutes,
-    prefs.lifecycle.showDuplicateBadges,
-  ]);
-}
+import { type ScheduledSnapshots } from './scheduled-snapshots';
+import { type SmartAuto } from './smart-auto';
+import { type SuggestionPlacement } from './suggestion-placement';
 
 function preferencesEqual(a: Preferences, b: Preferences): boolean {
-  return preferencesSignature(a) === preferencesSignature(b);
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 const ECHO_TTL_MS = 5_000;
@@ -67,7 +45,9 @@ export function createGroupingCommands(
   projection: WorkspaceProjection,
   reconcile: WorkspaceReconcile,
   history: HistoryCommands,
-  tree: TreeCommands,
+  placeSuggestedTab: SuggestionPlacement,
+  smartAuto: SmartAuto,
+  scheduledSnapshots: ScheduledSnapshots,
 ) {
   const pendingLocalPrefEchoes = new Map<string, { count: number; expiresAt: number }>();
   const pendingLocalRuleEchoes = new Map<string, { count: number; expiresAt: number }>();
@@ -155,35 +135,12 @@ export function createGroupingCommands(
     rawInput: unknown,
     isPartialPatch: boolean,
   ): Promise<void> {
-    const nextPreferences: Preferences = isPartialPatch
-      ? mergePreferences(
-          {
-            appearance: {
-              ...ctx.data.state.preferences.appearance,
-              ...((rawInput as { appearance?: Record<string, unknown> })?.appearance ?? {}),
-            },
-            behavior: {
-              ...ctx.data.state.preferences.behavior,
-              ...((rawInput as { behavior?: Record<string, unknown> })?.behavior ?? {}),
-            },
-            focus: {
-              ...ctx.data.state.preferences.focus,
-              ...((rawInput as { focus?: Record<string, unknown> })?.focus ?? {}),
-            },
-            grouping: {
-              ...ctx.data.state.preferences.grouping,
-              ...((rawInput as { grouping?: Record<string, unknown> })?.grouping ?? {}),
-            },
-            lifecycle: {
-              ...ctx.data.state.preferences.lifecycle,
-              ...((rawInput as { lifecycle?: Record<string, unknown> })?.lifecycle ?? {}),
-            },
-          },
-          ctx.data.state.preferences,
-        )
+    // Fields that are absent or invalid in a patch keep their current value.
+    const nextPreferences = isPartialPatch
+      ? mergePreferences(rawInput, ctx.data.state.preferences)
       : mergePreferences(rawInput);
 
-    const nextSig = preferencesSignature(nextPreferences);
+    const nextSig = JSON.stringify(nextPreferences);
     if (!isPartialPatch) {
       if (
         consumeLocalPrefEcho(nextSig) ||
@@ -207,7 +164,7 @@ export function createGroupingCommands(
 
     const prevFocusEnabled = ctx.data.state.preferences.focus.enabled;
     if (nextPreferences.grouping.mode !== 'auto') {
-      reconcile.clearSmartAutoTimersAndEligibility();
+      smartAuto.clear();
     }
     const baseRevision = ctx.data.state.revision;
     const nextRevision = baseRevision + 1;
@@ -231,7 +188,11 @@ export function createGroupingCommands(
       lastUpdatedAt,
     };
 
-    await Promise.all([ctx.persistSessionSummary(), reconcile.syncIdleDiscardAlarm()]);
+    await Promise.all([
+      ctx.persistSessionSummary(),
+      reconcile.syncIdleDiscardAlarm(),
+      scheduledSnapshots.syncAlarm(),
+    ]);
     ctx.broadcastPatch(baseRevision);
 
     if (!prevFocusEnabled && nextPreferences.focus.enabled) {
@@ -552,9 +513,7 @@ export function createGroupingCommands(
           continue;
         }
 
-        let folderNode = grp.children.find(
-          (n) => n.kind === 'folder' && n.title.trim().toLowerCase() === folderTitle.toLowerCase(),
-        );
+        let folderNode = findFolderByTitleInTree(grp.children, folderTitle.toLowerCase());
         if (!folderNode) {
           const createRes = createFolderInWindow(win, {
             parentId: grp.nodeId,
@@ -567,7 +526,7 @@ export function createGroupingCommands(
             if (ctx.data.collapsedNodeIds.delete(id)) collapsedChanged = true;
           }
           const updatedGrp = win.groups.find((g) => g.chromeGroupId === item.chromeGroupId);
-          folderNode = updatedGrp?.children.find((n) => n.nodeId === createRes.createdNodeId);
+          folderNode = findFolderByIdInTree(updatedGrp?.children ?? [], createRes.createdNodeId);
         }
         if (!folderNode) continue;
 
@@ -660,194 +619,21 @@ export function createGroupingCommands(
         };
       }
 
-      const recordAcceptedSuggestionAffinityLocked = async (
-        tabUrl: string,
-        acceptedSug: AssistedSuggestion,
-      ) => {
-        ctx.data.affinityRecords = recordExplicitUserAffinity(ctx.data.affinityRecords, {
-          url: tabUrl,
-          groupTitle: acceptedSug.targetGroupTitle,
-          color: acceptedSug.targetGroupColor,
-          accepted: true,
-          now: ctx.adapter.now(),
-        });
-        const baseRev2 = ctx.data.state.revision;
-        ctx.data.state = {
-          ...ctx.data.state,
-          revision: baseRev2 + 1,
-          rulePromotions: reconcile.computePromotions(
-            ctx.data.state.groupingRules ?? [],
-            ctx.data.state.preferences,
-          ),
-          suggestions: reconcile.computeWorkspaceSuggestions(
-            ctx.data.state.windows,
-            ctx.data.state.preferences,
-            ctx.data.state.groupingRules ?? [],
-          ),
-          lastUpdatedAt: ctx.adapter.now(),
-        };
-        await Promise.all([ctx.persistAffinityRecords(), ctx.persistSessionSummary()]);
-        ctx.broadcastPatch(baseRev2);
-      };
-
-      if (sug.targetGroupNodeId) {
-        const grp = win.groups.find((g) => g.nodeId === sug.targetGroupNodeId);
-        if (!grp) {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: { code: 'NODE_NOT_FOUND', message: 'Target group no longer exists.' },
-          };
-        }
-        if (grp.shared) {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: { code: 'SHARED_GROUP', message: 'Cannot move into a shared group.' },
-          };
-        }
-        const mutability = await projection.resolveGroupMutability(grp.chromeGroupId, grp);
-        if (mutability !== 'mutable') {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: { code: 'SHARED_GROUP', message: 'Target group is no longer mutable.' },
-          };
-        }
-
-        let workingWin = win;
-        let targetParentId = grp.nodeId;
-        const matchedById = sug.targetFolderNodeId
-          ? findFolderByIdInTree(grp.children, sug.targetFolderNodeId)
-          : undefined;
-        if (matchedById) {
-          targetParentId = matchedById.nodeId;
-        } else if (sug.targetFolderTitle) {
-          const lower = sug.targetFolderTitle.trim().toLowerCase();
-          const existingFolder = findFolderByTitleInTree(grp.children, lower);
-          if (existingFolder) {
-            targetParentId = existingFolder.nodeId;
-          } else {
-            const created = createFolderInWindow(workingWin, {
-              parentId: grp.nodeId,
-              title: sug.targetFolderTitle.trim(),
-              ...(ctx.options.createId ? { createId: ctx.options.createId } : {}),
-            });
-            if (!created.ok || !created.createdNodeId) {
-              return {
-                ok: false,
-                revision: ctx.data.state.revision,
-                error: created.ok
-                  ? { code: 'INVALID_TARGET', message: 'Failed to create target folder.' }
-                  : created.error,
-              };
-            }
-            workingWin = created.window;
-            targetParentId = created.createdNodeId;
-          }
-        }
-        const moveRes = moveNodeInWindow(workingWin, {
-          nodeId: tabNode.nodeId,
-          targetParentId,
-          moveMode: 'subtree',
-        });
-        const out = await tree.commitWindowMutation(moveRes, true);
-        if (out.ok) {
-          await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
-        }
-        return out;
-      }
-
-      // Rule-backed suggestion creating a new native Chrome tab group
-      if (!ctx.adapter.groupTabs) {
-        return {
-          ok: false,
-          revision: ctx.data.state.revision,
-          error: { code: 'UNSUPPORTED_OP', message: 'Tab grouping API unavailable.' },
-        };
-      }
-      const subtreeTabIds = collectDfsTabIds([tabNode]);
-      const groupRes = await ctx.runTabOp(() => ctx.adapter.groupTabs!(subtreeTabIds));
-      if (!groupRes.ok || groupRes.value === -1) {
-        if (groupRes.ok) {
-          await reconcile.reconcileFromChromeLocked(undefined, false);
-        }
-        return {
-          ok: false,
-          revision: ctx.data.state.revision,
-          error: {
-            code: 'GROUP_FAILED',
-            message: groupRes.ok ? 'Chrome returned invalid group ID (-1).' : groupRes.message,
-          },
-        };
-      }
-      const newGroupId = groupRes.value;
-      const rollbackNewGroup = async () => {
-        if (ctx.adapter.ungroupTabs) {
-          await ctx.runTabOp(() => ctx.adapter.ungroupTabs!(subtreeTabIds));
-        }
-        await reconcile.reconcileFromChromeLocked(undefined, false);
-      };
-      if (ctx.adapter.updateTabGroupMeta) {
-        const metaRes = await ctx.runTabOp(() =>
-          ctx.adapter.updateTabGroupMeta!(newGroupId, {
-            title: sug.targetGroupTitle,
-            color: sug.targetGroupColor,
-          }),
-        );
-        if (!metaRes.ok) {
-          await rollbackNewGroup();
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: { code: 'GROUP_META_FAILED', message: metaRes.message },
-          };
-        }
-      }
-      await reconcile.reconcileFromChromeLocked(undefined, false);
-      const updatedWin = ctx.data.state.windows.find((w) => w.windowId === sug.windowId);
-      const newGrp = updatedWin?.groups.find((g) => g.chromeGroupId === newGroupId);
-      if (!updatedWin || !newGrp) {
-        await rollbackNewGroup();
-        return {
-          ok: false,
-          revision: ctx.data.state.revision,
-          error: {
-            code: 'GROUP_FAILED',
-            message: 'Newly created tab group could not be reconciled.',
-          },
-        };
-      }
-      if (sug.targetFolderTitle) {
-        const created = createFolderInWindow(updatedWin, {
-          parentId: newGrp.nodeId,
-          title: sug.targetFolderTitle.trim(),
-          ...(ctx.options.createId ? { createId: ctx.options.createId } : {}),
-        });
-        if (!created.ok || !created.createdNodeId) {
-          await rollbackNewGroup();
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: created.ok
-              ? { code: 'INVALID_TARGET', message: 'Failed to create target folder.' }
-              : created.error,
-          };
-        }
-        const moved = moveNodeInWindow(created.window, {
-          nodeId: tabNode.nodeId,
-          targetParentId: created.createdNodeId,
-          moveMode: 'subtree',
-        });
-        const commitRes = await tree.commitWindowMutation(moved, true);
-        if (!commitRes.ok) {
-          await rollbackNewGroup();
-          return commitRes;
-        }
-        await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
-        return commitRes;
-      }
-      await recordAcceptedSuggestionAffinityLocked(tabNode.url, sug);
+      const outcome = await placeSuggestedTab(win, tabNode, sug);
+      if (!outcome.ok) return outcome;
+      ctx.data.affinityRecords = recordExplicitUserAffinity(ctx.data.affinityRecords, {
+        url: tabNode.url,
+        groupTitle: sug.targetGroupTitle,
+        color: sug.targetGroupColor,
+        accepted: true,
+        now: ctx.adapter.now(),
+      });
+      await ctx.persistAffinityRecords();
+      const { windows, preferences, groupingRules = [] } = ctx.data.state;
+      await ctx.publishState({
+        rulePromotions: reconcile.computePromotions(groupingRules, preferences),
+        suggestions: reconcile.computeWorkspaceSuggestions(windows, preferences, groupingRules),
+      });
       return { ok: true, revision: ctx.data.state.revision };
     });
   }

@@ -79,6 +79,7 @@ const RELEVANT_TAB_UPDATE_KEYS = new Set([
   'mutedInfo',
   'discarded',
   'status',
+  'splitViewId',
 ]);
 
 const MAX_SESSION_FAVICON_LENGTH = 256;
@@ -366,6 +367,19 @@ export function createControllerContext(
     await safeSetSession(SESSION_SUMMARY_KEY, buildSessionSummary(data.state));
   }
 
+  /** Applies a change to the shared state and sends it to every open popup and options page. */
+  async function publishState(changes: Partial<WorkspaceState>): Promise<void> {
+    const baseRevision = data.state.revision;
+    data.state = {
+      ...data.state,
+      ...changes,
+      revision: baseRevision + 1,
+      lastUpdatedAt: adapter.now(),
+    };
+    await persistSessionSummary();
+    broadcastPatch(baseRevision);
+  }
+
   async function persistBindings(): Promise<void> {
     await safeSetSession(SESSION_BINDINGS_KEY, data.bindings);
   }
@@ -414,6 +428,8 @@ export function createControllerContext(
       durableSaveTimer();
       durableSaveTimer = null;
     }
+    // The worker can outlive the last window. An empty save would erase what a restart needs.
+    if (data.state.windows.length === 0) return;
     const snapshot = serializeWorkspaceForPersistence(
       data.state.windows,
       data.collapsedNodeIds,
@@ -457,6 +473,7 @@ export function createControllerContext(
     recordDiagnostic,
     safeSetSession,
     persistSessionSummary,
+    publishState,
     persistBindings,
     persistCollapsed,
     persistFocusRoots,

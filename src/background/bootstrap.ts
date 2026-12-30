@@ -16,6 +16,8 @@ interface SimpleEvent<T extends (...args: never[]) => void> {
 export interface ChromeRuntimeLike {
   id?: string;
   onConnect: SimpleEvent<(port: ChromePortLike) => void>;
+  onInstalled: SimpleEvent<(details: { reason: string }) => void>;
+  openWelcomePage(): Promise<unknown>;
   onMessage: SimpleEvent<
     (
       raw: unknown,
@@ -108,6 +110,17 @@ export function registerServiceWorkerRuntime(
     .catch((err) => {
       console.error('[nested-tabs] Service worker hydration failed:', err);
     });
+
+  runtime.onInstalled.addListener(({ reason }) => {
+    if (reason !== 'install') return;
+    // The first snapshot is saved during hydration. The welcome tab must not be part of it.
+    void controller
+      .ensureHydrated()
+      .then(() => runtime.openWelcomePage())
+      .catch((err) => {
+        console.warn('[nested-tabs] Could not open the welcome page:', err);
+      });
+  });
 
   runtime.onMessage.addListener((raw, sender, sendResponse) => {
     if (runtime.id && sender?.id !== runtime.id) {

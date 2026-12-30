@@ -59,6 +59,8 @@ function createFakeRuntime(extId = 'ext-self') {
     id: extId,
     onConnect: { addListener: (fn) => onConnectListeners.push(fn) },
     onMessage: { addListener: (fn) => onMessageListeners.push(fn) },
+    onInstalled: { addListener: () => {} },
+    openWelcomePage: async () => {},
     tabs: {
       onCreated: { addListener: (fn) => tabListeners.onCreated.push(fn) },
       onRemoved: { addListener: (fn) => tabListeners.onRemoved.push(fn) },

@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { TabGroupColorSchema } from './schemas';
+import { ungroupedSectionNodeId } from './url-policy';
 import type {
   TabGroupColor,
   TreeNode,
@@ -18,7 +19,7 @@ export interface UndoTreeNodeRecord {
   children: UndoTreeNodeRecord[];
 }
 
-interface UndoGroupRecord {
+export interface UndoGroupRecord {
   nodeId: string;
   chromeGroupId: number;
   title: string;
@@ -27,7 +28,7 @@ interface UndoGroupRecord {
   children: UndoTreeNodeRecord[];
 }
 
-interface UndoWindowStateRecord {
+export interface UndoWindowStateRecord {
   windowId: number;
   ungroupedCollapsed?: boolean;
   groups: UndoGroupRecord[];
@@ -244,4 +245,62 @@ export function applyScopedCollapsedDiff(
     }
   }
   return next;
+}
+
+function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
+  const walk = (nodes: UndoTreeNodeRecord[]): string[] =>
+    nodes.flatMap((n) => [n.nodeId, ...walk(n.children)]);
+  return [...win.groups.flatMap((g) => [g.nodeId, ...walk(g.children)]), ...walk(win.ungrouped)];
+}
+
+/**
+ * Window IDs change when the browser restarts, but node IDs do not. This finds the live window
+ * for every window ID in the given checkpoints. A window ID without an entry is closed.
+ */
+export function mapCheckpointWindows(
+  checkpoints: UndoWorkspaceCheckpoint[],
+  liveWindows: UndoWorkspaceCheckpoint['windows'],
+): Map<number, number> {
+  const mapped = new Map<number, number>();
+  const taken = new Set<number>();
+  const claim = (oldId: number, liveId: number) => {
+    mapped.set(oldId, liveId);
+    taken.add(liveId);
+  };
+  const saved = checkpoints.flatMap((cp) => cp.windows);
+  for (const win of saved) {
+    if (liveWindows.some((w) => w.windowId === win.windowId)) claim(win.windowId, win.windowId);
+  }
+  for (const win of saved) {
+    if (mapped.has(win.windowId)) continue;
+    const nodeIds = new Set(collectCheckpointNodeIds(win));
+    let bestId: number | undefined;
+    let bestHits = 0;
+    for (const live of liveWindows) {
+      if (taken.has(live.windowId)) continue;
+      const hits = collectCheckpointNodeIds(live).filter((id) => nodeIds.has(id)).length;
+      if (hits > bestHits) {
+        bestId = live.windowId;
+        bestHits = hits;
+      }
+    }
+    if (bestId !== undefined) claim(win.windowId, bestId);
+  }
+  return mapped;
+}
+
+export function remapCheckpointWindows(
+  checkpoint: UndoWorkspaceCheckpoint,
+  windowIds: ReadonlyMap<number, number>,
+): UndoWorkspaceCheckpoint {
+  const sectionIds = new Map(
+    [...windowIds].map(([from, to]) => [ungroupedSectionNodeId(from), ungroupedSectionNodeId(to)]),
+  );
+  return {
+    windows: checkpoint.windows.flatMap((w) => {
+      const windowId = windowIds.get(w.windowId);
+      return windowId === undefined ? [] : [{ ...w, windowId }];
+    }),
+    collapsedNodeIds: checkpoint.collapsedNodeIds.map((id) => sectionIds.get(id) ?? id),
+  };
 }

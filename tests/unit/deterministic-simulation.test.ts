@@ -997,6 +997,11 @@ describe('deterministic SW simulation & injectable runtime dependencies (Phase 3
       },
     });
 
+    env.adapter.createWindow = async () => {
+      const placeholder = await env.adapter.createTab!({ windowId: 2, url: 'about:blank' });
+      return { windowId: 2, placeholderTabId: placeholder.id };
+    };
+
     const idSeq = ['dup', 'dup-2'];
     let idx = 0;
     const controller = createWorkspaceController(env.adapter, {
@@ -1014,9 +1019,11 @@ describe('deterministic SW simulation & injectable runtime dependencies (Phase 3
     expect(restoreRes.ok).toBe(true);
     await clock.drainAll();
 
-    const liveNodeIds = controller.getState().windows[0]!.ungrouped.map((node) => node.nodeId);
-    expect(new Set(liveNodeIds).size).toBe(liveNodeIds.length);
-    expect(liveNodeIds).toEqual(['dup', 'dup-2', 'dup-3']);
+    const liveNodeIds = controller
+      .getState()
+      .windows.flatMap((win) => win.ungrouped.map((node) => node.nodeId));
+    expect(liveNodeIds).toHaveLength(3);
+    expect(new Set(liveNodeIds).size).toBe(3);
     const rawBindings = env.session.get(SESSION_BINDINGS_KEY);
     assertWorkspaceInvariants(
       controller.getState(),

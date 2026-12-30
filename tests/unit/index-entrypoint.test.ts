@@ -65,6 +65,7 @@ function createFakeChrome(options: {
     webNavOnCreatedNavigationTarget: makeEvent(),
     webNavOnCommitted: makeEvent(),
     alarmsOnAlarm: makeEvent(),
+    runtimeOnInstalled: makeEvent(),
   };
 
   const tabsQuery = vi.fn(async () => tabsList.map((t) => ({ ...t })));
@@ -81,6 +82,8 @@ function createFakeChrome(options: {
       id: 'nested-tabs-test-ext',
       onConnect: events.runtimeOnConnect,
       onMessage: events.runtimeOnMessage,
+      onInstalled: events.runtimeOnInstalled,
+      getURL: (path: string) => `chrome-extension://nested-tabs-test-ext/${path}`,
     },
     tabs: {
       onCreated: events.tabsOnCreated,
@@ -202,6 +205,7 @@ describe('src/background/index.ts MV3 entrypoint wiring', () => {
     expect(mock.events.webNavOnCreatedNavigationTarget.addListener).toHaveBeenCalledTimes(1);
     expect(mock.events.webNavOnCommitted.addListener).toHaveBeenCalledTimes(1);
     expect(mock.events.alarmsOnAlarm.addListener).toHaveBeenCalledTimes(1);
+    expect(mock.events.runtimeOnInstalled.addListener).toHaveBeenCalledTimes(1);
 
     // Confirm hydration was still pending during registration assertions
     expect(mock.tabsQuery).not.toHaveBeenCalled();

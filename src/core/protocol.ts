@@ -7,6 +7,7 @@ import {
   PartialPreferencesSchema,
   PreferencesSchema,
   RecoverySnapshotMetaSchema,
+  RestorePreviewSchema,
   RulePromotionCandidateSchema,
   SimulatedUrlDecisionSchema,
   TabGroupColorSchema,
@@ -21,6 +22,8 @@ import type {
   PartialPreferences,
   Preferences,
   RecoverySnapshotMeta,
+  RestoreMode,
+  RestorePreview,
   RulePromotionCandidate,
   SimulatedUrlDecision,
   TabGroupColor,
@@ -43,6 +46,7 @@ export const SESSION_TAB_ACTIVITY_KEY = 'nt_tab_activity_v1';
 export const SESSION_DISMISSED_PROMOTIONS_KEY = 'nt_dismissed_promotions_v1';
 export const SESSION_DIAGNOSTICS_KEY = 'nt_diagnostics_v1';
 export const IDLE_DISCARD_ALARM_NAME = 'nt-idle-discard-v1';
+export const SCHEDULED_SNAPSHOT_ALARM_NAME = 'nt-scheduled-snapshot-v1';
 
 export type WorkspaceCommand =
   | { type: 'activateTab'; tabId: number; windowId: number }
@@ -75,7 +79,8 @@ export type WorkspaceCommand =
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'closeSubtree'; nodeId: string }
-  | { type: 'restoreRecoverySnapshot'; snapshotId: string }
+  | { type: 'restoreRecoverySnapshot'; snapshotId: string; mode?: RestoreMode }
+  | { type: 'previewSnapshotRestore'; snapshotId: string }
   | { type: 'dismissRecoverySnapshot'; snapshotId: string }
   | { type: 'toggleGroupKeepOpen'; groupNodeId: string; keepOpen?: boolean }
   | { type: 'applyFocusMode'; windowId?: number }
@@ -118,6 +123,7 @@ export type WorkspaceCommand =
       snapshotId?: string;
       scrubQueryParams?: boolean;
       includeRules?: boolean;
+      includePreferences?: boolean;
     }
   | {
       type: 'importSnapshotJson';
@@ -125,6 +131,7 @@ export type WorkspaceCommand =
       label?: string;
       scrubQueryParams?: boolean;
       importRules?: boolean;
+      importPreferences?: boolean;
     }
   | { type: 'acceptSuggestion'; suggestionId: string }
   | { type: 'dismissSuggestion'; suggestionId: string }
@@ -150,6 +157,7 @@ interface CommandSuccessPayload {
   exportedJson?: string;
   snapshotId?: string;
   simulation?: SimulatedUrlDecision;
+  restorePreview?: RestorePreview;
 }
 
 export type CommandOutcome =
@@ -231,7 +239,12 @@ const WorkspaceCommandSchema = v.variant('type', [
   v.object({ type: v.literal('undo') }),
   v.object({ type: v.literal('redo') }),
   v.object({ type: v.literal('closeSubtree'), nodeId: v.string() }),
-  v.object({ type: v.literal('restoreRecoverySnapshot'), snapshotId: v.string() }),
+  v.object({
+    type: v.literal('restoreRecoverySnapshot'),
+    snapshotId: v.string(),
+    mode: v.exactOptional(v.picklist(['all', 'missing'])),
+  }),
+  v.object({ type: v.literal('previewSnapshotRestore'), snapshotId: v.string() }),
   v.object({ type: v.literal('dismissRecoverySnapshot'), snapshotId: v.string() }),
   v.object({
     type: v.literal('toggleGroupKeepOpen'),
@@ -283,6 +296,7 @@ const WorkspaceCommandSchema = v.variant('type', [
     snapshotId: v.exactOptional(v.string()),
     scrubQueryParams: v.exactOptional(v.boolean()),
     includeRules: v.exactOptional(v.boolean()),
+    includePreferences: v.exactOptional(v.boolean()),
   }),
   v.object({
     type: v.literal('importSnapshotJson'),
@@ -290,6 +304,7 @@ const WorkspaceCommandSchema = v.variant('type', [
     label: v.exactOptional(v.string()),
     scrubQueryParams: v.exactOptional(v.boolean()),
     importRules: v.exactOptional(v.boolean()),
+    importPreferences: v.exactOptional(v.boolean()),
   }),
   v.object({ type: v.literal('acceptSuggestion'), suggestionId: v.string() }),
   v.object({ type: v.literal('dismissSuggestion'), suggestionId: v.string() }),
@@ -352,6 +367,7 @@ const AckOkServerMessageSchema = v.strictObject({
   exportedJson: v.exactOptional(v.string()),
   snapshotId: v.exactOptional(v.string()),
   simulation: v.exactOptional(SimulatedUrlDecisionSchema),
+  restorePreview: v.exactOptional(RestorePreviewSchema),
 });
 
 const AckErrorServerMessageSchema = v.strictObject({
@@ -380,6 +396,7 @@ export function buildAckMessage(commandId: string, outcome: CommandOutcome): Ack
       ...(outcome.exportedJson !== undefined ? { exportedJson: outcome.exportedJson } : {}),
       ...(outcome.snapshotId !== undefined ? { snapshotId: outcome.snapshotId } : {}),
       ...(outcome.simulation !== undefined ? { simulation: outcome.simulation } : {}),
+      ...(outcome.restorePreview !== undefined ? { restorePreview: outcome.restorePreview } : {}),
     };
   }
   return {
@@ -400,6 +417,7 @@ export function ackToCommandResult(ack: AckMessage): CommandResult {
       ...(ack.exportedJson !== undefined ? { exportedJson: ack.exportedJson } : {}),
       ...(ack.snapshotId !== undefined ? { snapshotId: ack.snapshotId } : {}),
       ...(ack.simulation !== undefined ? { simulation: ack.simulation } : {}),
+      ...(ack.restorePreview !== undefined ? { restorePreview: ack.restorePreview } : {}),
     };
   }
   return {

@@ -1,18 +1,12 @@
-import { hasSplitViewTab } from '../core/dnd';
 import { findFocusedRootContainer, planFocusModeGroupUpdates } from '../core/focus';
 import {
   computeRulePromotions,
   evaluateWindowSuggestions,
   type TabRuntimeHint,
 } from '../core/grouping-intelligence';
-import { type CommandOutcome, IDLE_DISCARD_ALARM_NAME } from '../core/protocol';
+import { IDLE_DISCARD_ALARM_NAME } from '../core/protocol';
 import { compileGroupingRules } from '../core/rules';
-import {
-  createFolderInWindow,
-  moveNodeInWindow,
-  nestNewTabUnderOpener,
-  reconcileWindowFromChrome,
-} from '../core/tree';
+import { nestNewTabUnderOpener, reconcileWindowFromChrome } from '../core/tree';
 import {
   type AssistedSuggestion,
   type ChromeGroupSnapshot,
@@ -21,42 +15,35 @@ import {
   type GroupNode,
   type LiveBindingMap,
   type Preferences,
-  type TabNode,
-  type TreeMutationResult,
   type WindowTreeSnapshot,
   type WorkspaceState,
 } from '../core/types';
 import { normalizeSplitViewId } from '../core/url-policy';
+import { type NewTabPlacement } from './new-tab-placement';
 import { extractRegistrableDomainWithTldts, validateDomainWithTldts } from './tldts-parser';
+import { type ClosedWindows, type LiveBrowserView } from './closed-windows';
 import { verifyDevWorkspaceInvariants, type ControllerContext } from './controller-context';
 import {
-  collectDfsTabIds,
   collectLiveNodeIds,
-  collectTabNodesInSubtree,
   collectWindowTabIds,
-  findFolderByIdInTree,
   type WorkspaceProjection,
 } from './workspace-projection';
 
 const OPENER_TTL_MS = 15_000;
 const MAX_PENDING_OPENERS = 256;
 export interface WorkspaceReconcileHooks {
-  runUndoable: (label: string, fn: () => Promise<CommandOutcome>) => Promise<CommandOutcome>;
-  commitWindowMutation: (
-    result: TreeMutationResult,
-    allowEmptyFolder?: boolean,
-  ) => Promise<CommandOutcome>;
+  scheduleSmartAuto: (tabId: number) => void;
 }
 
 export function createWorkspaceReconcile(
   ctx: ControllerContext,
   projection: WorkspaceProjection,
+  closedWindows: ClosedWindows,
+  groupNewTabs: NewTabPlacement,
   hooks: WorkspaceReconcileHooks,
 ) {
   let pendingEventCount = 0;
   const pendingNavigationOpeners = new Map<number, { openerTabId: number; expiresAt: number }>();
-  const autoSettleTimers = new Map<number, () => void>();
-  const lastAutoMovedAtByNodeId = new Map<string, number>();
   const tabAutoDiscardableById = new Map<number, boolean>();
   const knownOpenerByTabId = new Map<number, number>();
   const tabRuntimeById = new Map<number, TabRuntimeHint>();
@@ -81,6 +68,28 @@ export function createWorkspaceReconcile(
     return computeRulePromotions(ctx.data.affinityRecords, rules, ctx.data.dismissedPromotions);
   }
 
+  function evaluateWindow(
+    window: WindowTreeSnapshot,
+    preferences = ctx.data.state.preferences,
+    compiledRules = compileGroupingRules(
+      ctx.data.state.groupingRules ?? [],
+      validateDomainWithTldts,
+    ),
+  ): AssistedSuggestion[] {
+    return evaluateWindowSuggestions({
+      window,
+      settings: preferences.grouping,
+      compiledRules,
+      extractDomain: extractRegistrableDomainWithTldts,
+      domainExtractorTag: 'tldts',
+      openerByTabId: knownOpenerByTabId,
+      tabRuntimeById,
+      dismissedKeys: ctx.data.dismissedSuggestions,
+      affinityRecords: ctx.data.affinityRecords,
+      lockedTabNodeIds: ctx.data.manualLockedNodeIds,
+    });
+  }
+
   function computeWorkspaceSuggestions(
     windows: WindowTreeSnapshot[],
     preferences: Preferences,
@@ -90,18 +99,7 @@ export function createWorkspaceReconcile(
     const compiledRules = compileGroupingRules(rules, validateDomainWithTldts);
     const out: AssistedSuggestion[] = [];
     for (const win of windows) {
-      const evaluated = evaluateWindowSuggestions({
-        window: win,
-        settings: preferences.grouping,
-        compiledRules,
-        extractDomain: extractRegistrableDomainWithTldts,
-        domainExtractorTag: 'tldts',
-        openerByTabId: knownOpenerByTabId,
-        tabRuntimeById,
-        dismissedKeys: ctx.data.dismissedSuggestions,
-        affinityRecords: ctx.data.affinityRecords,
-        lockedTabNodeIds: ctx.data.manualLockedNodeIds,
-      });
+      const evaluated = evaluateWindow(win, preferences, compiledRules);
       if (preferences.grouping.mode === 'auto') {
         for (const s of evaluated) {
           if (
@@ -117,251 +115,6 @@ export function createWorkspaceReconcile(
       }
     }
     return out;
-  }
-
-  function clearSmartAutoTimersAndEligibility(): void {
-    for (const cancel of autoSettleTimers.values()) {
-      cancel();
-    }
-    autoSettleTimers.clear();
-    ctx.data.eligibleNewTabIds.clear();
-  }
-
-  function scheduleSmartAutoForTab(tabId: number, reset = false) {
-    if (ctx.data.state.preferences.grouping.mode !== 'auto') return;
-    const existing = autoSettleTimers.get(tabId);
-    if (existing !== undefined) {
-      if (!reset) return;
-      existing();
-      autoSettleTimers.delete(tabId);
-    }
-    const delay = ctx.autoSettleMsOverride ?? ctx.data.state.preferences.grouping.settleDebounceMs;
-    const cancel = ctx.scheduleTimer(() => {
-      autoSettleTimers.delete(tabId);
-      void ctx
-        .enqueueMutation(() => runSmartAutoForTabLocked(tabId))
-        .catch((err) => {
-          console.warn('[nested-tabs] Smart Auto failed:', err);
-        });
-    }, delay);
-    autoSettleTimers.set(tabId, cancel);
-  }
-
-  async function runSmartAutoForTabLocked(tabId: number): Promise<void> {
-    if (ctx.data.state.preferences.grouping.mode !== 'auto') return;
-    const exp = ctx.data.eligibleNewTabIds.get(tabId);
-    if (exp === undefined || exp <= ctx.adapter.now()) {
-      ctx.data.eligibleNewTabIds.delete(tabId);
-      return;
-    }
-
-    const liveTabs = await ctx.adapter.getTabs();
-    const lt = liveTabs.find((t) => t.id === tabId);
-    if (
-      !lt ||
-      lt.pinned ||
-      lt.active ||
-      lt.audible ||
-      lt.groupId !== -1 ||
-      lt.autoDiscardable === false ||
-      normalizeSplitViewId(lt.splitViewId) !== undefined
-    ) {
-      return;
-    }
-
-    const win = ctx.data.state.windows.find((w) => w.windowId === lt.windowId);
-    if (!win) return;
-    const tabNode = win.ungrouped.find((n) => n.kind === 'tab' && n.tabId === tabId);
-    if (!tabNode || tabNode.kind !== 'tab') return;
-    const subtreeTabNodes: TabNode[] = [];
-    collectTabNodesInSubtree(tabNode, subtreeTabNodes);
-    const liveTabById = new Map(liveTabs.map((t) => [t.id, t]));
-    if (hasSplitViewTab(tabNode)) return;
-    for (const tn of subtreeTabNodes) {
-      if (ctx.data.manualLockedNodeIds.has(tn.nodeId)) return;
-      const liveSub = liveTabById.get(tn.tabId);
-      if (
-        !liveSub ||
-        liveSub.pinned ||
-        liveSub.active ||
-        liveSub.audible ||
-        liveSub.groupId !== -1 ||
-        liveSub.autoDiscardable === false ||
-        normalizeSplitViewId(liveSub.splitViewId) !== undefined
-      ) {
-        return;
-      }
-    }
-    const lastMoved = lastAutoMovedAtByNodeId.get(tabNode.nodeId) ?? 0;
-    if (ctx.adapter.now() - lastMoved < 30_000) return;
-
-    const compiledRules = compileGroupingRules(
-      ctx.data.state.groupingRules ?? [],
-      validateDomainWithTldts,
-    );
-    const candidates = evaluateWindowSuggestions({
-      window: win,
-      settings: { ...ctx.data.state.preferences.grouping, mode: 'auto' },
-      compiledRules,
-      extractDomain: extractRegistrableDomainWithTldts,
-      domainExtractorTag: 'tldts',
-      openerByTabId: knownOpenerByTabId,
-      tabRuntimeById,
-      dismissedKeys: ctx.data.dismissedSuggestions,
-      affinityRecords: ctx.data.affinityRecords,
-      lockedTabNodeIds: ctx.data.manualLockedNodeIds,
-    });
-    const pick = candidates.find(
-      (s) => s.tabId === tabId && (s.band === 'would-auto' || s.band === 'rule-match'),
-    );
-    if (!pick) return;
-
-    ctx.data.eligibleNewTabIds.delete(tabId);
-    lastAutoMovedAtByNodeId.set(tabNode.nodeId, ctx.adapter.now());
-    const smartAutoOutcome = await hooks.runUndoable(
-      `Smart Auto: ${pick.targetGroupTitle}`,
-      async () => {
-        if (pick.targetGroupNodeId) {
-          const grp = win.groups.find((g) => g.nodeId === pick.targetGroupNodeId);
-          if (!grp || grp.shared) {
-            return {
-              ok: false,
-              revision: ctx.data.state.revision,
-              error: {
-                code: 'GROUP_UNAVAILABLE',
-                message: 'Target group is missing or shared.',
-              },
-            };
-          }
-          const mutability = await projection.resolveGroupMutability(grp.chromeGroupId, grp);
-          if (mutability !== 'mutable') {
-            return {
-              ok: false,
-              revision: ctx.data.state.revision,
-              error: {
-                code: 'GROUP_NOT_MUTABLE',
-                message: 'Target group cannot be modified.',
-              },
-            };
-          }
-          const targetFolder = pick.targetFolderNodeId
-            ? findFolderByIdInTree(grp.children, pick.targetFolderNodeId)
-            : undefined;
-          const moveRes = moveNodeInWindow(win, {
-            nodeId: tabNode.nodeId,
-            targetParentId: targetFolder ? targetFolder.nodeId : grp.nodeId,
-            moveMode: 'subtree',
-          });
-          return hooks.commitWindowMutation(moveRes, true);
-        }
-        if (!ctx.adapter.groupTabs) {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: {
-              code: 'GROUP_API_UNAVAILABLE',
-              message: 'Tab grouping API is unavailable.',
-            },
-          };
-        }
-        const subtreeTabIds = collectDfsTabIds([tabNode]);
-        const groupRes = await ctx.runTabOp(() => ctx.adapter.groupTabs!(subtreeTabIds));
-        if (!groupRes.ok || groupRes.value === -1) {
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: {
-              code: 'GROUP_CREATE_FAILED',
-              message: 'Could not create a new tab group.',
-            },
-          };
-        }
-        const newGroupId = groupRes.value;
-        const rollbackNewGroup = async () => {
-          if (ctx.adapter.ungroupTabs) {
-            await ctx.runTabOp(() => ctx.adapter.ungroupTabs!(subtreeTabIds));
-          }
-          await reconcileFromChromeLocked(undefined, false);
-        };
-        if (ctx.adapter.updateTabGroupMeta) {
-          const metaRes = await ctx.runTabOp(() =>
-            ctx.adapter.updateTabGroupMeta!(newGroupId, {
-              title: pick.targetGroupTitle,
-              color: pick.targetGroupColor,
-            }),
-          );
-          if (!metaRes.ok) {
-            await rollbackNewGroup();
-            return {
-              ok: false,
-              revision: ctx.data.state.revision,
-              error: {
-                code: 'GROUP_META_FAILED',
-                message: 'Could not update title or color on the new group.',
-              },
-            };
-          }
-        }
-        await reconcileFromChromeLocked(undefined, false);
-        const updatedWin = ctx.data.state.windows.find((w) => w.windowId === win.windowId);
-        const newGrp = updatedWin?.groups.find((g) => g.chromeGroupId === newGroupId);
-        if (!updatedWin || !newGrp) {
-          await rollbackNewGroup();
-          return {
-            ok: false,
-            revision: ctx.data.state.revision,
-            error: {
-              code: 'GROUP_SYNC_FAILED',
-              message: 'New tab group could not be found after syncing.',
-            },
-          };
-        }
-        if (pick.targetFolderTitle) {
-          const created = createFolderInWindow(updatedWin, {
-            parentId: newGrp.nodeId,
-            title: pick.targetFolderTitle.trim(),
-            ...(ctx.options.createId ? { createId: ctx.options.createId } : {}),
-          });
-          if (!created.ok || !created.createdNodeId) {
-            await rollbackNewGroup();
-            return {
-              ok: false,
-              revision: ctx.data.state.revision,
-              error: {
-                code: 'FOLDER_CREATE_FAILED',
-                message: 'Could not create target folder inside the new group.',
-              },
-            };
-          }
-          const moved = moveNodeInWindow(created.window, {
-            nodeId: tabNode.nodeId,
-            targetParentId: created.createdNodeId,
-            moveMode: 'subtree',
-          });
-          const commitRes = await hooks.commitWindowMutation(moved, true);
-          if (!commitRes.ok) {
-            await rollbackNewGroup();
-            return commitRes;
-          }
-          return commitRes;
-        }
-        return { ok: true, revision: ctx.data.state.revision };
-      },
-    );
-    if (!smartAutoOutcome.ok) {
-      ctx.recordDiagnostic({
-        kind: 'sw.smart_auto',
-        outcome: 'error',
-        errorCode: smartAutoOutcome.error.code,
-      });
-      console.warn(
-        '[nested-tabs] Smart Auto skipped:',
-        smartAutoOutcome.error.code,
-        smartAutoOutcome.error.message,
-      );
-    } else {
-      ctx.recordDiagnostic({ kind: 'sw.smart_auto', outcome: 'ok' });
-    }
   }
 
   async function runIdleDiscardLocked(windowId?: number): Promise<number> {
@@ -452,22 +205,43 @@ export function createWorkspaceReconcile(
     }
   }
 
+  /** Tabs of app and popup windows are left out. The extension manages normal windows only. */
+  async function readLiveBrowser(): Promise<LiveBrowserView> {
+    const [windows, tabs, groups] = await Promise.all([
+      ctx.adapter.getWindows(),
+      ctx.adapter.getTabs(),
+      ctx.adapter.getTabGroups(),
+    ]);
+    const ids = new Set(windows.map((w) => w.id));
+    return {
+      windows,
+      tabs: tabs.filter((t) => ids.has(t.windowId)),
+      groups: groups.filter((g) => ids.has(g.windowId)),
+    };
+  }
+
   async function reconcileFromChromeLocked(
     prevWindowsOverride?: WindowTreeSnapshot[],
     allowOpenerNesting = true,
   ): Promise<WorkspaceState> {
     const reconcileStartMs = ctx.adapter.now();
-    const [windowsRaw, tabsAll, groupsAll] = await Promise.all([
-      ctx.adapter.getWindows(),
-      ctx.adapter.getTabs(),
-      ctx.adapter.getTabGroups(),
-    ]);
-
+    let live = await readLiveBrowser();
+    const mayPlaceNewTabs = allowOpenerNesting && ctx.data.hydrationState === 'ready';
+    if (mayPlaceNewTabs && (await groupNewTabs(live, ctx.data.state.windows))) {
+      live = await readLiveBrowser();
+    }
+    const { windows: windowsRaw, tabs, groups } = live;
     const normalWindowIds = new Set(windowsRaw.map((w) => w.id));
-    const tabs = tabsAll.filter((t) => normalWindowIds.has(t.windowId));
-    const groups = groupsAll.filter((g) => normalWindowIds.has(g.windowId));
-
-    const prevList = prevWindowsOverride ?? ctx.data.state.windows;
+    await closedWindows.rememberMissingWindows(live);
+    // An override may describe only some windows. The others keep their current tree.
+    const overriddenIds = new Set(prevWindowsOverride?.map((w) => w.windowId));
+    const prevList = await closedWindows.reattach(
+      [
+        ...(prevWindowsOverride ?? []),
+        ...ctx.data.state.windows.filter((w) => !overriddenIds.has(w.windowId)),
+      ],
+      live,
+    );
     const prevByWindow = new Map<number, WindowTreeSnapshot>();
     const prevGroupsByChromeId = new Map<number, GroupNode>();
     const prevTabIds = new Set<number>();
@@ -904,7 +678,7 @@ export function createWorkspaceReconcile(
       ctx.data.state.preferences.grouping.mode === 'auto'
     ) {
       for (const tabId of ctx.data.eligibleNewTabIds.keys()) {
-        scheduleSmartAutoForTab(tabId);
+        hooks.scheduleSmartAuto(tabId);
       }
     }
 
@@ -1009,12 +783,10 @@ export function createWorkspaceReconcile(
     syncIdleDiscardAlarm,
     computePromotions,
     computeWorkspaceSuggestions,
-    clearSmartAutoTimersAndEligibility,
-    scheduleSmartAutoForTab,
-    runSmartAutoForTabLocked,
+    evaluateWindow,
     runIdleDiscardLocked,
     recordNavigationOpener,
-    consumeNavigationOpener,
+    hasPendingNavigationOpeners: () => pendingNavigationOpeners.size > 0,
     rebindOpenerMapsOnReplace,
     reconcileFromChromeLocked,
     runReconcileQueued,

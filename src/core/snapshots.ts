@@ -5,7 +5,7 @@ import {
   type PersistedWorkspaceSnapshot,
 } from './recovery';
 import { GroupingRuleSchema } from './schemas';
-import type { GroupingRule } from './types';
+import type { GroupingRule, Preferences } from './types';
 
 const SNAPSHOT_BUNDLE_FORMAT = 'nested-tabs-snapshot';
 const SNAPSHOT_BUNDLE_VERSION = 1;
@@ -22,6 +22,7 @@ export interface ExportedWorkspaceBundle {
   scrubbedQueryParams: boolean;
   snapshot: PersistedWorkspaceSnapshot;
   groupingRules: GroupingRule[];
+  preferences?: Record<string, unknown>;
 }
 
 const ExportedWorkspaceBundleSchema = v.object({
@@ -32,6 +33,8 @@ const ExportedWorkspaceBundleSchema = v.object({
   scrubbedQueryParams: v.exactOptional(v.boolean()),
   snapshot: PersistedWorkspaceSnapshotSchema,
   groupingRules: v.exactOptional(v.array(GroupingRuleSchema)),
+  // Checked field by field on import, so one unknown setting does not reject the whole file.
+  preferences: v.exactOptional(v.record(v.string(), v.unknown())),
 });
 
 export type ImportSnapshotParseResult =
@@ -41,6 +44,7 @@ export type ImportSnapshotParseResult =
       groupingRules: GroupingRule[];
       label?: string;
       scrubbedQueryParams: boolean;
+      preferences?: Record<string, unknown>;
     }
   | {
       ok: false;
@@ -102,9 +106,15 @@ export function scrubSnapshotUrls(
   };
 }
 
+/** Group IDs exist only in this browser, so the keep-open list cannot move to another one. */
+function portablePreferences(preferences: Preferences): Record<string, unknown> {
+  return { ...preferences, focus: { enabled: preferences.focus.enabled } };
+}
+
 export function buildExportWorkspaceBundle(input: {
   snapshot: PersistedWorkspaceSnapshot;
   groupingRules?: GroupingRule[];
+  preferences?: Preferences;
   label?: string;
   scrubQueryParams: boolean;
   exportedAt: number;
@@ -118,6 +128,7 @@ export function buildExportWorkspaceBundle(input: {
     scrubbedQueryParams: input.scrubQueryParams,
     snapshot: scrubSnapshotUrls(input.snapshot, input.scrubQueryParams),
     groupingRules: (input.groupingRules ?? []).slice(0, MAX_GROUPING_RULES).map((r) => ({ ...r })),
+    ...(input.preferences ? { preferences: portablePreferences(input.preferences) } : {}),
   };
 }
 
@@ -385,6 +396,7 @@ export function parseImportedWorkspaceBundle(
       snapshot,
       groupingRules: (bundle.groupingRules ?? []).slice(0, MAX_GROUPING_RULES),
       ...(bundle.label ? { label: bundle.label } : {}),
+      ...(bundle.preferences ? { preferences: bundle.preferences } : {}),
       scrubbedQueryParams:
         shouldScrub || (Boolean(bundle.scrubbedQueryParams) && isSnapshotActuallyScrubbed(snapshot)),
     };

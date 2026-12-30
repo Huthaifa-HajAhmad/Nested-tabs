@@ -423,7 +423,8 @@ describe('Command Palette pure helpers', () => {
           activeRowStyle: 'pill' as const,
           theme: 'auto' as const,
         },
-        behavior: { closeParentPolicy: 'promote' as const, nestUnderOpener: true },
+        behavior: { closeParentPolicy: 'promote' as const, nestUnderOpener: true, groupNewTabs: false },
+        snapshots: { scheduleEnabled: true, intervalHours: 24 },
         focus: { enabled: false, keepOpenGroupIds: [] },
         grouping: {
           mode: 'assisted' as const,

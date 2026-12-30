@@ -1,0 +1,131 @@
+import {
+  findReopenedWindow,
+  pruneClosedWindows,
+  recordSharesNode,
+} from '../core/closed-windows';
+import {
+  persistedSnapshotHasStructure,
+  type PersistedWorkspaceSnapshot,
+  recoverWorkspaceAfterRestart,
+  serializeWorkspaceForPersistence,
+} from '../core/recovery';
+import type {
+  ChromeGroupSnapshot,
+  ChromeTabSnapshot,
+  TreeNode,
+  WindowTreeSnapshot,
+} from '../core/types';
+import type { ControllerContext } from './controller-context';
+import { collectLiveNodeIds, collectWindowTabIds } from './workspace-projection';
+
+export interface LiveBrowserView {
+  windows: Array<{ id: number; focused: boolean }>;
+  tabs: ChromeTabSnapshot[];
+  groups: ChromeGroupSnapshot[];
+}
+
+function hasVirtualStructure(win: WindowTreeSnapshot | undefined): boolean {
+  if (!win) return false;
+  const nested = (nodes: TreeNode[]) =>
+    nodes.some((n) => n.kind === 'folder' || n.children.length > 0);
+  return nested(win.ungrouped) || win.groups.some((g) => nested(g.children));
+}
+
+/**
+ * The browser gives a reopened window new IDs, and it can reopen windows long after startup.
+ * This service remembers the folders of closed windows and puts them back when one returns.
+ */
+export function createClosedWindows(ctx: ControllerContext) {
+  let records: PersistedWorkspaceSnapshot[] = [];
+
+  async function load(): Promise<void> {
+    if (!ctx.persistence) return;
+    records = pruneClosedWindows(await ctx.persistence.loadClosedWindows(), ctx.adapter.now());
+  }
+
+  async function remember(closed: PersistedWorkspaceSnapshot[]): Promise<void> {
+    const useful = closed.filter(persistedSnapshotHasStructure);
+    if (useful.length === 0) return;
+    records = pruneClosedWindows([...useful, ...records], ctx.adapter.now());
+    await ctx.persistence?.saveClosedWindows(records);
+  }
+
+  async function rememberMissingWindows(live: LiveBrowserView): Promise<void> {
+    const liveWindowIds = new Set(live.windows.map((w) => w.id));
+    const liveTabIds = new Set(live.tabs.map((t) => t.id));
+    const closed = ctx.data.state.windows.filter(
+      (w) =>
+        !liveWindowIds.has(w.windowId) &&
+        // A window also disappears when its tabs move elsewhere. Those tabs are not closed.
+        ![...collectWindowTabIds(w)].some((id) => liveTabIds.has(id)),
+    );
+    await remember(
+      closed.map((w) =>
+        serializeWorkspaceForPersistence([w], ctx.data.collapsedNodeIds, ctx.adapter.now()),
+      ),
+    );
+  }
+
+  /** Returns `previous` with a recovered tree for every live window that was closed before. */
+  async function reattach(
+    previous: WindowTreeSnapshot[],
+    live: LiveBrowserView,
+  ): Promise<WindowTreeSnapshot[]> {
+    if (records.length === 0) return previous;
+    const next = new Map(previous.map((w) => [w.windowId, w]));
+    let changed = false;
+    for (const win of live.windows) {
+      if (hasVirtualStructure(next.get(win.id))) continue;
+      const usedNodeIds = collectLiveNodeIds([...next.values()]);
+      const free = records.filter((r) => !recordSharesNode(r, usedNodeIds));
+      const tabs = live.tabs.filter((t) => t.windowId === win.id);
+      const match = findReopenedWindow(
+        free,
+        tabs.map((t) => t.url),
+      );
+      if (!match) continue;
+      next.set(win.id, recoverWindow(match, win, tabs, live.groups));
+      records = records.filter((r) => r !== match);
+      changed = true;
+    }
+    if (!changed) return previous;
+    await Promise.all([ctx.persistCollapsed(), ctx.persistence?.saveClosedWindows(records)]);
+    return [...next.values()];
+  }
+
+  function recoverWindow(
+    record: PersistedWorkspaceSnapshot,
+    win: { id: number; focused: boolean },
+    tabs: ChromeTabSnapshot[],
+    groups: ChromeGroupSnapshot[],
+  ): WindowTreeSnapshot {
+    const recovered = recoverWorkspaceAfterRestart({
+      persisted: record,
+      liveWindows: [
+        {
+          windowId: win.id,
+          focused: win.focused,
+          tabs,
+          groups: groups.filter((g) => g.windowId === win.id),
+        },
+      ],
+      ...(ctx.options.createId ? { createId: ctx.options.createId } : {}),
+    });
+    ctx.data.bindings = {
+      tabToNodeId: { ...ctx.data.bindings.tabToNodeId, ...recovered.bindings.tabToNodeId },
+      groupToNodeId: { ...ctx.data.bindings.groupToNodeId, ...recovered.bindings.groupToNodeId },
+    };
+    for (const id of recovered.collapsedNodeIds) ctx.data.collapsedNodeIds.add(id);
+    return recovered.windows[0]!;
+  }
+
+  return {
+    load,
+    remember,
+    rememberMissingWindows,
+    reattach,
+    hasRecords: () => records.length > 0,
+  };
+}
+
+export type ClosedWindows = ReturnType<typeof createClosedWindows>;

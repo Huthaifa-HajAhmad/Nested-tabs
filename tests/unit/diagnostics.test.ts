@@ -38,6 +38,7 @@ describe('strict allowlist session diagnostics', () => {
       redo: true,
       closeSubtree: true,
       restoreRecoverySnapshot: true,
+      previewSnapshotRestore: true,
       dismissRecoverySnapshot: true,
       toggleGroupKeepOpen: true,
       applyFocusMode: true,

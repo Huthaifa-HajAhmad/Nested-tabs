@@ -565,7 +565,7 @@ describe('OptionsApp', () => {
     const state = makeSampleState();
     state.preferences = {
       ...state.preferences,
-      behavior: { closeParentPolicy: 'close-subtree', nestUnderOpener: true },
+      behavior: { closeParentPolicy: 'close-subtree', nestUnderOpener: true, groupNewTabs: false },
     };
     state.windows[0]!.groups[0]!.children[0]!.children[0]!.children = [
       {
