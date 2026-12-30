@@ -1,0 +1,48 @@
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--nt-border);
+}
+
+.text {
+  font-size: 12px;
+  color: var(--nt-muted-fg);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.button {
+  appearance: none;
+  padding: 4px 9px;
+  border: 1px solid var(--nt-border);
+  border-radius: 6px;
+  background: var(--nt-card);
+  color: var(--nt-fg);
+  font: 600 11px var(--nt-font);
+  cursor: pointer;
+}
+
+.primary {
+  border-color: var(--nt-primary);
+  background: var(--nt-primary);
+  color: var(--nt-primary-fg);
+}
+
+.button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--nt-ring);
+  outline-offset: -1px;
+}

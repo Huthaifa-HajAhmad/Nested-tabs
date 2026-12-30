@@ -3,8 +3,9 @@ import { computeSnapshotCounts } from '../core/recovery';
 import { compileGroupingRule } from '../core/rules';
 import { parseGroupingRules } from '../core/schemas';
 import { MAX_GROUPING_RULES, parseImportedWorkspaceBundle } from '../core/snapshots';
-import type { GroupingRule } from '../core/types';
+import type { GroupingRule, RecoverySnapshotMeta } from '../core/types';
 import { type ControllerContext, validateRulePriority } from './controller-context';
+import type { WorkspacePersistence } from './persistence';
 import { validateDomainWithTldts } from './tldts-parser';
 import type { WorkspaceReconcile } from './workspace-reconcile';
 
@@ -14,6 +15,7 @@ export interface SnapshotImportHooks {
   applyPreferencePatch: (patch: Record<string, unknown>) => Promise<void>;
 }
 
+type ParsedBundle = Extract<ReturnType<typeof parseImportedWorkspaceBundle>, { ok: true }>;
 type RuleWrite = { ok: true; rules: GroupingRule[] } | { ok: false; message: string };
 
 function findInvalidRule(rules: GroupingRule[]): { code: string; message: string } | null {
@@ -94,6 +96,43 @@ export function createSnapshotImport(
     }
   }
 
+  async function saveImported(
+    persistence: WorkspacePersistence,
+    parsed: ParsedBundle,
+    label: string | undefined,
+  ): Promise<RecoverySnapshotMeta | null> {
+    const now = ctx.adapter.now();
+    const counts = computeSnapshotCounts(parsed.snapshot);
+    const id = ctx.nextId(() => `imp-${now}-${counts.tabCount}`);
+    const recoverySnapshots = await persistence.saveRecoverySnapshot({
+      meta: {
+        id,
+        createdAt: now,
+        reason: 'imported',
+        label: label?.trim() || parsed.label || 'Imported snapshot',
+        scrubbedQueryParams: parsed.scrubbedQueryParams,
+        ...counts,
+      },
+      snapshot: parsed.snapshot,
+    });
+    const saved = recoverySnapshots.find((meta) => meta.id === id);
+    if (saved) ctx.data.state = { ...ctx.data.state, recoverySnapshots };
+    return saved ?? null;
+  }
+
+  async function publishImport(
+    groupingRules: GroupingRule[],
+    preferencePatch: Record<string, unknown> | undefined,
+  ): Promise<void> {
+    if (preferencePatch) await hooks.applyPreferencePatch(preferencePatch);
+    const { windows, preferences } = ctx.data.state;
+    await ctx.publishState({
+      groupingRules,
+      suggestions: reconcile.computeWorkspaceSuggestions(windows, preferences, groupingRules),
+      rulePromotions: reconcile.computePromotions(groupingRules, preferences),
+    });
+  }
+
   return async function handleImportSnapshotJson(
     command: Extract<WorkspaceCommand, { type: 'importSnapshotJson' }>,
   ): Promise<CommandOutcome> {
@@ -111,40 +150,17 @@ export function createSnapshotImport(
     const written = await writeRules(mergeRules(previousRules, incomingRules));
     if (!written.ok) return fail('STORAGE_WRITE_FAILED', written.message);
 
-    const now = ctx.adapter.now();
-    const counts = computeSnapshotCounts(parsed.snapshot);
-    const id = ctx.nextId(() => `imp-${now}-${counts.tabCount}`);
-    const recoverySnapshots = await ctx.persistence.saveRecoverySnapshot({
-      meta: {
-        id,
-        createdAt: now,
-        reason: 'imported',
-        label: command.label?.trim() || parsed.label || 'Imported snapshot',
-        scrubbedQueryParams: parsed.scrubbedQueryParams,
-        ...counts,
-      },
-      snapshot: parsed.snapshot,
-    });
-    if (!recoverySnapshots.some((meta) => meta.id === id)) {
+    const saved = await saveImported(ctx.persistence, parsed, command.label);
+    if (!saved) {
       if (written.rules.length !== previousRules.length) await rollBackRules(previousRules);
       return fail('STORAGE_WRITE_FAILED', 'Failed to persist imported snapshot to IndexedDB.');
     }
-
-    if (command.importPreferences && parsed.preferences) {
-      await hooks.applyPreferencePatch(parsed.preferences);
-    }
-    const { windows, preferences } = ctx.data.state;
-    await ctx.publishState({
-      recoverySnapshots,
-      groupingRules: written.rules,
-      suggestions: reconcile.computeWorkspaceSuggestions(windows, preferences, written.rules),
-      rulePromotions: reconcile.computePromotions(written.rules, preferences),
-    });
+    await publishImport(written.rules, command.importPreferences ? parsed.preferences : undefined);
     return {
       ok: true,
       revision: ctx.data.state.revision,
-      snapshotId: id,
-      affectedCount: counts.tabCount,
+      snapshotId: saved.id,
+      affectedCount: saved.tabCount,
     };
   };
 }

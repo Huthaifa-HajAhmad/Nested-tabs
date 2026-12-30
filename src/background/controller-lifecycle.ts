@@ -27,10 +27,7 @@ import {
 } from '../core/recovery';
 import { mergePreferences, parseAffinityRecords, parseGroupingRules } from '../core/schemas';
 import { rebindReplacedTab } from '../core/tree';
-import {
-  type RecoverySnapshotMeta,
-  type WorkspaceState,
-} from '../core/types';
+import { type RecoverySnapshotMeta, type WorkspaceState } from '../core/types';
 import { emptyUndoJournal, pruneUndoJournal, summarizeUndoJournal } from '../core/undo';
 import type { ChromePortLike } from './chrome-adapter';
 import { type ClosedWindows } from './closed-windows';

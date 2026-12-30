@@ -8,59 +8,7 @@ import { MAX_IMPORT_JSON_BYTES } from '../../src/core/snapshots';
 import type { WorkspaceState } from '../../src/core/types';
 import { OptionsApp } from '../../src/options/OptionsApp';
 import { PopupApp } from '../../src/popup/PopupApp';
-import type { WorkspaceClientStore } from '../../src/ui/client-store';
-
-function createMockStore(state: WorkspaceState) {
-  const sendCommand = vi.fn<WorkspaceClientStore['sendCommand']>(async () => ({
-    ok: true,
-    revision: state.revision + 1,
-  }));
-  const openOptionsPage = vi.fn();
-  const clearError = vi.fn();
-  const getCurrentWindowId = vi.fn<WorkspaceClientStore['getCurrentWindowId']>(async () => null);
-  const getDiagnostics = vi.fn<WorkspaceClientStore['getDiagnostics']>(async () => []);
-  const getExtensionVersion = vi.fn<WorkspaceClientStore['getExtensionVersion']>(() => '1.2.0');
-  let current = {
-    state,
-    connectionState: 'connected' as const,
-    lastError: null as string | null,
-  };
-  const listeners = new Set<() => void>();
-
-  const store: WorkspaceClientStore = {
-    start: vi.fn(),
-    dispose: vi.fn(),
-    getSnapshot: () => current,
-    subscribe: (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    sendCommand,
-    clearError,
-    openOptionsPage,
-    getCurrentWindowId,
-    getDiagnostics,
-    getExtensionVersion,
-  };
-
-  return {
-    store,
-    sendCommand,
-    clearError,
-    openOptionsPage,
-    getCurrentWindowId,
-    getDiagnostics,
-    getExtensionVersion,
-    setState(next: WorkspaceState) {
-      current = { ...current, state: next };
-      listeners.forEach((fn) => fn());
-    },
-    setError(msg: string | null) {
-      current = { ...current, lastError: msg };
-      listeners.forEach((fn) => fn());
-    },
-  };
-}
+import { createMockStore } from './helpers/mock-store';
 
 function makeSampleState(): WorkspaceState {
   return {
@@ -602,7 +550,7 @@ describe('OptionsApp', () => {
       fireEvent.click(screen.getByRole('button', { name: /restore snapshot/i }));
     });
     expect(mock.sendCommand).toHaveBeenCalledWith({
-      type: 'restoreRecoverySnapshot',
+      type: 'previewSnapshotRestore',
       snapshotId: 'snap-1',
     });
     await act(async () => {
@@ -1308,6 +1256,7 @@ describe('OptionsApp', () => {
       type: 'exportSnapshotJson',
       scrubQueryParams: true,
       includeRules: true,
+      includePreferences: true,
     });
     expect(screen.getByLabelText(/exported snapshot json/i)).toHaveValue(
       '{"format":"nested-tabs-snapshot","version":1}',
@@ -1326,6 +1275,7 @@ describe('OptionsApp', () => {
       label: undefined,
       scrubQueryParams: true,
       importRules: true,
+      importPreferences: false,
     });
 
     // Oversized file picker selection is rejected before reading and resets input value
@@ -1991,7 +1941,7 @@ describe('OptionsApp', () => {
     ];
     const mock = createMockStore(sample);
     mock.sendCommand.mockImplementation((cmd) => {
-      if (cmd.type === 'restoreRecoverySnapshot') {
+      if (cmd.type === 'previewSnapshotRestore') {
         return new Promise<CommandResult>((resolve) => {
           resolveRestore = resolve;
         });
@@ -2054,6 +2004,7 @@ describe('OptionsApp', () => {
       json: '{"format":"nested-tabs-snapshot","version":1,"windows":[]}',
       scrubQueryParams: false,
       importRules: true,
+      importPreferences: false,
     });
   });
 });

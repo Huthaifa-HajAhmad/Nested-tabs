@@ -1,9 +1,14 @@
 import type { CommandOutcome, WorkspaceCommand } from '../core/protocol';
-import type { PersistedNodeRecord, PersistedWindowRecord } from '../core/recovery';
-import { planSnapshotRestore } from '../core/restore-plan';
-import type { GroupNode, TreeNode, WindowTreeSnapshot } from '../core/types';
+import type {
+  PersistedNodeRecord,
+  PersistedWindowRecord,
+  StoredRecoverySnapshot,
+} from '../core/recovery';
+import { planSnapshotRestore, type RestorePlan } from '../core/restore-plan';
+import type { GroupNode, RestoreMode, TreeNode, WindowTreeSnapshot } from '../core/types';
 import { ungroupedSectionNodeId } from '../core/url-policy';
 import type { ControllerContext } from './controller-context';
+import type { WorkspacePersistence } from './persistence';
 import { createTabUnloader } from './tab-unloader';
 import { collectLiveNodeIds } from './workspace-projection';
 import type { WorkspaceReconcile } from './workspace-reconcile';
@@ -96,7 +101,16 @@ function createRestoreRun(ctx: ControllerContext) {
     ctx.data.bindings.groupToNodeId[String(res.value)] = nodeId;
     const chromeGroupId = res.value;
     return {
-      group: { nodeId, kind: 'group', chromeGroupId, title, color, collapsed, shared: false, children },
+      group: {
+        nodeId,
+        kind: 'group',
+        chromeGroupId,
+        title,
+        color,
+        collapsed,
+        shared: false,
+        children,
+      },
       loose: [],
     };
   }
@@ -136,49 +150,57 @@ export function createSnapshotRestore(ctx: ControllerContext, reconcile: Workspa
     error: { code, message },
   });
 
+  /** A snapshot of a failed restart has done its job once everything in it is open again. */
+  async function forgetRestartSnapshot(persistence: WorkspacePersistence, id: string) {
+    const recoverySnapshots = await persistence.deleteRecoverySnapshot(id);
+    ctx.data.state = { ...ctx.data.state, recoverySnapshots };
+  }
+
+  async function openWindows(plan: RestorePlan) {
+    const run = createRestoreRun(ctx);
+    const windows: WindowTreeSnapshot[] = [];
+    for (const saved of plan.windows) {
+      const opened = await run.openWindow(saved);
+      if (opened) windows.push(opened);
+    }
+    return { windows, tabIds: run.createdTabIds, failedCount: run.getFailedCount() };
+  }
+
+  async function restore(
+    persistence: WorkspacePersistence,
+    { meta, snapshot }: StoredRecoverySnapshot,
+    mode: RestoreMode,
+  ): Promise<CommandOutcome> {
+    const openUrls = (await ctx.adapter.getTabs()).map((t) => t.url);
+    const plan = planSnapshotRestore(snapshot, mode, openUrls);
+    const { windows, tabIds, failedCount } = await openWindows(plan);
+    if (failedCount > 0 && tabIds.length === 0) {
+      return fail('RESTORE_FAILED', 'Failed to create tabs from recovery snapshot.');
+    }
+    const isComplete = mode === 'all' && failedCount === 0 && plan.blockedCount === 0;
+    if (isComplete && meta.reason === 'ambiguous_restart') {
+      await forgetRestartSnapshot(persistence, meta.id);
+    }
+    await Promise.all([ctx.persistBindings(), ctx.persistCollapsed()]);
+    await reconcile.reconcileFromChromeLocked(windows, false);
+    await ctx.saveDurableNow();
+    unloader.unloadWhenReady(tabIds);
+    if (failedCount > 0) {
+      const message = `${failedCount} tab(s) could not be restored; snapshot kept.`;
+      return fail('PARTIAL_RESTORE_FAILED', message);
+    }
+    return { ok: true, revision: ctx.data.state.revision, affectedCount: tabIds.length };
+  }
+
   return async function handleRestoreRecoverySnapshot(
     command: Extract<WorkspaceCommand, { type: 'restoreRecoverySnapshot' }>,
   ): Promise<CommandOutcome> {
-    const { createTab, createWindow, groupTabs } = ctx.adapter;
-    if (!ctx.persistence || !createTab || !createWindow || !groupTabs) {
+    const { persistence, adapter } = ctx;
+    if (!persistence || !adapter.createTab || !adapter.createWindow || !adapter.groupTabs) {
       return fail('UNSUPPORTED', 'Snapshot restore is unavailable.');
     }
-    const stored = await ctx.persistence.getRecoverySnapshot(command.snapshotId);
+    const stored = await persistence.getRecoverySnapshot(command.snapshotId);
     if (!stored) return fail('SNAPSHOT_NOT_FOUND', 'Recovery snapshot no longer exists.');
-
-    const mode = command.mode ?? 'all';
-    const openUrls = (await ctx.adapter.getTabs()).map((t) => t.url);
-    const plan = planSnapshotRestore(stored.snapshot, mode, openUrls);
-    const run = createRestoreRun(ctx);
-    const restored: WindowTreeSnapshot[] = [];
-    for (const win of plan.windows) {
-      const opened = await run.openWindow(win);
-      if (opened) restored.push(opened);
-    }
-    const failedCount = run.getFailedCount();
-    if (failedCount > 0 && run.createdTabIds.length === 0) {
-      return fail('RESTORE_FAILED', 'Failed to create tabs from recovery snapshot.');
-    }
-
-    const isComplete = mode === 'all' && failedCount === 0 && plan.blockedCount === 0;
-    if (isComplete && stored.meta.reason === 'ambiguous_restart') {
-      const recoverySnapshots = await ctx.persistence.deleteRecoverySnapshot(command.snapshotId);
-      ctx.data.state = { ...ctx.data.state, recoverySnapshots };
-    }
-    await Promise.all([ctx.persistBindings(), ctx.persistCollapsed()]);
-    await reconcile.reconcileFromChromeLocked(restored, false);
-    await ctx.saveDurableNow();
-    unloader.unloadWhenReady(run.createdTabIds);
-    if (failedCount > 0) {
-      return fail(
-        'PARTIAL_RESTORE_FAILED',
-        `${failedCount} tab(s) could not be restored; snapshot kept.`,
-      );
-    }
-    return {
-      ok: true,
-      revision: ctx.data.state.revision,
-      affectedCount: run.createdTabIds.length,
-    };
+    return restore(persistence, stored, command.mode ?? 'all');
   };
 }

@@ -44,7 +44,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
 
   const workspace = usePopupWorkspace(store, state, currentWindowId, effectiveSearchQuery);
   useDocumentTheme(workspace.appearance.theme);
-  const { busySnapshotId, runSnapshotCommand } = useRecoveryActions(store);
+  const recovery = useRecoveryActions(store);
   usePopupPaint(workspace.activeWindow, workspace.rows.length);
 
   const viewport = useTreeViewport(workspace.rows, workspace.densityCfg.rowH, scrollRef);
@@ -166,8 +166,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       <RecoveryBanner
         latestRecovery={workspace.latestRecovery}
         totalCount={workspace.recoverySnapshots.length}
-        busySnapshotId={busySnapshotId}
-        runSnapshotCommand={runSnapshotCommand}
+        recovery={recovery}
       />
 
       <SearchBar
@@ -298,7 +297,7 @@ export function PopupApp({ store, currentWindowId }: PopupAppProps) {
       )}
 
       <footer className={styles.footer}>
-        <span>v1.2 · Zero content scripts</span>
+        <span>v{store.getExtensionVersion()} · Zero content scripts</span>
         <span>rev {state?.revision ?? 0}</span>
       </footer>
     </div>

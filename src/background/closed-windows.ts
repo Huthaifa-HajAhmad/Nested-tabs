@@ -1,8 +1,4 @@
-import {
-  findReopenedWindow,
-  pruneClosedWindows,
-  recordSharesNode,
-} from '../core/closed-windows';
+import { findReopenedWindow, pruneClosedWindows, recordSharesNode } from '../core/closed-windows';
 import {
   persistedSnapshotHasStructure,
   type PersistedWorkspaceSnapshot,

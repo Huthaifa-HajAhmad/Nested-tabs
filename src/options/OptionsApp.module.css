@@ -963,3 +963,28 @@
     border: 1px solid ButtonText;
   }
 }
+
+.snapshotRow {
+  flex-wrap: wrap;
+}
+
+.snapshotRow .keepOpenMeta {
+  flex-wrap: wrap;
+}
+
+.welcomeSteps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.welcomeSteps kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--nt-border);
+  border-radius: 5px;
+  font-family: var(--nt-mono);
+  font-size: 12px;
+}

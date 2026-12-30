@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nested Tabs — Restore Choice & Welcome Mockup</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      :root {
+        color-scheme: dark light;
+        --nt-bg: #0f1115;
+        --nt-fg: #eef0f4;
+        --nt-card: #171a21;
+        --nt-muted: #222630;
+        --nt-muted-fg: #9aa4b4;
+        --nt-secondary: #1f242e;
+        --nt-secondary-fg: #dce1ea;
+        --nt-border: #2c3240;
+        --nt-primary: #2563eb;
+        --nt-primary-fg: #ffffff;
+        --nt-accent-surface: rgba(37, 99, 235, 0.19);
+        --nt-hover-surface: rgba(255, 255, 255, 0.06);
+        --nt-danger: #f87171;
+        --nt-warning: #fbbf24;
+        --nt-success: #4ade80;
+        --nt-ring: #60a5fa;
+        --nt-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        --nt-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      @media (prefers-color-scheme: light) {
+        :root {
+          --nt-bg: #f6f7f9;
+          --nt-fg: #141820;
+          --nt-card: #ffffff;
+          --nt-muted: #eef0f4;
+          --nt-muted-fg: #525d70;
+          --nt-secondary: #f2f4f7;
+          --nt-secondary-fg: #222937;
+          --nt-border: #d8dde6;
+          --nt-accent-surface: rgba(37, 99, 235, 0.11);
+          --nt-hover-surface: rgba(20, 24, 32, 0.055);
+          --nt-danger: #dc2626;
+          --nt-warning: #b45309;
+          --nt-success: #15803d;
+          --nt-ring: #2563eb;
+        }
+      }
+
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --nt-bg: #f6f7f9;
+        --nt-fg: #141820;
+        --nt-card: #ffffff;
+        --nt-muted-fg: #525d70;
+        --nt-secondary: #f2f4f7;
+        --nt-border: #d8dde6;
+        --nt-accent-surface: rgba(37, 99, 235, 0.11);
+        --nt-ring: #2563eb;
+      }
+
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--nt-bg);
+        color: var(--nt-fg);
+        font: 13px/1.5 var(--nt-font);
+      }
+
+      main {
+        display: grid;
+        gap: 24px;
+        max-width: 800px;
+        margin: 0 auto;
+      }
+
+      h1,
+      h2 {
+        margin: 0;
+        font-size: 16px;
+      }
+
+      h2 {
+        font-size: 12.5px;
+      }
+
+      .card {
+        display: grid;
+        gap: 12px;
+        padding: 18px 20px;
+        border: 1px solid var(--nt-border);
+        border-radius: 12px;
+        background: var(--nt-card);
+      }
+
+      .steps {
+        display: grid;
+        gap: 8px;
+        margin: 0;
+        padding-left: 18px;
+      }
+
+      .row,
+      .choice {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .row {
+        padding: 8px 10px;
+        border: 1px solid var(--nt-border);
+        border-radius: 8px;
+        background: var(--nt-secondary);
+      }
+
+      .choice {
+        width: 100%;
+        padding-top: 8px;
+        border-top: 1px solid var(--nt-border);
+      }
+
+      .choice[hidden] {
+        display: none;
+      }
+
+      .muted {
+        color: var(--nt-muted-fg);
+        font-size: 12px;
+      }
+
+      .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      button {
+        padding: 4px 10px;
+        border: 1px solid var(--nt-border);
+        border-radius: 7px;
+        background: var(--nt-secondary);
+        color: var(--nt-fg);
+        font: 600 12px var(--nt-font);
+        cursor: pointer;
+      }
+
+      button.primary {
+        border-color: var(--nt-primary);
+        background: var(--nt-primary);
+        color: var(--nt-primary-fg);
+      }
+
+      button:focus-visible {
+        outline: 2px solid var(--nt-ring);
+        outline-offset: 1px;
+      }
+
+      kbd {
+        padding: 1px 5px;
+        border: 1px solid var(--nt-border);
+        border-radius: 5px;
+        font-family: var(--nt-mono);
+      }
+
+      .popup {
+        width: 420px;
+        overflow: hidden;
+        padding: 0;
+        gap: 0;
+      }
+
+      .banner {
+        padding: 8px 10px;
+        background: var(--nt-accent-surface);
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="buttons"><button type="button" id="theme">Switch light / dark</button></div>
+
+      <section class="card" aria-labelledby="welcome">
+        <h1 id="welcome">Nested Tabs is ready</h1>
+        <p class="muted" style="margin: 0">
+          Your open tabs were not moved. A copy of all windows was saved under Snapshots.
+        </p>
+        <ol class="steps">
+          <li>
+            <strong>Turn off other tab group extensions.</strong> Two extensions that move the same
+            tabs work against each other.
+          </li>
+          <li>
+            <strong>Pin the icon.</strong> Open the Extensions menu in the toolbar and show Nested
+            Tabs.
+          </li>
+          <li><strong>Open the tree.</strong> Click the icon or press <kbd>Alt+Shift+N</kbd>.</li>
+        </ol>
+        <div class="buttons">
+          <button type="button" class="primary">Start using Nested Tabs</button>
+          <button type="button">Show saved snapshots</button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="snapshots">
+        <h2 id="snapshots">Saved Snapshots</h2>
+        <div class="row">
+          <span
+            ><strong>Before Nested Tabs</strong> · First install
+            <span class="muted">12 tabs · 0 folders</span></span
+          >
+          <span class="buttons">
+            <button type="button" data-restore="options">Restore</button>
+            <button type="button">Export</button>
+            <button type="button">Delete</button>
+          </span>
+          <div class="choice" id="options">
+            <span class="muted">
+              5 of 12 tabs are not open now. 1 page cannot be opened by an extension.
+            </span>
+            <span class="buttons">
+              <button type="button" class="primary">Open 5 missing tabs</button>
+              <button type="button">Open all 12 tabs</button>
+              <button type="button" data-cancel="options">Cancel</button>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card popup" aria-label="Popup preview">
+        <div class="banner">
+          <div class="row" style="border: 0; padding: 0; background: none">
+            <span>Snapshot available (12 tabs, 3 folders)</span>
+            <span class="buttons">
+              <button type="button" class="primary" data-restore="popup">Restore</button>
+              <button type="button">Dismiss</button>
+            </span>
+          </div>
+          <div class="choice" id="popup" hidden>
+            <span class="muted">5 of 12 tabs are not open now.</span>
+            <span class="buttons">
+              <button type="button" class="primary">Open 5 missing tabs</button>
+              <button type="button">Open all 12 tabs</button>
+              <button type="button" data-cancel="popup">Cancel</button>
+            </span>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script>
+      const show = (id, visible) => (document.getElementById(id).hidden = !visible);
+      for (const b of document.querySelectorAll('[data-restore]'))
+        b.addEventListener('click', () => show(b.dataset.restore, true));
+      for (const b of document.querySelectorAll('[data-cancel]'))
+        b.addEventListener('click', () => show(b.dataset.cancel, false));
+      document.getElementById('theme').addEventListener('click', () => {
+        const root = document.documentElement;
+        root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+      });
+    </script>
+  </body>
+</html>

@@ -14,6 +14,7 @@ import type {
 } from '../core/undo';
 import { normalizeSplitViewId } from '../core/url-policy';
 import type { ControllerContext } from './controller-context';
+import { toLiveTabNode } from './live-tab-node';
 
 type OpError = CommandError | null;
 
@@ -49,6 +50,10 @@ export function createCheckpointApplier(ctx: ControllerContext) {
   function isMovable(tab: ChromeTabSnapshot | undefined): tab is ChromeTabSnapshot {
     if (!tab || tab.pinned || normalizeSplitViewId(tab.splitViewId) !== undefined) return false;
     return !live.groups.get(tab.groupId)?.shared;
+  }
+
+  function findGroup(savedNodeId: string): ChromeGroupSnapshot | undefined {
+    return live.groups.get(groupIdByNodeId.get(savedNodeId) ?? -1);
   }
 
   function movableTabs(nodes: UndoTreeNodeRecord[]): ChromeTabSnapshot[] {
@@ -100,31 +105,40 @@ export function createCheckpointApplier(ctx: ControllerContext) {
     };
   }
 
+  /** Puts tabs into an existing group, or into a new one when `targetGroupId` is undefined. */
+  async function groupTabs(
+    tabs: ChromeTabSnapshot[],
+    targetGroupId: number | undefined,
+  ): Promise<{ groupId: number } | { error: CommandError }> {
+    const joining = tabs.filter((t) => targetGroupId === undefined || t.groupId !== targetGroupId);
+    if (joining.length === 0 && targetGroupId !== undefined) return { groupId: targetGroupId };
+    const tabIds = joining.map((t) => t.id);
+    const res = await ctx.runTabOp(() => ctx.adapter.groupTabs!(tabIds, targetGroupId));
+    if (!res.ok) return { error: { code: res.code, message: res.message } };
+    for (const tab of joining) tab.groupId = res.value;
+    return { groupId: res.value };
+  }
+
   async function restoreGroup(saved: UndoGroupRecord, windowId: number): Promise<OpError> {
     const tabs = movableTabs(saved.children);
     const moveError = await moveToWindow(tabs, windowId);
-    if (moveError) return moveError;
+    return moveError ?? regroup(saved, tabs, windowId);
+  }
 
-    const current = live.groups.get(groupIdByNodeId.get(saved.nodeId) ?? -1);
+  async function regroup(
+    saved: UndoGroupRecord,
+    tabs: ChromeTabSnapshot[],
+    windowId: number,
+  ): Promise<OpError> {
+    const current = findGroup(saved.nodeId);
     if (current?.shared || tabs.length === 0 || !ctx.adapter.groupTabs) return null;
     const reusable = current?.windowId === windowId ? current : undefined;
-    const joining = reusable ? tabs.filter((t) => t.groupId !== reusable.id) : tabs;
-    let groupId = reusable?.id ?? -1;
-    if (joining.length > 0) {
-      const res = await ctx.runTabOp(() =>
-        ctx.adapter.groupTabs!(
-          joining.map((t) => t.id),
-          reusable?.id,
-        ),
-      );
-      if (!res.ok) return { code: res.code, message: res.message };
-      groupId = res.value;
-    }
-    if (groupId === -1) return null;
-    for (const tab of joining) tab.groupId = groupId;
-    groupIdByNodeId.set(saved.nodeId, groupId);
-    if (!reusable) bindNewGroup(groupId, saved.nodeId, current);
-    await restoreGroupLook(groupId, saved);
+    const grouped = await groupTabs(tabs, reusable?.id);
+    if ('error' in grouped) return grouped.error;
+
+    groupIdByNodeId.set(saved.nodeId, grouped.groupId);
+    if (!reusable) bindNewGroup(grouped.groupId, saved.nodeId, current);
+    await restoreGroupLook(grouped.groupId, saved);
     return null;
   }
 
@@ -157,31 +171,13 @@ export function createCheckpointApplier(ctx: ControllerContext) {
       const children = buildNodes(n.children);
       if (n.kind === 'folder') return [{ ...n, kind: 'folder', children }];
       const tab = live.tabs.get(tabIdByNodeId.get(n.nodeId) ?? -1);
-      if (!tab) return children;
-      const splitViewId = normalizeSplitViewId(tab.splitViewId);
-      return [
-        {
-          nodeId: n.nodeId,
-          kind: 'tab',
-          tabId: tab.id,
-          title: tab.title || n.title,
-          url: tab.url,
-          active: tab.active,
-          audible: tab.audible,
-          muted: tab.muted,
-          discarded: tab.discarded,
-          collapsed: n.collapsed,
-          ...(tab.favIconUrl ? { favIconUrl: tab.favIconUrl } : {}),
-          ...(splitViewId !== undefined ? { splitViewId } : {}),
-          children,
-        },
-      ];
+      return tab ? [toLiveTabNode(n, tab, children)] : children;
     });
   }
 
   function buildGroups(saved: UndoWindowStateRecord): GroupNode[] {
     return saved.groups.flatMap((g): GroupNode[] => {
-      const group = live.groups.get(groupIdByNodeId.get(g.nodeId) ?? -1);
+      const group = findGroup(g.nodeId);
       if (!group || group.windowId !== saved.windowId) return [];
       return [
         {

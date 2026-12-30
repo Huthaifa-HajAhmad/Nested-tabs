@@ -1,31 +1,8 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Worker } from '@playwright/test';
-
-const DIST_DIR = resolve(process.cwd(), 'dist');
-
-function resolveChromiumExecutable(): string | undefined {
-  const defaultExe = chromium.executablePath();
-  if (defaultExe && existsSync(defaultExe)) {
-    return defaultExe;
-  }
-  const localAppData = process.env.LOCALAPPDATA;
-  if (!localAppData) return undefined;
-  const cacheDir = join(localAppData, 'ms-playwright');
-  if (!existsSync(cacheDir)) return undefined;
-
-  const candidates = readdirSync(cacheDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name.startsWith('chromium-'))
-    .map((d) => d.name)
-    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-
-  for (const dir of candidates) {
-    const winExe = join(cacheDir, dir, 'chrome-win64', 'chrome.exe');
-    if (existsSync(winExe)) return winExe;
-  }
-  return undefined;
-}
+import { DIST_DIR, resolveChromiumExecutable } from './support/browser';
 
 async function launchExtension(): Promise<{
   context: BrowserContext;
@@ -943,6 +920,7 @@ test.describe('Nested Tabs MV3 Popup Extension E2E', () => {
       // Restore Q4 Clean -> recreates scrubbed tab & retains Q4 Clean for reuse
       const tabsBeforeRestore = await sw.evaluate(async () => (await chrome.tabs.query({})).length);
       await optionsPage.getByRole('button', { name: /Restore Q4 Clean/i }).click();
+      await optionsPage.getByRole('button', { name: /^Open all/ }).click();
       await expect
         .poll(async () => sw.evaluate(async () => (await chrome.tabs.query({})).length))
         .toBeGreaterThan(tabsBeforeRestore);

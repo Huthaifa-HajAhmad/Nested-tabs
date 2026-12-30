@@ -35,7 +35,10 @@ describe('rules that name a folder', () => {
     await settleEvents(controller);
     await settleEvents(controller);
 
-    expect(outline(group().children)).toEqual(['https://dev.test/', 'Rust/[https://docs.rs/serde]']);
+    expect(outline(group().children)).toEqual([
+      'https://dev.test/',
+      'Rust/[https://docs.rs/serde]',
+    ]);
   });
 
   it('uses a folder with that name even when it is inside another folder', async () => {

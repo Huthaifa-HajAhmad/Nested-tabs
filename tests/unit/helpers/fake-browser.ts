@@ -4,7 +4,10 @@ import {
   type WorkspacePersistenceDriver,
 } from '../../../src/background/persistence';
 import { createWorkspaceController, type WorkspaceController } from '../../../src/background/store';
-import type { PersistedWorkspaceSnapshot, StoredRecoverySnapshot } from '../../../src/core/recovery';
+import type {
+  PersistedWorkspaceSnapshot,
+  StoredRecoverySnapshot,
+} from '../../../src/core/recovery';
 import type { ChromeGroupSnapshot, ChromeTabSnapshot, TreeNode } from '../../../src/core/types';
 
 export interface TabSeed {

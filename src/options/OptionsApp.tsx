@@ -21,6 +21,7 @@ import { useGroupingRules } from './useGroupingRules';
 import { useSessionDiagnostics } from './useSessionDiagnostics';
 import { useSimulator } from './useSimulator';
 import { useSnapshotTransfer } from './useSnapshotTransfer';
+import { WelcomePanel } from './WelcomePanel';
 
 export interface OptionsAppProps {
   store: WorkspaceClientStore;
@@ -29,6 +30,7 @@ export interface OptionsAppProps {
 export function OptionsApp({ store }: OptionsAppProps) {
   const { state, connectionState, lastError } = useWorkspaceStore(store);
   const [activeTab, setActiveTab] = useState<StudioTabId>('appearance');
+  const [showWelcome, setShowWelcome] = useState(() => window.location.hash === '#welcome');
 
   const preferences = state?.preferences ?? DEFAULT_PREFERENCES;
   const { appearance, behavior, focus, grouping, lifecycle } = preferences;
@@ -39,7 +41,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
   const lockedTabNodeIds = state?.lockedTabNodeIds ?? [];
 
   useDocumentTheme(appearance.theme);
-  const { busySnapshotId, runSnapshotCommand } = useRecoveryActions(store);
+  const recovery = useRecoveryActions(store);
   const diagnostics = useSessionDiagnostics(store, activeTab === 'tree');
   const rules = useGroupingRules(store, groupingRules);
   const decisionActions = useDecisionActions(store);
@@ -71,6 +73,11 @@ export function OptionsApp({ store }: OptionsAppProps) {
     void store.sendCommand({ type: 'updatePreferences', patch });
   }
 
+  function closeWelcome() {
+    window.history.replaceState(null, '', window.location.pathname);
+    setShowWelcome(false);
+  }
+
   return (
     <div
       className={styles.shell}
@@ -87,7 +94,8 @@ export function OptionsApp({ store }: OptionsAppProps) {
           <span>Nested Tabs — Options &amp; Decision Studio</span>
         </div>
         <span className={styles.badge}>
-          v1.2 · {connectionState === 'connected' ? 'Worker live' : connectionState}
+          v{store.getExtensionVersion()} ·{' '}
+          {connectionState === 'connected' ? 'Worker live' : connectionState}
         </span>
       </header>
 
@@ -109,6 +117,16 @@ export function OptionsApp({ store }: OptionsAppProps) {
             </div>
           )}
 
+          {showWelcome && (
+            <WelcomePanel
+              onClose={closeWelcome}
+              onShowSnapshots={() => {
+                closeWelcome();
+                setActiveTab('snapshots');
+              }}
+            />
+          )}
+
           {activeTab === 'appearance' && (
             <AppearancePanel appearance={appearance} updatePrefs={updatePrefs} />
           )}
@@ -121,8 +139,7 @@ export function OptionsApp({ store }: OptionsAppProps) {
               windowCount={windows.length}
               totalTabs={totalTabs}
               autoRecoverySnapshots={autoRecoverySnapshots}
-              busySnapshotId={busySnapshotId}
-              runSnapshotCommand={runSnapshotCommand}
+              recovery={recovery}
               diagnostics={diagnostics}
             />
           )}
@@ -159,8 +176,9 @@ export function OptionsApp({ store }: OptionsAppProps) {
           {activeTab === 'snapshots' && (
             <SnapshotsPanel
               snapshots={state?.recoverySnapshots ?? []}
-              busySnapshotId={busySnapshotId}
-              runSnapshotCommand={runSnapshotCommand}
+              settings={preferences.snapshots}
+              updatePrefs={updatePrefs}
+              recovery={recovery}
               transfer={snapshotTransfer}
             />
           )}

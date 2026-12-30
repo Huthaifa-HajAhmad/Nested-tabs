@@ -1,21 +1,25 @@
-import type { RecoverySnapshotMeta } from '../core/types';
-import type { RecoverySnapshotCommand } from '../ui/useRecoveryActions';
+import type { PartialPreferences, Preferences, RecoverySnapshotMeta } from '../core/types';
+import type { RecoveryActions } from '../ui/useRecoveryActions';
 import styles from './OptionsApp.module.css';
+import { SettingSwitch } from './SettingSwitch';
 import { SnapshotImport } from './SnapshotImport';
 import { SnapshotList } from './SnapshotList';
+import { SnapshotSchedule } from './SnapshotSchedule';
 import type { useSnapshotTransfer } from './useSnapshotTransfer';
 
 interface SnapshotsPanelProps {
   snapshots: RecoverySnapshotMeta[];
-  busySnapshotId: string | null;
-  runSnapshotCommand: (snapshotId: string, command: RecoverySnapshotCommand) => Promise<void>;
+  settings: Preferences['snapshots'];
+  updatePrefs: (patch: PartialPreferences) => void;
+  recovery: RecoveryActions;
   transfer: ReturnType<typeof useSnapshotTransfer>;
 }
 
 export function SnapshotsPanel({
   snapshots,
-  busySnapshotId,
-  runSnapshotCommand,
+  settings,
+  updatePrefs,
+  recovery,
   transfer,
 }: SnapshotsPanelProps) {
   return (
@@ -53,32 +57,24 @@ export function SnapshotsPanel({
               onChange={(e) => transfer.setSnapLabel(e.target.value)}
             />
           </div>
-          <div className={styles.snapSwitchGroup}>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={transfer.scrubQueryParams}
-              aria-label="Scrub URL query parameters"
-              className={`${styles.switchBtn} ${transfer.scrubQueryParams ? styles.switchOn : ''}`}
-              onClick={transfer.toggleScrubQueryParams}
-            >
-              <span className={styles.switchThumb} />
-            </button>
-            <span className={styles.snapSwitchLabel}>Scrub query params &amp; hashes</span>
-          </div>
-          <div className={styles.snapSwitchGroup}>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={transfer.includeRulesOnExport}
-              aria-label="Include grouping rules on export"
-              className={`${styles.switchBtn} ${transfer.includeRulesOnExport ? styles.switchOn : ''}`}
-              onClick={transfer.toggleIncludeRulesOnExport}
-            >
-              <span className={styles.switchThumb} />
-            </button>
-            <span className={styles.snapSwitchLabel}>Include rules</span>
-          </div>
+          <SettingSwitch
+            name="Scrub URL query parameters"
+            label="Scrub query params & hashes"
+            checked={transfer.scrubQueryParams}
+            onToggle={transfer.toggleScrubQueryParams}
+          />
+          <SettingSwitch
+            name="Include grouping rules on export"
+            label="Include rules"
+            checked={transfer.includeRulesOnExport}
+            onToggle={transfer.toggleIncludeRulesOnExport}
+          />
+          <SettingSwitch
+            name="Include settings on export"
+            label="Include settings"
+            checked={transfer.includeSettingsOnExport}
+            onToggle={transfer.toggleIncludeSettingsOnExport}
+          />
         </div>
         <div className={styles.rowBtnGroup}>
           <button
@@ -98,10 +94,11 @@ export function SnapshotsPanel({
         </div>
       </div>
 
+      <SnapshotSchedule settings={settings} updatePrefs={updatePrefs} />
+
       <SnapshotList
         snapshots={snapshots}
-        busySnapshotId={busySnapshotId}
-        runSnapshotCommand={runSnapshotCommand}
+        recovery={recovery}
         onExportSnapshot={transfer.handleExportSnapshot}
       />
 

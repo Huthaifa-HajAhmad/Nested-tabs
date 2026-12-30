@@ -18,7 +18,8 @@ async function setup() {
     controller.handleExternalEvent({ type: 'alarm.fired', name: SCHEDULED_SNAPSHOT_ALARM_NAME });
     await settleEvents(controller);
   };
-  const scheduled = () => [...memory.recovery.values()].filter((e) => e.meta.reason === 'scheduled');
+  const scheduled = () =>
+    [...memory.recovery.values()].filter((e) => e.meta.reason === 'scheduled');
   return { browser, controller, fireAlarm, scheduled };
 }
 

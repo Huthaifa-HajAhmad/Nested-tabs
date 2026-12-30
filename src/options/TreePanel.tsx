@@ -4,7 +4,8 @@ import type {
   Preferences,
   RecoverySnapshotMeta,
 } from '../core/types';
-import type { RecoverySnapshotCommand } from '../ui/useRecoveryActions';
+import { RestoreChoice } from '../ui/RestoreChoice';
+import type { RecoveryActions } from '../ui/useRecoveryActions';
 import styles from './OptionsApp.module.css';
 import { SessionDiagnostics } from './SessionDiagnostics';
 import type { useSessionDiagnostics } from './useSessionDiagnostics';
@@ -16,8 +17,7 @@ interface TreePanelProps {
   windowCount: number;
   totalTabs: number;
   autoRecoverySnapshots: RecoverySnapshotMeta[];
-  busySnapshotId: string | null;
-  runSnapshotCommand: (snapshotId: string, command: RecoverySnapshotCommand) => Promise<void>;
+  recovery: RecoveryActions;
   diagnostics: ReturnType<typeof useSessionDiagnostics>;
 }
 
@@ -28,8 +28,7 @@ export function TreePanel({
   windowCount,
   totalTabs,
   autoRecoverySnapshots,
-  busySnapshotId,
-  runSnapshotCommand,
+  recovery,
   diagnostics,
 }: TreePanelProps) {
   return (
@@ -103,19 +102,46 @@ export function TreePanel({
         </div>
       </div>
 
+      <div className={styles.fieldRow}>
+        <div className={styles.fieldLabel}>
+          <strong>New Tabs</strong>
+          <span>Where a new tab goes when it was not opened from a grouped tab</span>
+        </div>
+        <div className={styles.seg} role="group" aria-label="New tabs">
+          {[
+            { value: true, label: 'Join last used group' },
+            { value: false, label: 'Stay ungrouped' },
+          ].map((opt) => (
+            <button
+              key={opt.label}
+              type="button"
+              className={`${styles.segBtn} ${
+                behavior.groupNewTabs === opt.value ? styles.segBtnActive : ''
+              }`}
+              aria-pressed={behavior.groupNewTabs === opt.value}
+              onClick={() => updatePrefs({ behavior: { groupNewTabs: opt.value } })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {autoRecoverySnapshots.length > 0 && (
         <div className={styles.fieldRow}>
           <div className={styles.fieldLabel}>
             <strong>Recoverable Restart Snapshots</strong>
             <span>
-              Saved when duplicate URLs could not be unambiguously matched after restart. Restore
-              recreates grouped and ungrouped tabs and virtual folders into the focused window
-              without duplicating pinned tabs.
+              Saved when tabs could not be matched with certainty after a restart. Restore opens
+              each saved window again in a new window and leaves your open windows alone.
             </span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {autoRecoverySnapshots.map((snap, idx) => (
-              <div key={snap.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div
+                key={snap.id}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}
+              >
                 <span style={{ fontSize: 12 }}>
                   {snap.tabCount} tabs · {snap.folderCount} folders
                 </span>
@@ -123,13 +149,8 @@ export function TreePanel({
                   type="button"
                   className={styles.segBtn}
                   aria-label={`Restore snapshot ${idx + 1} (${snap.tabCount} tabs, ${snap.folderCount} folders)`}
-                  disabled={busySnapshotId !== null}
-                  onClick={() =>
-                    void runSnapshotCommand(snap.id, {
-                      type: 'restoreRecoverySnapshot',
-                      snapshotId: snap.id,
-                    })
-                  }
+                  disabled={recovery.busySnapshotId !== null}
+                  onClick={() => void recovery.askRestore(snap.id)}
                 >
                   Restore
                 </button>
@@ -137,16 +158,12 @@ export function TreePanel({
                   type="button"
                   className={styles.segBtn}
                   aria-label={`Dismiss snapshot ${idx + 1}`}
-                  disabled={busySnapshotId !== null}
-                  onClick={() =>
-                    void runSnapshotCommand(snap.id, {
-                      type: 'dismissRecoverySnapshot',
-                      snapshotId: snap.id,
-                    })
-                  }
+                  disabled={recovery.busySnapshotId !== null}
+                  onClick={() => void recovery.dismiss(snap.id)}
                 >
                   Dismiss
                 </button>
+                <RestoreChoice snapshotId={snap.id} recovery={recovery} />
               </div>
             ))}
           </div>

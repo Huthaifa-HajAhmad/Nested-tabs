@@ -1,4 +1,5 @@
 import styles from './OptionsApp.module.css';
+import { SettingSwitch } from './SettingSwitch';
 import type { useSnapshotTransfer } from './useSnapshotTransfer';
 
 interface SnapshotImportProps {
@@ -47,19 +48,18 @@ export function SnapshotImport({ transfer }: SnapshotImportProps) {
               transfer.handleImportFile(file);
             }}
           />
-          <div className={styles.snapSwitchGroup}>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={transfer.importRulesOnImport}
-              aria-label="Import bundled grouping rules"
-              className={`${styles.switchBtn} ${transfer.importRulesOnImport ? styles.switchOn : ''}`}
-              onClick={transfer.toggleImportRulesOnImport}
-            >
-              <span className={styles.switchThumb} />
-            </button>
-            <span className={styles.snapSwitchLabel}>Import bundled rules</span>
-          </div>
+          <SettingSwitch
+            name="Import bundled grouping rules"
+            label="Import bundled rules"
+            checked={transfer.importRulesOnImport}
+            onToggle={transfer.toggleImportRulesOnImport}
+          />
+          <SettingSwitch
+            name="Import settings"
+            label="Replace my settings"
+            checked={transfer.importSettingsOnImport}
+            onToggle={transfer.toggleImportSettingsOnImport}
+          />
           <button
             type="button"
             className={styles.primaryBtn}

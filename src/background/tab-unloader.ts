@@ -9,6 +9,14 @@ function hasRealTitle(tab: ChromeTabSnapshot): boolean {
   return tab.title !== '' && !tab.url.includes(tab.title);
 }
 
+function hasLoaded(tab: ChromeTabSnapshot): boolean {
+  return hasRealTitle(tab) || tab.status === 'complete';
+}
+
+function hasReachedPage(tab: ChromeTabSnapshot): boolean {
+  return tab.url !== '' && tab.pendingUrl === undefined;
+}
+
 /**
  * Frees the memory of restored background tabs. A tab must reach its page first: a tab that is
  * unloaded earlier forgets its URL and stays blank.
@@ -17,10 +25,9 @@ export function createTabUnloader(ctx: ControllerContext) {
   async function poll(waiting: Set<number>, pollsLeft: number): Promise<void> {
     for (const tab of await ctx.adapter.getTabs()) {
       if (!waiting.has(tab.id)) continue;
-      const reachedPage = tab.url !== '' && tab.pendingUrl === undefined;
-      const ready = hasRealTitle(tab) || tab.status === 'complete' || pollsLeft === 0;
-      if (tab.active || tab.discarded) waiting.delete(tab.id);
-      else if (reachedPage && ready) {
+      if (tab.active || tab.discarded) {
+        waiting.delete(tab.id);
+      } else if (hasReachedPage(tab) && (hasLoaded(tab) || pollsLeft === 0)) {
         waiting.delete(tab.id);
         await ctx.runTabOp(async () => ctx.adapter.discardTab?.(tab.id));
       }

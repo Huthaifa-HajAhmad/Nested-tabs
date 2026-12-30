@@ -13,10 +13,7 @@ import { ungroupedSectionNodeId } from '../core/url-policy';
 import { type ControllerContext } from './controller-context';
 import { createCrossWindowMove } from './cross-window-move';
 import { captureMovedTabs, createManualMoveEffects } from './manual-move-effects';
-import {
-  updateNodeCollapsed,
-  type WorkspaceProjection,
-} from './workspace-projection';
+import { updateNodeCollapsed, type WorkspaceProjection } from './workspace-projection';
 import { type WorkspaceReconcile } from './workspace-reconcile';
 import { type HistoryCommands } from './history-commands';
 

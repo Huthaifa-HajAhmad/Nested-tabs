@@ -55,12 +55,14 @@ function createFakeRuntime(extId = 'ext-self') {
   const committedListeners: Array<(details: { tabId: number; frameId: number; url: string }) => void> = [];
   const alarmListeners: Array<(alarm: { name: string }) => void> = [];
 
+  const installedListeners: Array<(details: { reason: string }) => void> = [];
+
   const runtime: ChromeRuntimeLike = {
     id: extId,
     onConnect: { addListener: (fn) => onConnectListeners.push(fn) },
     onMessage: { addListener: (fn) => onMessageListeners.push(fn) },
-    onInstalled: { addListener: () => {} },
-    openWelcomePage: async () => {},
+    onInstalled: { addListener: (fn) => installedListeners.push(fn) },
+    openWelcomePage: vi.fn(async () => {}),
     tabs: {
       onCreated: { addListener: (fn) => tabListeners.onCreated.push(fn) },
       onRemoved: { addListener: (fn) => tabListeners.onRemoved.push(fn) },
@@ -142,7 +144,15 @@ function createFakeRuntime(extId = 'ext-self') {
     });
   }
 
-  return { runtime, connectPort, sendRuntimeMessage, tabListeners, committedListeners, alarmListeners };
+  return {
+    runtime,
+    connectPort,
+    sendRuntimeMessage,
+    tabListeners,
+    committedListeners,
+    alarmListeners,
+    installedListeners,
+  };
 }
 
 function createControllableAdapter() {
@@ -517,5 +527,24 @@ describe('registerServiceWorkerRuntime', () => {
       ok: true,
       simulation: { url: 'https://example.com/a' },
     });
+  });
+});
+
+describe('welcome page', () => {
+  it.each([
+    ['install', 1],
+    ['update', 0],
+    ['chrome_update', 0],
+  ])('after reason "%s" it opens %i time(s)', async (reason, times) => {
+    const { runtime, installedListeners } = createFakeRuntime();
+    const { adapter } = createControllableAdapter();
+    const controller = createWorkspaceController(adapter);
+    registerServiceWorkerRuntime(runtime, controller);
+
+    installedListeners.forEach((fn) => fn({ reason }));
+    await controller.ensureHydrated();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(runtime.openWelcomePage).toHaveBeenCalledTimes(times);
   });
 });

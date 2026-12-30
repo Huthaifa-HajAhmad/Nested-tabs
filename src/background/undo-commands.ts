@@ -35,8 +35,7 @@ export function createUndoCommands(
   projection: WorkspaceProjection,
   reconcile: WorkspaceReconcile,
 ) {
-  const checkpoint = () =>
-    captureUndoCheckpoint(ctx.data.state.windows, ctx.data.collapsedNodeIds);
+  const checkpoint = () => captureUndoCheckpoint(ctx.data.state.windows, ctx.data.collapsedNodeIds);
 
   async function publishJournal(
     journal: PersistedUndoJournal,

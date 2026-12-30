@@ -4,40 +4,16 @@ import type {
   ChromeTabSnapshot,
   GroupNode,
   LiveBindingMap,
-  TabNode,
   TreeNode,
   WindowTreeSnapshot,
 } from '../core/types';
-import { normalizeSplitViewId } from '../core/url-policy';
+import { toLiveTabNode } from './live-tab-node';
 import { collectDfsTabIds } from './workspace-projection';
 
 function mostCommon(ids: number[]): number | undefined {
   const counts = new Map<number, number>();
   for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
-}
-
-function toTabNode(
-  saved: Extract<PersistedNodeRecord, { kind: 'tab' }>,
-  live: ChromeTabSnapshot,
-  children: TreeNode[],
-): TabNode {
-  const splitViewId = normalizeSplitViewId(live.splitViewId);
-  return {
-    nodeId: saved.nodeId,
-    kind: 'tab',
-    tabId: live.id,
-    title: live.title || saved.title,
-    url: live.url || saved.rawUrl,
-    active: live.active,
-    audible: live.audible,
-    muted: live.muted,
-    discarded: live.discarded,
-    collapsed: saved.collapsed,
-    ...(live.favIconUrl ? { favIconUrl: live.favIconUrl } : {}),
-    ...(splitViewId !== undefined ? { splitViewId } : {}),
-    children,
-  };
 }
 
 /**
@@ -76,7 +52,8 @@ export function buildWarmSnapshots(
       const children = toNodes(node.children);
       if (node.kind === 'folder') return [{ ...node, children }];
       const tab = tabByNodeId.get(node.nodeId);
-      return tab ? [toTabNode(node, tab, children)] : children;
+      if (!tab) return children;
+      return [toLiveTabNode(node, { ...tab, url: tab.url || node.rawUrl }, children)];
     });
 
   function toGroup(

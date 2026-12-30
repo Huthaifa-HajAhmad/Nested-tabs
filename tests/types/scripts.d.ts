@@ -51,3 +51,7 @@ declare module '*/scripts/package-cws.mjs' {
     version: string;
   };
 }
+
+declare module '*/scripts/manifest-policy.mjs' {
+  export function findManifestProblems(manifest: Record<string, unknown>): string[];
+}

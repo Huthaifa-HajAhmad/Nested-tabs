@@ -1,11 +1,6 @@
 import type { CommandError, CommandOutcome } from '../core/protocol';
 import { createFolderInWindow, moveNodeInWindow } from '../core/tree';
-import type {
-  AssistedSuggestion,
-  GroupNode,
-  TabNode,
-  WindowTreeSnapshot,
-} from '../core/types';
+import type { AssistedSuggestion, GroupNode, TabNode, WindowTreeSnapshot } from '../core/types';
 import type { ControllerContext } from './controller-context';
 import type { TreeCommands } from './tree-commands';
 import {

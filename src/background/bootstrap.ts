@@ -55,8 +55,12 @@ export interface ChromeRuntimeLike {
   };
   webNavigation:
     | {
-        onCreatedNavigationTarget: SimpleEvent<(details: { sourceTabId: number; tabId: number }) => void>;
-        onCommitted: SimpleEvent<(details: { tabId: number; frameId: number; url: string }) => void>;
+        onCreatedNavigationTarget: SimpleEvent<
+          (details: { sourceTabId: number; tabId: number }) => void
+        >;
+        onCommitted: SimpleEvent<
+          (details: { tabId: number; frameId: number; url: string }) => void
+        >;
       }
     | undefined;
   alarms:
