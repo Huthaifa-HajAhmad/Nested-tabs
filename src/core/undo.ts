@@ -245,10 +245,10 @@ export function applyScopedCollapsedDiff(
   return next;
 }
 
-/** Tabs and folders. Groups are left out, or a group with one tab would count twice. */
-function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
+/** Groups and folders are left out, or a folder with one tab would count twice. */
+function collectCheckpointTabIds(win: UndoWindowStateRecord): string[] {
   const walk = (nodes: UndoTreeNodeRecord[]): string[] =>
-    nodes.flatMap((n) => [n.nodeId, ...walk(n.children)]);
+    nodes.flatMap((n) => [...(n.kind === 'tab' ? [n.nodeId] : []), ...walk(n.children)]);
   return [...win.groups.flatMap((g) => walk(g.children)), ...walk(win.ungrouped)];
 }
 
@@ -259,9 +259,9 @@ function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
  */
 function rankWindowPairs(saved: UndoWindowStateRecord[], liveWindows: UndoWindowStateRecord[]) {
   const pairs = saved.flatMap((win) => {
-    const nodeIds = new Set(collectCheckpointNodeIds(win));
+    const nodeIds = new Set(collectCheckpointTabIds(win));
     return liveWindows.map((live) => {
-      const liveIds = collectCheckpointNodeIds(live);
+      const liveIds = collectCheckpointTabIds(live);
       const hits = liveIds.filter((id) => nodeIds.has(id)).length;
       const similarity = hits / Math.max(nodeIds.size + liveIds.length - hits, 1);
       return { from: win.windowId, to: live.windowId, similarity };

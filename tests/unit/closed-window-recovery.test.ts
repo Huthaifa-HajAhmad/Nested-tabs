@@ -179,6 +179,41 @@ describe('windows that come back later', () => {
   });
 
   it.each([
+    ['never succeeds', () => true],
+    ['succeeds only after the window closed', (attempt: number) => attempt === 1],
+  ])('protects an open window when saving the session ID %s', async (_n, fails) => {
+    const browser = createFakeBrowser();
+    const memory = createMemoryDriver();
+    const save = browser.adapter.setSessionStorage;
+    let attempts = 0;
+    browser.adapter.setSessionStorage = async (key, value) => {
+      if (key === 'nt_browser_session_v1' && fails(++attempts)) throw new Error('QuotaExceeded');
+      await save(key, value);
+    };
+    seedWindow(browser, 1, 'one');
+    seedWindow(browser, 2, 'two');
+    seedWindow(browser, 3, 'two');
+    const controller = await startController(browser, memory);
+    await foldSecondTab(controller, 2);
+    const closed = browser.closeWindow(2);
+    await settleEvents(controller);
+
+    const first = await startController(browser, memory);
+    await settleEvents(first);
+    const second = await startController(browser, memory);
+    await settleEvents(second);
+    expect(treeOf(second, 3)).toEqual([
+      'https://two.test/1',
+      'https://two.test/2',
+      'https://two.test/3',
+    ]);
+
+    const reopened = browser.reopenWindow(closed);
+    await settleEvents(second);
+    expect(treeOf(second, reopened)).toEqual(expectedTree('two'));
+  });
+
+  it.each([
     ['the worker was stopped meanwhile', true],
     ['another window closes meanwhile', false],
   ])('restores folders of a window whose tabs load slowly when %s', async (_n, stops) => {

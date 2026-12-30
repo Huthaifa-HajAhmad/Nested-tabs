@@ -43,7 +43,7 @@ export function createUndoCommands(
     nearestFirst: UndoWorkspaceCheckpoint[],
   ): Promise<Map<number, number>> {
     const live = checkpoint().windows;
-    if (entry.browserSession === (await readBrowserSession(ctx))) {
+    if (entry.browserSession === (await readBrowserSession(ctx)).id) {
       return new Map(live.map((w) => [w.windowId, w.windowId]));
     }
     return mapCheckpointWindows(nearestFirst, live);
@@ -72,7 +72,7 @@ export function createUndoCommands(
     if (undoCheckpointsStructurallyEqual(before, after)) return outcome;
     const now = ctx.adapter.now();
     const id = ctx.nextId(() => `undo-${now}`);
-    const browserSession = await readBrowserSession(ctx);
+    const { id: browserSession } = await readBrowserSession(ctx);
     const entry = { id, label, createdAt: now, browserSession, before, after };
     await publishJournal(pushUndoEntry(ctx.data.undoJournal, entry, now));
     return { ...outcome, revision: ctx.data.state.revision };

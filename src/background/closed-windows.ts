@@ -44,11 +44,18 @@ function hasVirtualStructure(win: WindowTreeSnapshot | undefined): boolean {
 export function createClosedWindows(ctx: ControllerContext) {
   let records: ClosedWindowRecord[] = [];
   let browserSession = '';
+  let isNewSession = false;
 
   async function load(): Promise<void> {
     if (!ctx.persistence) return;
     records = pruneClosedWindows(await ctx.persistence.loadClosedWindows(), ctx.adapter.now());
-    browserSession = await readBrowserSession(ctx);
+    ({ id: browserSession, isNew: isNewSession } = await readBrowserSession(ctx));
+  }
+
+  /** Older records name their windows by a session ID that is no longer valid. */
+  async function markAllRecords(openWindowIds: number[]): Promise<void> {
+    records = records.map((r) => markOpenTogether(r, browserSession, openWindowIds));
+    await ctx.persistence?.saveClosedWindows(records);
   }
 
   async function remember(
@@ -94,10 +101,9 @@ export function createClosedWindows(ctx: ControllerContext) {
     const closed = splitIntoWindowRecords(saved, [...saved.windows.keys()]).filter(
       (r) => !recordSharesNode(r, openNodeIds),
     );
-    await remember(
-      closed,
-      knownTabs.map((t) => t.windowId),
-    );
+    const openWindowIds = knownTabs.map((t) => t.windowId);
+    if (isNewSession) await markAllRecords(openWindowIds);
+    await remember(closed, openWindowIds);
   }
 
   /** After a browser restart: keeps saved windows that no open window matched. */
@@ -109,8 +115,7 @@ export function createClosedWindows(ctx: ControllerContext) {
       .filter((w) => recordSharesNode(saved, collectLiveNodeIds([w])))
       .map((w) => w.windowId);
     // Matched windows were open until the browser closed, so no older record belongs to them.
-    records = records.map((r) => markOpenTogether(r, browserSession, matchedIds));
-    await ctx.persistence?.saveClosedWindows(records);
+    await markAllRecords(matchedIds);
     await remember(splitIntoWindowRecords(saved, recovered.unmatchedWindowIndexes), matchedIds);
   }
 

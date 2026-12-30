@@ -174,10 +174,21 @@ describe('finding the saved windows again', () => {
     expect([...mapCheckpointWindows([saved, saved], [win(9, live)])]).toEqual([[2, 9]]);
   });
 
-  it('counts tabs and folders, not the groups around them', () => {
-    const solo = { ...win(1, []), groups: [soloGroup] };
+  const soloFolder = {
+    nodeId: 'solo-folder',
+    kind: 'folder' as const,
+    title: 'Solo',
+    collapsed: false,
+    children: win(1, ['a']).ungrouped,
+  };
+
+  it.each([
+    ['groups', { groups: [soloGroup] }],
+    ['folders', { groups: [{ ...soloGroup, children: [soloFolder] }] }],
+  ])('counts tabs, not the %s around them', (_n, structure) => {
+    const solo = { ...win(1, []), ...structure };
     const saved = { windows: [solo, win(2, ['c', 'd', 'e'])], collapsedNodeIds: [] };
-    const merged = { ...win(9, ['c', 'd']), groups: [soloGroup] };
+    const merged = { ...win(9, ['c', 'd']), ...structure };
     expect([...mapCheckpointWindows([saved, saved], [merged])]).toEqual([[2, 9]]);
   });
 
