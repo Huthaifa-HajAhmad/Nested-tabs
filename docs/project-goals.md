@@ -24,11 +24,11 @@ The starting values were measured on one Windows 11 computer while preparing ver
 
 | Target | Limit | Starting value | Check |
 | :--- | :--- | :--- | :--- |
-| First paint of the popup when the worker is running | under 150 ms | 14.90 ms | `npm run test:e2e` |
+| First paint of the popup when the worker is running | under 150 ms | 14.30 ms | `npm run test:e2e` |
 | Tree rows in the page with 500 tabs | under 60 | 23 to 32 | `npm run test:e2e` |
-| Scoring 500 tabs, 95th percentile (95 of 100 runs are at least this fast) | under 2 ms | 0.586 ms | `npm run bench` |
+| Scoring 500 tabs, 95th percentile (95 of 100 runs are at least this fast) | under 2 ms | 0.630 ms | `npm run bench` |
 | Grouping evaluation | 72 of 72 sessions, no false automatic move | 72 of 72, none | `npm run eval` |
-| Background file size | 600,000 bytes | 567,669 bytes | `npm run build` |
+| Background file size | 600,000 bytes | 568,185 bytes | `npm run build` |
 | Popup and options JavaScript | 500,000 bytes | 451,397 bytes | `npm run build` |
 | Size of new source files | 300 lines, complexity 10 | Older files are listed in `eslint-size-limits.mjs` | `npm run lint` |
 

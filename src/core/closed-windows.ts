@@ -16,8 +16,43 @@ const CLOSED_WINDOW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  */
 const MIN_MATCH_RATIO = 0.6;
 
-/** Each record is a snapshot that holds exactly one window. The newest record comes first. */
-export const ClosedWindowsSchema = v.array(PersistedWorkspaceSnapshotSchema);
+/** A snapshot that holds exactly one window. */
+const ClosedWindowRecordSchema = v.object({
+  ...PersistedWorkspaceSnapshotSchema.entries,
+  /**
+   * Windows that were open at the same time, so none of them is this window. The IDs are valid
+   * only in the browser session that saved them.
+   */
+  openTogether: v.exactOptional(
+    v.object({ browserSession: v.string(), windowIds: v.array(v.number()) }),
+  ),
+});
+export type ClosedWindowRecord = v.InferOutput<typeof ClosedWindowRecordSchema>;
+
+/** The newest record comes first. */
+export const ClosedWindowsSchema = v.array(ClosedWindowRecordSchema);
+
+export function wasOpenTogether(
+  record: ClosedWindowRecord,
+  browserSession: string,
+  windowId: number,
+): boolean {
+  const { openTogether } = record;
+  return (
+    openTogether?.browserSession === browserSession && openTogether.windowIds.includes(windowId)
+  );
+}
+
+export function markOpenTogether(
+  record: ClosedWindowRecord,
+  browserSession: string,
+  windowIds: number[],
+): ClosedWindowRecord {
+  const { openTogether } = record;
+  const known = openTogether?.browserSession === browserSession ? openTogether.windowIds : [];
+  const all = [...new Set([...known, ...windowIds])];
+  return { ...record, openTogether: { browserSession, windowIds: all } };
+}
 
 export function splitIntoWindowRecords(
   snapshot: PersistedWorkspaceSnapshot,
@@ -27,9 +62,9 @@ export function splitIntoWindowRecords(
 }
 
 export function pruneClosedWindows(
-  records: PersistedWorkspaceSnapshot[],
+  records: ClosedWindowRecord[],
   now: number,
-): PersistedWorkspaceSnapshot[] {
+): ClosedWindowRecord[] {
   return records
     .filter((r) => now - r.savedAt <= CLOSED_WINDOW_TTL_MS)
     .slice(0, MAX_CLOSED_WINDOWS);
@@ -52,11 +87,11 @@ export function recordSharesNode(
 }
 
 export function findReopenedWindow(
-  records: PersistedWorkspaceSnapshot[],
+  records: ClosedWindowRecord[],
   liveUrls: string[],
-): PersistedWorkspaceSnapshot | undefined {
+): ClosedWindowRecord | undefined {
   const live = liveUrls.map(normalizeUrlForFingerprint);
-  let best: PersistedWorkspaceSnapshot | undefined;
+  let best: ClosedWindowRecord | undefined;
   let bestScore = 0;
   for (const record of records) {
     const saved = record.windows.flatMap(collectPersistedWindowUrls);

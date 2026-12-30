@@ -178,23 +178,35 @@ describe('windows that come back later', () => {
     expect(treeOf(woken, 1)).toEqual(expectedTree('one'));
   });
 
-  it('protects an open window again after a session write failed once', async () => {
+  it.each([
+    ['the worker was stopped meanwhile', true],
+    ['another window closes meanwhile', false],
+  ])('restores folders of a window whose tabs load slowly when %s', async (_n, stops) => {
     const { browser, memory, controller } = await twoFoldedWindows();
-    seedWindow(browser, 3, 'two');
+    browser.addTab({ id: 400, windowId: 4, url: 'https://other.test/', active: true });
     await settleEvents(controller);
-    const write = browser.adapter.setSessionStorage;
-    browser.adapter.setSessionStorage = async (key, value) => {
-      if (key === 'nt_other_windows_v1') throw new Error('SessionQuotaExceeded');
-      await write(key, value);
-    };
-    browser.closeWindow(2);
+    const closed = browser.closeWindow(2);
     await settleEvents(controller);
-    browser.adapter.setSessionStorage = write;
+    const [first, ...late] = closed.tabs
+      .filter((t) => t.groupId === -1)
+      .concat(closed.tabs.filter((t) => t.groupId !== -1));
+    const reopened = browser.reopenWindow({ tabs: [first!], groups: [] });
+    await settleEvents(controller);
 
-    const woken = await startController(browser, memory);
-    await settleEvents(woken);
+    let current = controller;
+    if (stops) {
+      current = await startController(browser, memory);
+    } else {
+      browser.closeWindow(4);
+      await settleEvents(controller);
+    }
+    browser.addGroup(77, 'Group two', reopened);
+    late.forEach((t, i) =>
+      browser.addTab({ id: 500 + i, windowId: reopened, groupId: 77, url: t.url }),
+    );
+    await settleEvents(current);
 
-    expect(treeOf(woken, 3)).not.toContain('Later/[https://two.test/2]');
+    expect(treeOf(current, reopened)).toEqual(expectedTree('two'));
   });
 
   it('remembers a window that closed while the worker was stopped', async () => {

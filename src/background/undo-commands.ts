@@ -14,12 +14,11 @@ import {
   type UndoWorkspaceCheckpoint,
 } from '../core/undo';
 import type { WorkspaceState } from '../core/types';
+import { readBrowserSession } from './browser-session';
 import type { ControllerContext } from './controller-context';
 import { createCheckpointApplier } from './undo-apply';
 import type { WorkspaceProjection } from './workspace-projection';
 import type { WorkspaceReconcile } from './workspace-reconcile';
-
-const SESSION_BROWSER_KEY = 'nt_browser_session_v1';
 
 /** Tabs that Smart Auto grouped in this entry. Undoing means the user disagreed with the move. */
 function collectSmartAutoTabs(entry: UndoJournalEntry): string[] {
@@ -39,21 +38,12 @@ export function createUndoCommands(
 ) {
   const checkpoint = () => captureUndoCheckpoint(ctx.data.state.windows, ctx.data.collapsedNodeIds);
 
-  /** The browser clears session storage when it closes, so the ID changes with every restart. */
-  async function readBrowserSession(): Promise<string> {
-    const saved = await ctx.adapter.getSessionStorage(SESSION_BROWSER_KEY);
-    if (typeof saved === 'string') return saved;
-    const created = `session-${ctx.adapter.now()}`;
-    await ctx.safeSetSession(SESSION_BROWSER_KEY, created);
-    return created;
-  }
-
   async function findLiveWindows(
     entry: UndoJournalEntry,
     nearestFirst: UndoWorkspaceCheckpoint[],
   ): Promise<Map<number, number>> {
     const live = checkpoint().windows;
-    if (entry.browserSession === (await readBrowserSession())) {
+    if (entry.browserSession === (await readBrowserSession(ctx))) {
       return new Map(live.map((w) => [w.windowId, w.windowId]));
     }
     return mapCheckpointWindows(nearestFirst, live);
@@ -82,7 +72,7 @@ export function createUndoCommands(
     if (undoCheckpointsStructurallyEqual(before, after)) return outcome;
     const now = ctx.adapter.now();
     const id = ctx.nextId(() => `undo-${now}`);
-    const browserSession = await readBrowserSession();
+    const browserSession = await readBrowserSession(ctx);
     const entry = { id, label, createdAt: now, browserSession, before, after };
     await publishJournal(pushUndoEntry(ctx.data.undoJournal, entry, now));
     return { ...outcome, revision: ctx.data.state.revision };

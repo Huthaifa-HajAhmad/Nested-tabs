@@ -245,10 +245,11 @@ export function applyScopedCollapsedDiff(
   return next;
 }
 
+/** Tabs and folders. Groups are left out, or a group with one tab would count twice. */
 function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
   const walk = (nodes: UndoTreeNodeRecord[]): string[] =>
     nodes.flatMap((n) => [n.nodeId, ...walk(n.children)]);
-  return [...win.groups.flatMap((g) => [g.nodeId, ...walk(g.children)]), ...walk(win.ungrouped)];
+  return [...win.groups.flatMap((g) => walk(g.children)), ...walk(win.ungrouped)];
 }
 
 /**

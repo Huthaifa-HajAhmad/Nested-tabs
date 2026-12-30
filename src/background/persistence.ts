@@ -11,7 +11,7 @@ import {
   PersistedUndoJournalSchema,
   type PersistedUndoJournal,
 } from '../core/undo';
-import { ClosedWindowsSchema } from '../core/closed-windows';
+import { type ClosedWindowRecord, ClosedWindowsSchema } from '../core/closed-windows';
 import type { RecoverySnapshotMeta } from '../core/types';
 
 export const MAX_RECOVERY_SNAPSHOTS = 10;
@@ -36,7 +36,7 @@ export interface WorkspacePersistenceDriver {
   getUndoJournal?(): Promise<unknown>;
   putUndoJournal?(journal: PersistedUndoJournal): Promise<void>;
   getClosedWindows?(): Promise<unknown>;
-  putClosedWindows?(records: PersistedWorkspaceSnapshot[]): Promise<void>;
+  putClosedWindows?(records: ClosedWindowRecord[]): Promise<void>;
 }
 
 export interface WorkspacePersistence {
@@ -50,8 +50,8 @@ export interface WorkspacePersistence {
   deleteRecoverySnapshot(id: string): Promise<RecoverySnapshotMeta[]>;
   loadUndoJournal(): Promise<PersistedUndoJournal>;
   saveUndoJournal(journal: PersistedUndoJournal): Promise<void>;
-  loadClosedWindows(): Promise<PersistedWorkspaceSnapshot[]>;
-  saveClosedWindows(records: PersistedWorkspaceSnapshot[]): Promise<void>;
+  loadClosedWindows(): Promise<ClosedWindowRecord[]>;
+  saveClosedWindows(records: ClosedWindowRecord[]): Promise<void>;
 }
 
 function parseLatest(raw: unknown): PersistedWorkspaceSnapshot | null {

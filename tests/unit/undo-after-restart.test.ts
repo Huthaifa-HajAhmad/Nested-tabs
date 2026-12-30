@@ -151,6 +151,15 @@ describe('finding the saved windows again', () => {
     })),
   });
 
+  const soloGroup = {
+    nodeId: 'solo-group',
+    chromeGroupId: 5,
+    title: 'Solo',
+    color: 'blue' as const,
+    collapsed: false,
+    children: win(1, ['a']).ungrouped,
+  };
+
   it('gives a live window to the saved window that is most completely in it', () => {
     const saved = { windows: [win(1, ['a', 'b']), win(2, ['c', 'd'])], collapsedNodeIds: [] };
     const mapped = mapCheckpointWindows([saved, saved], [win(1, ['a', 'c', 'd'])]);
@@ -163,6 +172,13 @@ describe('finding the saved windows again', () => {
   ])('does not let a one-tab window take the window its tab moved to when %s', (_n, live) => {
     const saved = { windows: [win(1, ['a']), win(2, ['c', 'd', 'e'])], collapsedNodeIds: [] };
     expect([...mapCheckpointWindows([saved, saved], [win(9, live)])]).toEqual([[2, 9]]);
+  });
+
+  it('counts tabs and folders, not the groups around them', () => {
+    const solo = { ...win(1, []), groups: [soloGroup] };
+    const saved = { windows: [solo, win(2, ['c', 'd', 'e'])], collapsedNodeIds: [] };
+    const merged = { ...win(9, ['c', 'd']), groups: [soloGroup] };
+    expect([...mapCheckpointWindows([saved, saved], [merged])]).toEqual([[2, 9]]);
   });
 
   it('drops the collapsed state of the loose tabs of a closed window', () => {
