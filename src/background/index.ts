@@ -10,6 +10,8 @@ const controller = createWorkspaceController(adapter, { persistence });
 const runtime: ChromeRuntimeLike = {
   id: chrome.runtime.id,
   onConnect: chrome.runtime.onConnect,
+  onInstalled: chrome.runtime.onInstalled,
+  openWelcomePage: () => chrome.tabs.create({ url: chrome.runtime.getURL('options.html#welcome') }),
   onMessage: chrome.runtime.onMessage,
   tabs: {
     onCreated: chrome.tabs.onCreated,

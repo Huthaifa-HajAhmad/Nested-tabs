@@ -26,7 +26,14 @@ export interface ChromePlatformAdapter {
   moveTabsToWindow?(tabIds: number[], windowId: number, index?: number): Promise<void>;
   groupTabs?(tabIds: number[], groupId?: number): Promise<number>;
   ungroupTabs?(tabIds: number[]): Promise<void>;
-  createTab?(props: { windowId?: number; url: string; active?: boolean }): Promise<ChromeTabSnapshot>;
+  createTab?(props: {
+    windowId?: number;
+    url: string;
+    active?: boolean;
+    pinned?: boolean;
+  }): Promise<ChromeTabSnapshot>;
+  /** Opens a window in the background. The browser puts one placeholder tab into it. */
+  createWindow?(): Promise<{ windowId: number; placeholderTabId: number }>;
   updateTabGroup(groupId: number, props: { collapsed: boolean }): Promise<void>;
   updateTabGroupMeta?(
     groupId: number,
@@ -59,7 +66,8 @@ function mapChromeTab(tab: chrome.tabs.Tab): ChromeTabSnapshot {
     windowId: tab.windowId,
     index: tab.index,
     title: tab.title ?? '',
-    url: tab.url ?? tab.pendingUrl ?? '',
+    // The address is empty, not missing, while a tab still loads its first page.
+    url: tab.url || tab.pendingUrl || '',
     pinned: Boolean(tab.pinned),
     active: Boolean(tab.active),
     groupId: typeof tab.groupId === 'number' ? tab.groupId : -1,
@@ -178,7 +186,9 @@ export function createChromePlatformAdapter(): ChromePlatformAdapter {
       if (groupId !== undefined) {
         return chrome.tabs.group({ tabIds: ids, groupId });
       }
-      return chrome.tabs.group({ tabIds: ids });
+      // Without a window ID the browser creates the group in its focused window and moves the tabs there.
+      const { windowId } = await chrome.tabs.get(ids[0]);
+      return chrome.tabs.group({ tabIds: ids, createProperties: { windowId } });
     },
     async ungroupTabs(tabIds) {
       if (tabIds.length === 0) return;
@@ -189,8 +199,17 @@ export function createChromePlatformAdapter(): ChromePlatformAdapter {
         ...(props.windowId !== undefined ? { windowId: props.windowId } : {}),
         ...(props.url ? { url: props.url } : {}),
         active: Boolean(props.active),
+        ...(props.pinned ? { pinned: true } : {}),
       });
       return mapChromeTab(tab);
+    },
+    async createWindow() {
+      const win = await chrome.windows.create({ focused: false });
+      const placeholderTabId = win?.tabs?.[0]?.id;
+      if (win?.id === undefined || placeholderTabId === undefined) {
+        throw new Error('The browser did not open a new window.');
+      }
+      return { windowId: win.id, placeholderTabId };
     },
     async updateTabGroup(groupId, props) {
       await chrome.tabGroups.update(groupId, props);

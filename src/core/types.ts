@@ -27,6 +27,7 @@ interface AppearanceSettings {
 interface BehaviorSettings {
   closeParentPolicy: CloseParentPolicy;
   nestUnderOpener: boolean;
+  groupNewTabs: boolean;
 }
 
 export interface FocusSettings {
@@ -49,12 +50,18 @@ interface LifecycleSettings {
   showDuplicateBadges: boolean;
 }
 
+interface SnapshotSettings {
+  scheduleEnabled: boolean;
+  intervalHours: number;
+}
+
 export interface Preferences {
   appearance: AppearanceSettings;
   behavior: BehaviorSettings;
   focus: FocusSettings;
   grouping: GroupingSettings;
   lifecycle: LifecycleSettings;
+  snapshots: SnapshotSettings;
 }
 
 export interface PartialPreferences {
@@ -63,6 +70,7 @@ export interface PartialPreferences {
   focus?: Partial<FocusSettings>;
   grouping?: Partial<GroupingSettings>;
   lifecycle?: Partial<LifecycleSettings>;
+  snapshots?: Partial<SnapshotSettings>;
 }
 
 export interface ChromeTabSnapshot {
@@ -158,7 +166,7 @@ export interface LiveBindingMap {
   groupToNodeId: Record<string, string>;
 }
 
-type SnapshotReason = 'ambiguous_restart' | 'manual' | 'imported';
+type SnapshotReason = 'ambiguous_restart' | 'manual' | 'imported' | 'baseline' | 'scheduled';
 
 export interface RecoverySnapshotMeta {
   id: string;
@@ -169,6 +177,17 @@ export interface RecoverySnapshotMeta {
   windowCount: number;
   tabCount: number;
   folderCount: number;
+}
+
+/** `missing` opens only the tabs that are not open now. `all` opens a full copy. */
+export type RestoreMode = 'all' | 'missing';
+
+export interface RestorePreview {
+  allTabs: number;
+  allWindows: number;
+  missingTabs: number;
+  missingWindows: number;
+  blockedTabs: number;
 }
 
 export type MoveMode = 'subtree' | 'node-only';

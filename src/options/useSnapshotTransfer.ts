@@ -23,9 +23,12 @@ export function useSnapshotTransfer(store: WorkspaceClientStore) {
   const [snapLabel, setSnapLabel] = useState('');
   const [scrubQueryParams, setScrubQueryParams] = useState(false);
   const [includeRulesOnExport, setIncludeRulesOnExport] = useState(true);
+  const [includeSettingsOnExport, setIncludeSettingsOnExport] = useState(true);
   const [exportedJson, setExportedJson] = useState('');
   const [importJsonText, setImportJsonText] = useState('');
   const [importRulesOnImport, setImportRulesOnImport] = useState(true);
+  // Importing settings replaces the current ones, so the user has to ask for it.
+  const [importSettingsOnImport, setImportSettingsOnImport] = useState(false);
   const [snapStatus, setSnapStatus] = useState<string | null>(null);
 
   async function handleSaveManualSnapshot() {
@@ -52,6 +55,7 @@ export function useSnapshotTransfer(store: WorkspaceClientStore) {
       ...(snapshotId ? { snapshotId } : {}),
       scrubQueryParams,
       includeRules: includeRulesOnExport,
+      includePreferences: includeSettingsOnExport,
     });
     if (res.ok && res.exportedJson) {
       setExportedJson(res.exportedJson);
@@ -79,6 +83,7 @@ export function useSnapshotTransfer(store: WorkspaceClientStore) {
       ...(trimmedLabel ? { label: trimmedLabel } : {}),
       scrubQueryParams,
       importRules: importRulesOnImport,
+      importPreferences: importSettingsOnImport,
     });
     if (res.ok) {
       setImportJsonText('');
@@ -111,11 +116,15 @@ export function useSnapshotTransfer(store: WorkspaceClientStore) {
     toggleScrubQueryParams: () => setScrubQueryParams((v) => !v),
     includeRulesOnExport,
     toggleIncludeRulesOnExport: () => setIncludeRulesOnExport((v) => !v),
+    includeSettingsOnExport,
+    toggleIncludeSettingsOnExport: () => setIncludeSettingsOnExport((v) => !v),
     exportedJson,
     importJsonText,
     setImportJsonText,
     importRulesOnImport,
     toggleImportRulesOnImport: () => setImportRulesOnImport((v) => !v),
+    importSettingsOnImport,
+    toggleImportSettingsOnImport: () => setImportSettingsOnImport((v) => !v),
     snapStatus,
     handleSaveManualSnapshot,
     handleExportSnapshot,

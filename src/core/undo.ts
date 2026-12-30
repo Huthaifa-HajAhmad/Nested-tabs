@@ -1,11 +1,7 @@
 import * as v from 'valibot';
 import { TabGroupColorSchema } from './schemas';
-import type {
-  TabGroupColor,
-  TreeNode,
-  UndoSummary,
-  WindowTreeSnapshot,
-} from './types';
+import { ungroupedSectionNodeId } from './url-policy';
+import type { TabGroupColor, TreeNode, UndoSummary, WindowTreeSnapshot } from './types';
 
 export const MAX_UNDO_ENTRIES = 100;
 export const UNDO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -18,7 +14,7 @@ export interface UndoTreeNodeRecord {
   children: UndoTreeNodeRecord[];
 }
 
-interface UndoGroupRecord {
+export interface UndoGroupRecord {
   nodeId: string;
   chromeGroupId: number;
   title: string;
@@ -27,7 +23,7 @@ interface UndoGroupRecord {
   children: UndoTreeNodeRecord[];
 }
 
-interface UndoWindowStateRecord {
+export interface UndoWindowStateRecord {
   windowId: number;
   ungroupedCollapsed?: boolean;
   groups: UndoGroupRecord[];
@@ -43,6 +39,8 @@ export interface UndoJournalEntry {
   id: string;
   label: string;
   createdAt: number;
+  /** Window IDs in the checkpoints are valid only in the browser session that saved them. */
+  browserSession?: string;
   before: UndoWorkspaceCheckpoint;
   after: UndoWorkspaceCheckpoint;
 }
@@ -88,6 +86,7 @@ const UndoJournalEntrySchema = v.object({
   id: v.string(),
   label: v.string(),
   createdAt: v.number(),
+  browserSession: v.exactOptional(v.string()),
   before: UndoWorkspaceCheckpointSchema,
   after: UndoWorkspaceCheckpointSchema,
 });
@@ -134,10 +133,7 @@ export function captureUndoCheckpoint(
   };
 }
 
-export function pruneUndoJournal(
-  journal: PersistedUndoJournal,
-  now: number,
-): PersistedUndoJournal {
+export function pruneUndoJournal(journal: PersistedUndoJournal, now: number): PersistedUndoJournal {
   const cutoff = now - UNDO_TTL_MS;
   const undoStack = journal.undoStack
     .filter((entry) => entry.createdAt >= cutoff)
@@ -196,10 +192,7 @@ export function popRedoEntry(
   };
 }
 
-export function summarizeUndoJournal(
-  journal: PersistedUndoJournal,
-  now: number,
-): UndoSummary {
+export function summarizeUndoJournal(journal: PersistedUndoJournal, now: number): UndoSummary {
   const pruned = pruneUndoJournal(journal, now);
   const topUndo = pruned.undoStack.at(-1);
   const topRedo = pruned.redoStack.at(-1);
@@ -222,7 +215,13 @@ export function undoCheckpointsStructurallyEqual(
   const norm = (cp: UndoWorkspaceCheckpoint) =>
     cp.windows.map((w) => [
       w.windowId,
-      w.groups.map((g) => [g.nodeId, g.chromeGroupId, g.title, g.color, serializeStructureNodes(g.children)]),
+      w.groups.map((g) => [
+        g.nodeId,
+        g.chromeGroupId,
+        g.title,
+        g.color,
+        serializeStructureNodes(g.children),
+      ]),
       serializeStructureNodes(w.ungrouped),
     ]);
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
@@ -244,4 +243,73 @@ export function applyScopedCollapsedDiff(
     }
   }
   return next;
+}
+
+/** Groups and folders are left out, or a folder with one tab would count twice. */
+function collectCheckpointTabIds(win: UndoWindowStateRecord): string[] {
+  const walk = (nodes: UndoTreeNodeRecord[]): string[] =>
+    nodes.flatMap((n) => [...(n.kind === 'tab' ? [n.nodeId] : []), ...walk(n.children)]);
+  return [...win.groups.flatMap((g) => walk(g.children)), ...walk(win.ungrouped)];
+}
+
+/**
+ * Pairs of saved and live windows with shared nodes, the most similar pair first. Nodes that only
+ * one side has count against a pair. So a one-tab window whose tab moved to a larger window does
+ * not take that window's place.
+ */
+function rankWindowPairs(saved: UndoWindowStateRecord[], liveWindows: UndoWindowStateRecord[]) {
+  const pairs = saved.flatMap((win) => {
+    const nodeIds = new Set(collectCheckpointTabIds(win));
+    return liveWindows.map((live) => {
+      const liveIds = collectCheckpointTabIds(live);
+      const hits = liveIds.filter((id) => nodeIds.has(id)).length;
+      const similarity = hits / Math.max(nodeIds.size + liveIds.length - hits, 1);
+      return { from: win.windowId, to: live.windowId, similarity };
+    });
+  });
+  return pairs.filter((p) => p.similarity > 0).sort((x, y) => y.similarity - x.similarity);
+}
+
+/**
+ * Window IDs change when the browser restarts, and an old ID can then belong to another window.
+ * Node IDs stay the same, so they decide which live window a saved window is. A window ID without
+ * an entry is closed. Give the checkpoint that is closest to the present state first.
+ */
+export function mapCheckpointWindows(
+  checkpoints: UndoWorkspaceCheckpoint[],
+  liveWindows: UndoWorkspaceCheckpoint['windows'],
+): Map<number, number> {
+  const mapped = new Map<number, number>();
+  const taken = new Set<number>();
+  for (const { windows } of checkpoints) {
+    for (const { from, to } of rankWindowPairs(windows, liveWindows)) {
+      if (mapped.has(from) || taken.has(to)) continue;
+      mapped.set(from, to);
+      taken.add(to);
+    }
+  }
+  return mapped;
+}
+
+export function remapCheckpointWindows(
+  checkpoint: UndoWorkspaceCheckpoint,
+  windowIds: ReadonlyMap<number, number>,
+): UndoWorkspaceCheckpoint {
+  /** `undefined` marks the loose tabs of a closed window. */
+  const sectionIds = new Map(
+    checkpoint.windows.map((w) => {
+      const liveId = windowIds.get(w.windowId);
+      const sectionId = liveId === undefined ? undefined : ungroupedSectionNodeId(liveId);
+      return [ungroupedSectionNodeId(w.windowId), sectionId];
+    }),
+  );
+  return {
+    windows: checkpoint.windows.flatMap((w) => {
+      const windowId = windowIds.get(w.windowId);
+      return windowId === undefined ? [] : [{ ...w, windowId }];
+    }),
+    collapsedNodeIds: checkpoint.collapsedNodeIds.flatMap((id) =>
+      sectionIds.has(id) ? (sectionIds.get(id) ?? []) : id,
+    ),
+  };
 }

@@ -191,7 +191,12 @@ describe('createWorkspaceClientStore', () => {
     const sentCmd = fake.ports[0]!.sent[1];
     expect(sentCmd?.type).toBe('command');
     if (sentCmd?.type === 'command') {
-      fake.ports[0]?.emitMessage({ type: 'ack', commandId: sentCmd.commandId, ok: true, revision: 2 });
+      fake.ports[0]?.emitMessage({
+        type: 'ack',
+        commandId: sentCmd.commandId,
+        ok: true,
+        revision: 2,
+      });
     }
     expect(await p).toEqual({ ok: true, revision: 2 });
 
@@ -220,6 +225,24 @@ describe('createWorkspaceClientStore', () => {
     const pTimeout = store.sendCommand({ type: 'closeTab', tabId: 1 });
     await vi.advanceTimersByTimeAsync(250);
     expect(await pTimeout).toMatchObject({ ok: false, error: { code: 'COMMAND_TIMEOUT' } });
+    expect(store.getSnapshot().lastError).toMatch(/did not answer in time/);
+    store.dispose();
+  });
+
+  it('gives a restore much more time than a quick command', async () => {
+    const fake = createFakeBridge();
+    const store = createWorkspaceClientStore(fake.bridge, { commandTimeoutMs: 200 });
+    store.start();
+    fake.ports[0]?.emitMessage({ type: 'snapshot', state: makeState(1) });
+    let result: unknown;
+    void store
+      .sendCommand({ type: 'restoreRecoverySnapshot', snapshotId: 's' })
+      .then((res) => (result = res));
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(result).toMatchObject({ ok: false, error: { code: 'COMMAND_TIMEOUT' } });
     store.dispose();
   });
 
@@ -285,7 +308,11 @@ describe('createWorkspaceClientStore', () => {
     expect(store.getSnapshot().state?.windows[0]?.ungrouped[0]?.title).toBe('v5');
     expect(fake.ports[0]!.sent[sentBefore]).toEqual({ type: 'subscribe' });
 
-    const pErr = store.sendCommand({ type: 'toggleChromeGroupCollapse', groupId: 9, collapsed: true });
+    const pErr = store.sendCommand({
+      type: 'toggleChromeGroupCollapse',
+      groupId: 9,
+      collapsed: true,
+    });
     const cmd = fake.ports[0]!.sent[fake.ports[0]!.sent.length - 1];
     if (cmd?.type === 'command') {
       fake.ports[0]?.emitMessage({

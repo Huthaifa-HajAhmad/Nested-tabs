@@ -46,6 +46,7 @@ export const DIAGNOSTIC_COMMAND_NAMES = [
   'redo',
   'closeSubtree',
   'restoreRecoverySnapshot',
+  'previewSnapshotRestore',
   'dismissRecoverySnapshot',
   'toggleGroupKeepOpen',
   'applyFocusMode',

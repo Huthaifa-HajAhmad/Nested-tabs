@@ -1,5 +1,6 @@
 import type { CommandOutcome, WorkspaceCommand } from '../core/protocol';
 import type { ChromePlatformAdapter } from './chrome-adapter';
+import { createClosedWindows } from './closed-windows';
 import {
   createControllerContext,
   hasRelevantTabUpdate,
@@ -11,6 +12,10 @@ import {
 import { createControllerLifecycle } from './controller-lifecycle';
 import { createGroupingCommands } from './grouping-commands';
 import { createHistoryCommands } from './history-commands';
+import { createNewTabPlacement } from './new-tab-placement';
+import { createScheduledSnapshots } from './scheduled-snapshots';
+import { createSmartAuto } from './smart-auto';
+import { createSuggestionPlacement } from './suggestion-placement';
 import { createTabCommands } from './tab-commands';
 import { createTreeCommands } from './tree-commands';
 import { createWorkspaceProjection } from './workspace-projection';
@@ -36,32 +41,42 @@ export function createWorkspaceController(
   options: WorkspaceControllerOptions = {},
 ): WorkspaceController {
   const ctx = createControllerContext(adapter, options);
+  if (ctx.persistence) ctx.persistence.onWriteFailed = ctx.reportWriteFailure;
   const projection = createWorkspaceProjection(ctx);
+  const closedWindows = createClosedWindows(ctx);
+  const scheduledSnapshots = createScheduledSnapshots(ctx);
+  const groupNewTabs = createNewTabPlacement(ctx, projection);
 
   const refs: {
-    history?: ReturnType<typeof createHistoryCommands>;
-    tree?: ReturnType<typeof createTreeCommands>;
+    smartAuto?: ReturnType<typeof createSmartAuto>;
     grouping?: ReturnType<typeof createGroupingCommands>;
   } = {};
 
-  const reconcile = createWorkspaceReconcile(ctx, projection, {
-    runUndoable: (label, fn) => requireInit(refs.history, 'history').runUndoable(label, fn),
-    commitWindowMutation: (result, allowEmptyFolder) =>
-      requireInit(refs.tree, 'tree').commitWindowMutation(result, allowEmptyFolder),
+  const reconcile = createWorkspaceReconcile(ctx, projection, closedWindows, groupNewTabs, {
+    scheduleSmartAuto: (tabId) => requireInit(refs.smartAuto, 'smartAuto').schedule(tabId),
   });
 
-  const history = createHistoryCommands(ctx, projection, reconcile, {
-    commitWindowMutation: (result, allowEmptyFolder) =>
-      requireInit(refs.tree, 'tree').commitWindowMutation(result, allowEmptyFolder),
+  const history = createHistoryCommands(ctx, projection, reconcile, closedWindows, {
+    applyPreferencePatch: (patch) =>
+      requireInit(refs.grouping, 'grouping').applyPreferenceUpdateLocked(patch, true),
     recordLocalRuleEcho: (sig) => requireInit(refs.grouping, 'grouping').recordLocalRuleEcho(sig),
     consumeLocalRuleEcho: (sig) => requireInit(refs.grouping, 'grouping').consumeLocalRuleEcho(sig),
   });
-  refs.history = history;
 
   const tree = createTreeCommands(ctx, projection, reconcile, history);
-  refs.tree = tree;
+  const placeSuggestedTab = createSuggestionPlacement(ctx, projection, reconcile, tree);
+  const smartAuto = createSmartAuto(ctx, reconcile, history, placeSuggestedTab);
+  refs.smartAuto = smartAuto;
 
-  const grouping = createGroupingCommands(ctx, projection, reconcile, history, tree);
+  const grouping = createGroupingCommands(
+    ctx,
+    projection,
+    reconcile,
+    history,
+    placeSuggestedTab,
+    smartAuto,
+    scheduledSnapshots,
+  );
   refs.grouping = grouping;
   const tabs = createTabCommands(ctx, projection, reconcile, grouping);
 
@@ -128,6 +143,8 @@ export function createWorkspaceController(
         return history.handleDismissRecoverySnapshot(command);
       case 'restoreRecoverySnapshot':
         return history.handleRestoreRecoverySnapshot(command);
+      case 'previewSnapshotRestore':
+        return history.handlePreviewSnapshotRestore(command);
       case 'createManualSnapshot':
         return history.handleCreateManualSnapshot(command);
       case 'exportSnapshotJson':
@@ -177,9 +194,15 @@ export function createWorkspaceController(
     }
   }
 
-  const lifecycle = createControllerLifecycle(ctx, reconcile, grouping, {
-    executeCommand,
-  });
+  const lifecycle = createControllerLifecycle(
+    ctx,
+    reconcile,
+    grouping,
+    closedWindows,
+    scheduledSnapshots,
+    smartAuto,
+    { executeCommand },
+  );
 
   return {
     hydrate: lifecycle.ensureHydrated,

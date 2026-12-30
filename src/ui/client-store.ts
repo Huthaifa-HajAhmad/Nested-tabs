@@ -15,6 +15,14 @@ import {
 import { WorkspaceStateSchema } from '../core/schemas';
 import type { WorkspaceState } from '../core/types';
 
+/** These commands touch many tabs, one after the other, so they may take much longer. */
+const LONG_COMMANDS = new Set<WorkspaceCommand['type']>([
+  'restoreRecoverySnapshot',
+  'importSnapshotJson',
+  'applyGroupingRules',
+]);
+const LONG_COMMAND_FACTOR = 15;
+
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
 
 export interface UiPortLike {
@@ -300,7 +308,10 @@ export function createWorkspaceClientStore(
     }, delay);
   }
 
-  async function sendFallback(payload: WorkspaceCommand, commandId: string): Promise<CommandResult> {
+  async function sendFallback(
+    payload: WorkspaceCommand,
+    commandId: string,
+  ): Promise<CommandResult> {
     const resp = await bridge.sendRuntimeCommand(payload, commandId);
     if (resp && resp.type === 'ack') {
       if (!resp.ok) {
@@ -310,10 +321,9 @@ export function createWorkspaceClientStore(
       }
       return ackToCommandResult(resp);
     }
-    return {
-      ok: false,
-      error: { code: 'NO_RESPONSE', message: 'Extension worker did not acknowledge command.' },
-    };
+    const message = 'The extension did not answer. Please try again.';
+    updateSnapshot({ lastError: message });
+    return { ok: false, error: { code: 'NO_RESPONSE', message } };
   }
 
   return {
@@ -368,19 +378,17 @@ export function createWorkspaceClientStore(
         return sendFallback(payload, commandId);
       }
 
+      const timeoutMs =
+        commandTimeoutMs * (LONG_COMMANDS.has(payload.type) ? LONG_COMMAND_FACTOR : 1);
       return new Promise<CommandResult>((resolve) => {
         const timer = setTimeout(() => {
           const entry = pendingAcks.get(commandId);
           if (!entry) return;
           pendingAcks.delete(commandId);
-          entry.resolve({
-            ok: false,
-            error: {
-              code: 'COMMAND_TIMEOUT',
-              message: 'Extension worker did not acknowledge command in time.',
-            },
-          });
-        }, commandTimeoutMs);
+          const message = 'The extension did not answer in time. The action may still finish.';
+          updateSnapshot({ lastError: message });
+          entry.resolve({ ok: false, error: { code: 'COMMAND_TIMEOUT', message } });
+        }, timeoutMs);
 
         pendingAcks.set(commandId, { resolve, timer });
         try {

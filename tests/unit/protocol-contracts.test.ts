@@ -48,7 +48,12 @@ const ALL_COMMANDS = {
   undo: { type: 'undo' },
   redo: { type: 'redo' },
   closeSubtree: { type: 'closeSubtree', nodeId: 'f1' },
-  restoreRecoverySnapshot: { type: 'restoreRecoverySnapshot', snapshotId: 'snap-1' },
+  restoreRecoverySnapshot: {
+    type: 'restoreRecoverySnapshot',
+    snapshotId: 'snap-1',
+    mode: 'missing',
+  },
+  previewSnapshotRestore: { type: 'previewSnapshotRestore', snapshotId: 'snap-1' },
   dismissRecoverySnapshot: { type: 'dismissRecoverySnapshot', snapshotId: 'snap-1' },
   toggleGroupKeepOpen: { type: 'toggleGroupKeepOpen', groupNodeId: 'grp-1', keepOpen: true },
   applyFocusMode: { type: 'applyFocusMode', windowId: 1 },
@@ -156,7 +161,7 @@ function createFakeClientBridge(options: {
   };
 }
 
-describe('protocol contracts (40 commands)', () => {
+describe('protocol contracts (41 commands)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -165,11 +170,11 @@ describe('protocol contracts (40 commands)', () => {
     vi.useRealTimers();
   });
 
-  it('round-trips all 40 WorkspaceCommand variants through client parsing, ack building, server parsing, and port vs fallback parity', async () => {
+  it('round-trips all 41 WorkspaceCommand variants through client parsing, ack building, server parsing, and port vs fallback parity', async () => {
     const entries = Object.entries(ALL_COMMANDS) as Array<
       [WorkspaceCommand['type'], WorkspaceCommand]
     >;
-    expect(entries).toHaveLength(40);
+    expect(entries).toHaveLength(41);
 
     for (const [cmdType, payload] of entries) {
       const commandId = `cmd-${cmdType}`;

@@ -12,6 +12,7 @@ import {
   recordExplicitUserAffinity,
   simulateUrlDecision,
 } from '../../src/core/grouping-intelligence';
+import { isTabDeferredByRuntime } from '../../src/core/grouping/scoring';
 import { compileGroupingRules } from '../../src/core/rules';
 import type { GroupingRule, GroupingSettings, TabNode, WindowTreeSnapshot } from '../../src/core/types';
 import { create500TabGroupingFixture } from '../fixtures/grouping-500';
@@ -406,6 +407,11 @@ describe('v1.1 Zero-AI Grouping Intelligence', () => {
     expect(
       classifyCandidateUrl('https://dev.example.com/docs/oauth2/v2-migration').status,
     ).toBe('ready');
+
+    // A tab that loads its first page has no committed address yet, so it can still redirect.
+    expect(isTabDeferredByRuntime({ status: 'loading', pendingUrl: 'https://a.test/' })).toBe(true);
+    expect(isTabDeferredByRuntime({ status: 'loading' })).toBe(false);
+    expect(isTabDeferredByRuntime(undefined)).toBe(false);
 
     // Mid-navigation loading tab with a differing non-transit pendingUrl must be deferred
     const loadingWin: WindowTreeSnapshot = {

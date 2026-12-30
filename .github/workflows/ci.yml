@@ -44,3 +44,17 @@ jobs:
           name: playwright-test-results
           path: test-results/
           retention-days: 7
+
+  edge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run build
+      # Microsoft Edge is preinstalled on this runner image.
+      - run: npm run test:e2e:edge

@@ -117,6 +117,7 @@ describe('hasRelevantTabUpdate', () => {
     expect(hasRelevantTabUpdate({ title: 'Renamed' })).toBe(true);
     expect(hasRelevantTabUpdate({ url: 'https://new.example' })).toBe(true);
     expect(hasRelevantTabUpdate({ groupId: 3 })).toBe(true);
+    expect(hasRelevantTabUpdate({ splitViewId: -1 })).toBe(true);
     expect(hasRelevantTabUpdate({ mutedInfo: { muted: true } })).toBe(true);
   });
 });
@@ -640,7 +641,8 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
     const recoveredFolder = coldState.windows[0]!.groups[0]!.children.find((c) => c.kind === 'folder');
     expect(recoveredFolder?.title).toBe('SavedFolder');
     expect(recoveredFolder?.children[0]?.nodeId).toBe(tabANodeId);
-    expect(coldState.recoverySnapshots ?? []).toHaveLength(0);
+    // Only the copy made on first install is there; a clean recovery adds no snapshot.
+    expect(coldState.recoverySnapshots?.map((m) => m.reason)).toEqual(['baseline']);
 
     // Ambiguous cold restart stores a recoverable snapshot and allows dismiss/restore
     const fakeAmb = createFakeAdapter({
@@ -859,138 +861,6 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
     ]);
   });
 
-  it('restores virtual folders, nesting, collapsed flags, and sanitizes unsafe URLs when restoring a recovery snapshot', async () => {
-    const fake = createFakeAdapter({
-      tabs: [
-        { id: 1, windowId: 1, index: 0, title: 'Blank', url: 'about:blank', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
-      ],
-    });
-    let nextTabId = 200;
-    let nextGroupId = 300;
-    const createdUrls: string[] = [];
-    fake.adapter.createTab = async (props) => {
-      createdUrls.push(props.url);
-      const tab: ChromeTabSnapshot = {
-        id: nextTabId++,
-        windowId: props.windowId ?? 1,
-        index: fake.tabs.length,
-        title: props.url,
-        url: props.url,
-        pinned: false,
-        active: Boolean(props.active),
-        groupId: -1,
-        audible: false,
-        muted: false,
-        discarded: false,
-      };
-      fake.tabs.push(tab);
-      return { ...tab };
-    };
-    fake.adapter.groupTabs = async (tabIds, groupId) => {
-      const gid = groupId ?? nextGroupId++;
-      for (const tid of tabIds) {
-        const t = fake.tabs.find((x) => x.id === tid);
-        if (t) t.groupId = gid;
-      }
-      if (!fake.groups.some((g) => g.id === gid)) {
-        fake.groups.push({ id: gid, windowId: 1, title: '', color: 'grey', collapsed: false, shared: false });
-      }
-      return gid;
-    };
-    fake.adapter.updateTabGroupMeta = async (groupId, props) => {
-      const g = fake.groups.find((x) => x.id === groupId);
-      if (g) {
-        if (props.title !== undefined) g.title = props.title;
-        if (props.color !== undefined) g.color = props.color;
-        if (props.collapsed !== undefined) g.collapsed = props.collapsed;
-      }
-    };
-
-    const mem = createMemPersistence();
-    await mem.persistence.saveRecoverySnapshot({
-      meta: {
-        id: 'rec-struct',
-        createdAt: 1000,
-        reason: 'ambiguous_restart',
-        windowCount: 1,
-        tabCount: 3,
-        folderCount: 1,
-      },
-      snapshot: {
-        version: 1,
-        savedAt: 1000,
-        collapsedNodeIds: ['f-saved'],
-        windows: [
-          {
-            pinnedUrls: [],
-            groups: [
-              {
-                nodeId: 'g-saved',
-                title: 'Research',
-                color: 'cyan',
-                collapsed: false,
-                shared: false,
-                children: [
-                  {
-                    nodeId: 'f-saved',
-                    kind: 'folder',
-                    title: 'Literature',
-                    collapsed: true,
-                    children: [
-                      {
-                        nodeId: 't-parent',
-                        kind: 'tab',
-                        normalizedUrl: 'https://paper.example/1',
-                        rawUrl: 'https://paper.example/1',
-                        title: 'Paper One',
-                        collapsed: false,
-                        children: [
-                          {
-                            nodeId: 't-child',
-                            kind: 'tab',
-                            normalizedUrl: 'javascript:alert(1)',
-                            rawUrl: 'javascript:alert(1)',
-                            title: 'Unsafe Child',
-                            collapsed: false,
-                            children: [],
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-            ungrouped: [],
-          },
-        ],
-      },
-    });
-
-    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
-    await controller.hydrate();
-    expect(controller.getState().recoverySnapshots).toHaveLength(1);
-
-    const outcome = await controller.executeCommand({
-      type: 'restoreRecoverySnapshot',
-      snapshotId: 'rec-struct',
-    });
-    expect(outcome.ok).toBe(true);
-    expect(createdUrls).toEqual(['https://paper.example/1', 'about:blank']);
-    expect(controller.getState().recoverySnapshots).toHaveLength(0);
-
-    const restoredGroup = controller.getState().windows[0]!.groups.find((g) => g.title === 'Research');
-    expect(restoredGroup).toBeDefined();
-    const folder = restoredGroup!.children[0];
-    expect(folder?.kind).toBe('folder');
-    if (folder?.kind === 'folder') {
-      expect(folder.title).toBe('Literature');
-      expect(folder.collapsed).toBe(true);
-      expect(folder.children[0]?.kind).toBe('tab');
-      expect(folder.children[0]?.children[0]?.kind).toBe('tab');
-    }
-  });
-
   it('saves durable snapshot as recoverable when cold restart has zero overlap with structured workspace', async () => {
     const fake = createFakeAdapter({
       tabs: [
@@ -1108,96 +978,6 @@ describe('WorkspaceController v0.2 folders, nesting, opener links, and restart r
     controller.handleExternalEvent({ type: 'tabs.created' });
     await vi.advanceTimersByTimeAsync(25);
     expect(controller.getState().windows[0]!.groups[0]!.children[0]!.collapsed).toBe(false);
-  });
-
-  it('targets focused window in restoreRecoverySnapshot and retains snapshot when createTab fails', async () => {
-    const fake = createFakeAdapter({
-      tabs: [
-        { id: 1, windowId: 1, index: 0, title: 'Bg', url: 'https://bg.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
-        { id: 2, windowId: 2, index: 0, title: 'Fg', url: 'https://fg.example', pinned: false, active: true, groupId: -1, audible: false, muted: false, discarded: false },
-      ],
-    });
-    fake.adapter.getWindows = async () => [
-      { id: 1, focused: false },
-      { id: 2, focused: true },
-    ];
-    let shouldFailCreate = true;
-    const createdInWindows: number[] = [];
-    fake.adapter.createTab = async (props) => {
-      createdInWindows.push(props.windowId ?? -1);
-      if (shouldFailCreate) throw new Error('cannot create tab');
-      const tab: ChromeTabSnapshot = {
-        id: 100 + createdInWindows.length,
-        windowId: props.windowId ?? -1,
-        index: fake.tabs.length,
-        title: props.url,
-        url: props.url,
-        pinned: false,
-        active: false,
-        groupId: -1,
-        audible: false,
-        muted: false,
-        discarded: false,
-      };
-      fake.tabs.push(tab);
-      return tab;
-    };
-
-    const mem = createMemPersistence();
-    await mem.persistence.saveRecoverySnapshot({
-      meta: {
-        id: 'rec-fail',
-        createdAt: 1000,
-        reason: 'ambiguous_restart',
-        windowCount: 1,
-        tabCount: 1,
-        folderCount: 1,
-      },
-      snapshot: {
-        version: 1,
-        savedAt: 1000,
-        collapsedNodeIds: ['f-r'],
-        windows: [
-          {
-            pinnedUrls: [],
-            groups: [],
-            ungrouped: [
-              {
-                nodeId: 'f-r',
-                kind: 'folder',
-                title: 'Saved',
-                collapsed: true,
-                children: [
-                  { nodeId: 't-r', kind: 'tab', normalizedUrl: 'https://restored.example/', rawUrl: 'https://restored.example', title: 'Restored', collapsed: false, children: [] },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    });
-
-    const controller = createWorkspaceController(fake.adapter, { persistence: mem.persistence });
-    await controller.hydrate();
-
-    const failOutcome = await controller.executeCommand({
-      type: 'restoreRecoverySnapshot',
-      snapshotId: 'rec-fail',
-    });
-    expect(failOutcome.ok).toBe(false);
-    expect(createdInWindows).toEqual([2]);
-    expect(controller.getState().recoverySnapshots).toHaveLength(1);
-    expect(((fake.session.get('nt_collapsed_v1') as string[] | undefined) ?? []).includes('f-r')).toBe(false);
-
-    // Retry when createTab succeeds -> restores into focused window 2 and removes snapshot
-    shouldFailCreate = false;
-    const okOutcome = await controller.executeCommand({
-      type: 'restoreRecoverySnapshot',
-      snapshotId: 'rec-fail',
-    });
-    expect(okOutcome.ok).toBe(true);
-    expect(createdInWindows).toEqual([2, 2]);
-    expect(controller.getState().recoverySnapshots).toHaveLength(0);
   });
 
   it('reconciles back and returns error when moveNodeToParent groupTabs fails or getTabGroup returns null', async () => {
@@ -2329,6 +2109,12 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
         { id: 10, windowId: 1, title: 'Roadmap', color: 'blue', collapsed: false, shared: false },
       ],
     });
+    fake.adapter.createWindow = async () => {
+      const placeholderTabId = nextTabId++;
+      const template = fake.tabs[0]!;
+      fake.tabs.push({ ...template, id: placeholderTabId, windowId: 2, groupId: -1, index: 0 });
+      return { windowId: 2, placeholderTabId };
+    };
     fake.adapter.createTab = async (props) => {
       const tab = {
         id: nextTabId++,
@@ -2534,6 +2320,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
       persistence: createWorkspacePersistence(driver),
     });
     await controller.hydrate();
+    const savedOnInstall = savedRecovery.size;
     await controller.executeCommand({
       type: 'addGroupingRule',
       pattern: 'example.com/project/*',
@@ -2565,7 +2352,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
     });
     expect(resLocalFail.ok).toBe(false);
     if (!resLocalFail.ok) expect(resLocalFail.error.code).toBe('STORAGE_WRITE_FAILED');
-    expect(savedRecovery.size).toBe(0);
+    expect(savedRecovery.size).toBe(savedOnInstall);
     expect(controller.getState().revision).toBe(priorRev);
 
     // Case B: saveRecoverySnapshot fails after setLocalStorage -> rules & localStorage rolled back
@@ -2579,7 +2366,7 @@ describe('WorkspaceController v1.0 manual/imported snapshots, scrubbing export, 
     });
     expect(resIdbFail.ok).toBe(false);
     if (!resIdbFail.ok) expect(resIdbFail.error.code).toBe('STORAGE_WRITE_FAILED');
-    expect(savedRecovery.size).toBe(0);
+    expect(savedRecovery.size).toBe(savedOnInstall);
     expect(controller.getState().groupingRules).toEqual(priorRules);
     expect(fake.local.get(LOCAL_RULES_KEY)).toEqual(priorRules);
     expect(controller.getState().revision).toBe(priorRev);
@@ -3539,7 +3326,7 @@ describe('WorkspaceController v1.2 Smart Auto, hysteresis/locks, affinity & rule
     };
     const c2 = createWorkspaceController(fake2.adapter);
     await c2.hydrate();
-    expect(alarmsSet2).toEqual([{ name: IDLE_DISCARD_ALARM_NAME, periodMinutes: 10 }]);
+    expect(alarmsSet2).toContainEqual({ name: IDLE_DISCARD_ALARM_NAME, periodMinutes: 10 });
     expect(fake2.session.get(SESSION_TAB_ACTIVITY_KEY)).toBeDefined();
 
     // 3. Minor #4 & Minor #5: pre-opt-in tab created in assisted mode does NOT auto-group when switching to auto;

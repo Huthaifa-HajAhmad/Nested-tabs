@@ -1,4 +1,4 @@
-# Chrome Web Store Release Checklist — Nested Tabs (`v1.2.1`)
+# Chrome Web Store Release Checklist — Nested Tabs (`v1.3.0`)
 
 Use this checklist before uploading a release archive to the Chrome Web Store Developer Dashboard.
 
@@ -16,14 +16,14 @@ Exact permission allowlist enforced by `scripts/verify-build.mjs`:
 | `tabGroups` | Reads native Chrome tab group metadata (title, color, collapsed, `shared`) and applies user-requested/opted-in grouping and collapse actions without modifying shared team groups. | Covered under standard tab group access. |
 | `storage` | Stores user preferences, grouping rules, and affinity counts in `chrome.storage.local`, plus ephemeral UI summaries and RAM-only diagnostics in `chrome.storage.session`. | No remote sync or external transmission. |
 | `webNavigation` | Observes `onCreatedNavigationTarget` (causal opener-to-child nesting) and `onCommitted` (OAuth/SSO redirect settlement) solely in the Service Worker — no content scripts. | Shares Chrome's "Read your browsing history" warning while avoiding `<all_urls>` host access. |
-| `alarms` | Schedules opt-in periodic idle tab discard sweeps without keeping the MV3 Service Worker persistently awake. | No background network polling. |
+| `alarms` | Schedules automatic local snapshots and opt-in periodic idle tab discard sweeps without keeping the MV3 Service Worker persistently awake. | No background network polling. |
 
 ### Explicitly Absent Capabilities (Verified by `verify-build.mjs`)
 - Zero `content_scripts`
 - Zero `<all_urls>` or `host_permissions`
 - Zero `optional_permissions` or `optional_host_permissions`
 - Zero `scripting`, `sidePanel`, `externally_connectable`, remote code, or dynamic `import()` in `dist/background.js`
-- Zero telemetry, analytics, ads, or external network requests
+- Zero telemetry, analytics or ads. The only network requests load website icons for the popup (`src/popup/SafeFavicon.tsx`), without a referrer. See [PRIVACY.md](../PRIVACY.md).
 
 ## 3. Privacy Practices & Data Usage Disclosures
 
@@ -36,12 +36,13 @@ Exact permission allowlist enforced by `scripts/verify-build.mjs`:
 
 ## 4. Pre-Upload Verification & Packaging
 
-1. Confirm `package.json`, `package-lock.json`, and `public/manifest.json` share the exact release version (e.g., `1.2.1`; `verify-build.mjs` automatically enforces `dist/manifest.json` ↔ `package.json` parity, while `package-lock.json` root `"version"` fields are verified alongside release bumps).
+1. Confirm `package.json`, `package-lock.json`, and `public/manifest.json` share the exact release version (e.g., `1.3.0`; `verify-build.mjs` automatically enforces `dist/manifest.json` ↔ `package.json` parity, while `package-lock.json` root `"version"` fields are verified alongside release bumps).
 2. Run the full sequential verification gate locally:
    - `npm run check` (`typecheck` → `lint` → `knip` → `vitest` → `eval` → `build` + `verify-build.mjs`)
    - `npm run bench` (verify 500-tab warm scoring `p95 < 2 ms`)
    - `npm run coverage`
-   - `npm run test:e2e` (`8/8` Playwright unpacked MV3 Chromium tests, `0` console/page errors)
+   - `npm run test:e2e` (`12/12` Playwright unpacked MV3 Chromium tests, `0` console/page errors)
+   - `npm run test:e2e:edge` (`4/4` data safety tests in Microsoft Edge)
    - `node scripts/generate-icons.mjs --check`
 3. Build the deterministic release archive twice and confirm identical SHA-256 checksums:
    - `npm run package` → produces `release/nested-tabs-v<version>.zip` and `release/nested-tabs-v<version>.zip.sha256`.

@@ -31,6 +31,7 @@ describe('mergePreferences', () => {
       behavior: {
         closeParentPolicy: 'promote',
         nestUnderOpener: true,
+        groupNewTabs: false,
       },
       focus: {
         enabled: true,
@@ -48,6 +49,10 @@ describe('mergePreferences', () => {
         idleDiscardEnabled: false,
         idleDiscardMinutes: 30,
         showDuplicateBadges: true,
+      },
+      snapshots: {
+        scheduleEnabled: true,
+        intervalHours: 24,
       },
     });
   });
@@ -95,6 +100,7 @@ describe('mergePreferences', () => {
       behavior: {
         closeParentPolicy: 'promote',
         nestUnderOpener: true,
+        groupNewTabs: false,
       },
       focus: {
         enabled: false,
@@ -112,6 +118,10 @@ describe('mergePreferences', () => {
         idleDiscardEnabled: false,
         idleDiscardMinutes: 30,
         showDuplicateBadges: true,
+      },
+      snapshots: {
+        scheduleEnabled: true,
+        intervalHours: 24,
       },
     });
 

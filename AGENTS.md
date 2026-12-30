@@ -3,6 +3,11 @@
 Zero-content-script Chrome MV3 extension (`minimum_chrome_version: "137"`).
 Popup-first Control Center (`popup.html`, `420×560px`) + Options / Decision Studio (`options.html`).
 
+## Guidance
+
+- [Design principles](docs/design-principles.md): read before a choice between competing goals, such as speed against safety, or a change to saved data, permissions or defaults.
+- [Project goals](docs/project-goals.md): read before planning a feature, and to see the limits and how to verify them. Measure before and after when a change could affect a limit listed there.
+
 ## Commands
 
 ```bash
@@ -15,8 +20,11 @@ npm run bench           # isolated 500-tab warm scoring benchmark (p95 < 2 ms)
 npm run mutation        # Stryker mutation testing baseline (src/core/{lis,dnd,focus,url-policy}.ts)
 npm run package         # build + verify-build.mjs + deterministic release/nested-tabs-v<ver>.zip + .sha256
 npm run test:e2e        # Playwright unpacked MV3 Chromium persistent-context tests
+npm run test:e2e:edge   # data safety tests in the installed Microsoft Edge
 npm run generate:icons  # regenerate deterministic public/icons/*.png (use --check to verify)
 ```
+
+`npm test` runs two Vitest projects: `logic` (`*.test.ts`, Node) and `ui` (`*.test.tsx`, jsdom). `eslint-size-limits.mjs` limits new files to 300 lines and complexity 10; older files have their own limits, which may only go down.
 
 ## Architecture Boundaries
 

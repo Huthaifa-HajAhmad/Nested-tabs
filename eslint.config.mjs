@@ -3,6 +3,7 @@ import eslintConfigPrettier from 'eslint-config-prettier';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
+import { sizeLimits } from './eslint-size-limits.mjs';
 
 const CHROME_GLOBAL_ERROR =
   'Use ChromePlatformAdapter or ExtensionClientBridge instead of direct chrome.* access.';
@@ -174,7 +175,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['scripts/**/*.mjs', 'eslint.config.mjs'],
+    files: ['scripts/**/*.mjs', 'eslint*.mjs'],
     extends: [js.configs.recommended],
     languageOptions: {
       ecmaVersion: 2022,
@@ -193,5 +194,6 @@ export default tseslint.config(
       ],
     },
   },
+  ...sizeLimits,
   eslintConfigPrettier,
 );

@@ -9,23 +9,14 @@ import {
 import { assertWorkspaceInvariants } from '../core/invariants';
 import {
   type CommandOutcome,
-  LOCAL_AFFINITY_KEY,
   type ServerMessage,
-  SESSION_BINDINGS_KEY,
-  SESSION_COLLAPSED_KEY,
   SESSION_DIAGNOSTICS_KEY,
-  SESSION_DISMISSED_PROMOTIONS_KEY,
-  SESSION_DISMISSED_SUGGESTIONS_KEY,
-  SESSION_FOCUS_ROOTS_KEY,
-  SESSION_MANUAL_LOCKS_KEY,
   SESSION_SUMMARY_KEY,
-  SESSION_TAB_ACTIVITY_KEY,
   type WorkspaceCommand,
 } from '../core/protocol';
 import { serializeWorkspaceForPersistence } from '../core/recovery';
 import { DEFAULT_PREFERENCES, mergePreferences } from '../core/schemas';
 import {
-  type AffinityRecord,
   type ChromeGroupSnapshot,
   type ChromeTabSnapshot,
   type LiveBindingMap,
@@ -36,6 +27,8 @@ import { emptyUndoJournal, type PersistedUndoJournal } from '../core/undo';
 import { type ChromePlatformAdapter, type ChromePortLike } from './chrome-adapter';
 import { type RetryOptions, runChromeTabOpWithRetry } from './chrome-retry';
 import { type WorkspacePersistence } from './persistence';
+import { createStateWrites, type SavedState } from './state-writes';
+
 export type ChromeWorkspaceEvent =
   | { type: 'tabs.created' }
   | { type: 'tabs.removed' }
@@ -79,6 +72,7 @@ const RELEVANT_TAB_UPDATE_KEYS = new Set([
   'mutedInfo',
   'discarded',
   'status',
+  'splitViewId',
 ]);
 
 const MAX_SESSION_FAVICON_LENGTH = 256;
@@ -177,22 +171,14 @@ export interface PortClient {
   send(msg: ServerMessage): void;
 }
 
-interface ControllerState {
+interface ControllerState extends SavedState {
   state: WorkspaceState;
-  bindings: LiveBindingMap;
-  collapsedNodeIds: Set<string>;
   undoJournal: PersistedUndoJournal;
   readonly clients: Set<PortClient>;
   hydrationState: 'idle' | 'hydrating' | 'ready' | 'failed';
   readonly hydrationListeners: Set<() => void>;
-  readonly lastFocusedRootByWindow: Map<number, string>;
   readonly pendingFocusWindowIds: Set<number>;
   pendingFocusAllWindows: boolean;
-  dismissedSuggestions: Set<string>;
-  dismissedPromotions: Set<string>;
-  manualLockedNodeIds: Set<string>;
-  affinityRecords: AffinityRecord[];
-  readonly tabLastActiveAt: Map<number, number>;
   readonly eligibleNewTabIds: Map<number, number>;
 }
 
@@ -354,58 +340,23 @@ export function createControllerContext(
     }
   }
 
-  async function safeSetSession(key: string, value: unknown): Promise<void> {
-    try {
-      await adapter.setSessionStorage(key, value);
-    } catch (err) {
-      console.warn(`[nested-tabs] Failed to write session key "${key}":`, err);
-    }
-  }
+  const writes = createStateWrites(adapter, data, recordDiagnostic);
 
   async function persistSessionSummary(): Promise<void> {
-    await safeSetSession(SESSION_SUMMARY_KEY, buildSessionSummary(data.state));
+    await writes.safeSetSession(SESSION_SUMMARY_KEY, buildSessionSummary(data.state));
   }
 
-  async function persistBindings(): Promise<void> {
-    await safeSetSession(SESSION_BINDINGS_KEY, data.bindings);
-  }
-
-  async function persistCollapsed(): Promise<void> {
-    await safeSetSession(SESSION_COLLAPSED_KEY, Array.from(data.collapsedNodeIds));
-  }
-
-  async function persistFocusRoots(): Promise<void> {
-    await safeSetSession(
-      SESSION_FOCUS_ROOTS_KEY,
-      Object.fromEntries(data.lastFocusedRootByWindow.entries()),
-    );
-  }
-
-  async function persistDismissedSuggestions(): Promise<void> {
-    await safeSetSession(SESSION_DISMISSED_SUGGESTIONS_KEY, Array.from(data.dismissedSuggestions));
-  }
-
-  async function persistManualLocks(): Promise<void> {
-    await safeSetSession(SESSION_MANUAL_LOCKS_KEY, Array.from(data.manualLockedNodeIds));
-  }
-
-  async function persistDismissedPromotions(): Promise<void> {
-    await safeSetSession(SESSION_DISMISSED_PROMOTIONS_KEY, Array.from(data.dismissedPromotions));
-  }
-
-  async function persistTabActivity(): Promise<void> {
-    await safeSetSession(
-      SESSION_TAB_ACTIVITY_KEY,
-      Object.fromEntries(data.tabLastActiveAt.entries()),
-    );
-  }
-
-  async function persistAffinityRecords(): Promise<void> {
-    try {
-      await adapter.setLocalStorage(LOCAL_AFFINITY_KEY, data.affinityRecords);
-    } catch (err) {
-      console.warn('[nested-tabs] Failed to persist affinity records:', err);
-    }
+  /** Applies a change to the shared state and sends it to every open popup and options page. */
+  async function publishState(changes: Partial<WorkspaceState>): Promise<void> {
+    const baseRevision = data.state.revision;
+    data.state = {
+      ...data.state,
+      ...changes,
+      revision: baseRevision + 1,
+      lastUpdatedAt: adapter.now(),
+    };
+    await persistSessionSummary();
+    broadcastPatch(baseRevision);
   }
 
   async function saveDurableNow(): Promise<void> {
@@ -414,6 +365,8 @@ export function createControllerContext(
       durableSaveTimer();
       durableSaveTimer = null;
     }
+    // The worker can outlive the last window. An empty save would erase what a restart needs.
+    if (data.state.windows.length === 0) return;
     const snapshot = serializeWorkspaceForPersistence(
       data.state.windows,
       data.collapsedNodeIds,
@@ -455,16 +408,9 @@ export function createControllerContext(
     isDiagnosticsHydrated: () => diagnosticsHydrated,
     finishDiagnosticHydration,
     recordDiagnostic,
-    safeSetSession,
+    ...writes,
     persistSessionSummary,
-    persistBindings,
-    persistCollapsed,
-    persistFocusRoots,
-    persistDismissedSuggestions,
-    persistManualLocks,
-    persistDismissedPromotions,
-    persistTabActivity,
-    persistAffinityRecords,
+    publishState,
     saveDurableNow,
     scheduleDurableSave,
   };

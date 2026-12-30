@@ -39,6 +39,7 @@ const AppearanceSettingsSchema = v.object({
 const BehaviorSettingsSchema = v.object({
   closeParentPolicy: CloseParentPolicySchema,
   nestUnderOpener: v.boolean(),
+  groupNewTabs: v.optional(v.boolean(), false),
 });
 
 const FocusSettingsSchema = v.object({
@@ -70,6 +71,21 @@ const LifecycleSettingsSchema = v.object({
   idleDiscardEnabled: v.boolean(),
   idleDiscardMinutes: v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
   showDuplicateBadges: v.boolean(),
+});
+
+const SnapshotIntervalSchema = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(168));
+
+const SnapshotSettingsSchema = v.object({
+  scheduleEnabled: v.boolean(),
+  intervalHours: SnapshotIntervalSchema,
+});
+
+export const RestorePreviewSchema = v.object({
+  allTabs: v.number(),
+  allWindows: v.number(),
+  missingTabs: v.number(),
+  missingWindows: v.number(),
+  blockedTabs: v.number(),
 });
 
 const DecisionSignalContributionSchema = v.object({
@@ -181,12 +197,18 @@ export const DEFAULT_LIFECYCLE_SETTINGS = Object.freeze({
   showDuplicateBadges: true,
 });
 
+const DEFAULT_SNAPSHOT_SETTINGS = Object.freeze({
+  scheduleEnabled: true,
+  intervalHours: 24,
+});
+
 export const PreferencesSchema = v.object({
   appearance: AppearanceSettingsSchema,
   behavior: BehaviorSettingsSchema,
   focus: FocusSettingsSchema,
   grouping: v.optional(GroupingSettingsSchema, DEFAULT_GROUPING_SETTINGS),
   lifecycle: v.optional(LifecycleSettingsSchema, DEFAULT_LIFECYCLE_SETTINGS),
+  snapshots: v.optional(SnapshotSettingsSchema, DEFAULT_SNAPSHOT_SETTINGS),
 });
 
 export const PartialPreferencesSchema = v.object({
@@ -203,6 +225,7 @@ export const PartialPreferencesSchema = v.object({
     v.object({
       closeParentPolicy: v.exactOptional(CloseParentPolicySchema),
       nestUnderOpener: v.exactOptional(v.boolean()),
+      groupNewTabs: v.exactOptional(v.boolean()),
     }),
   ),
   focus: v.exactOptional(
@@ -232,6 +255,12 @@ export const PartialPreferencesSchema = v.object({
         v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(240)),
       ),
       showDuplicateBadges: v.exactOptional(v.boolean()),
+    }),
+  ),
+  snapshots: v.exactOptional(
+    v.object({
+      scheduleEnabled: v.exactOptional(v.boolean()),
+      intervalHours: v.exactOptional(SnapshotIntervalSchema),
     }),
   ),
 });
@@ -298,7 +327,7 @@ export const WindowTreeSnapshotSchema = v.object({
 export const RecoverySnapshotMetaSchema = v.object({
   id: v.string(),
   createdAt: v.number(),
-  reason: v.picklist(['ambiguous_restart', 'manual', 'imported']),
+  reason: v.picklist(['ambiguous_restart', 'manual', 'imported', 'baseline', 'scheduled']),
   label: v.exactOptional(v.string()),
   scrubbedQueryParams: v.exactOptional(v.boolean()),
   windowCount: v.number(),
@@ -402,6 +431,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   behavior: Object.freeze({
     closeParentPolicy: 'promote',
     nestUnderOpener: true,
+    groupNewTabs: false,
   }),
   focus: Object.freeze({
     enabled: false,
@@ -409,6 +439,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   }),
   grouping: DEFAULT_GROUPING_SETTINGS,
   lifecycle: DEFAULT_LIFECYCLE_SETTINGS,
+  snapshots: DEFAULT_SNAPSHOT_SETTINGS,
 });
 
 function pickValid<T>(schema: v.GenericSchema<unknown, T>, value: unknown, fallback: T): T {
@@ -429,6 +460,7 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
   const focus = asRecord(root.focus);
   const grouping = asRecord(root.grouping);
   const lifecycle = asRecord(root.lifecycle);
+  const snapshots = asRecord(root.snapshots);
 
   const rawKeepOpen = focus.keepOpenGroupIds;
   const keepOpenGroupIds = Array.isArray(rawKeepOpen)
@@ -470,6 +502,7 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
         behavior.nestUnderOpener,
         base.behavior.nestUnderOpener,
       ),
+      groupNewTabs: pickValid(v.boolean(), behavior.groupNewTabs, base.behavior.groupNewTabs),
     },
     focus: {
       enabled: pickValid(v.boolean(), focus.enabled, base.focus.enabled),
@@ -506,6 +539,18 @@ export function mergePreferences(input: unknown, base: Preferences = DEFAULT_PRE
         v.boolean(),
         lifecycle.showDuplicateBadges,
         base.lifecycle.showDuplicateBadges,
+      ),
+    },
+    snapshots: {
+      scheduleEnabled: pickValid(
+        v.boolean(),
+        snapshots.scheduleEnabled,
+        base.snapshots.scheduleEnabled,
+      ),
+      intervalHours: pickValid(
+        SnapshotIntervalSchema,
+        snapshots.intervalHours,
+        base.snapshots.intervalHours,
       ),
     },
   };
