@@ -157,6 +157,14 @@ describe('finding the saved windows again', () => {
     expect([...mapped]).toEqual([[2, 1]]);
   });
 
+  it.each([
+    ['nothing else changed', ['a', 'c', 'd', 'e']],
+    ['one of its other tabs was closed', ['a', 'c', 'd']],
+  ])('does not let a one-tab window take the window its tab moved to when %s', (_n, live) => {
+    const saved = { windows: [win(1, ['a']), win(2, ['c', 'd', 'e'])], collapsedNodeIds: [] };
+    expect([...mapCheckpointWindows([saved, saved], [win(9, live)])]).toEqual([[2, 9]]);
+  });
+
   it('drops the collapsed state of the loose tabs of a closed window', () => {
     const saved = {
       windows: [win(1, ['a']), win(2, ['c'])],

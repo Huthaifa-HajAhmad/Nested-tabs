@@ -139,33 +139,44 @@ test('installing moves nothing, saves a copy and opens the welcome page', async 
 });
 
 test('folders and Undo survive closing and reopening the whole browser', async () => {
-  context = await launchProfile(profileDir);
-  await openTwoWindows(await loadObserver(context));
-  const first = await loadNestedTabs(context);
-  let page = await openControls(first.id);
+  let page: Page;
   const nest = async (child: string, parent: string) =>
     send(page, {
       type: 'moveNodeToParent',
       nodeId: await nodeIdOf(page, child),
       targetParentId: await nodeIdOf(page, parent),
     });
-  expect(await nest('/d', '/c')).toMatchObject({ ok: true });
-  expect(await nest('/b', '/a')).toMatchObject({ ok: true });
-  await expect.poll(() => nested(page)).toEqual(['/a(/b)', '/c(/d)']);
-  await page.waitForTimeout(500);
-  await context.close();
 
-  context = await launchProfile(profileDir, { reopenTabs: true });
-  // Edge loads reopened background tabs late, so ask the browser and not Playwright.
-  const observer = await loadObserver(context);
-  await expect.poll(async () => (await describeTabs(observer)).join()).toMatch(/\/a.*\/c.*\/d/);
-  const second = await loadNestedTabs(context);
-  expect(second.id).toBe(first.id);
-  page = await openControls(second.id);
-  await expect.poll(async () => (await nested(page)).sort()).toEqual(['/a(/b)', '/c(/d)']);
-
-  expect(await send(page, { type: 'undo' })).toMatchObject({ ok: true });
-  await expect.poll(() => nested(page)).toEqual(['/c(/d)']);
+  const firstId = await test.step('build folders', async () => {
+    context = await launchProfile(profileDir);
+    await openTwoWindows(await loadObserver(context));
+    const { id } = await loadNestedTabs(context);
+    page = await openControls(id);
+    expect(await nest('/d', '/c')).toMatchObject({ ok: true });
+    expect(await nest('/b', '/a')).toMatchObject({ ok: true });
+    await expect.poll(() => nested(page)).toEqual(['/a(/b)', '/c(/d)']);
+    await page.waitForTimeout(500);
+    return id;
+  });
+  await test.step('close the browser', () => context.close());
+  await test.step('open the browser again', async () => {
+    context = await launchProfile(profileDir, { reopenTabs: true });
+  });
+  await test.step('wait for the old tabs', async () => {
+    // Edge loads reopened background tabs late, so ask the browser and not Playwright.
+    const observer = await loadObserver(context);
+    await expect.poll(async () => (await describeTabs(observer)).join()).toMatch(/\/a.*\/c.*\/d/);
+  });
+  await test.step('find the folders again', async () => {
+    const { id } = await loadNestedTabs(context);
+    expect(id).toBe(firstId);
+    page = await openControls(id);
+    await expect.poll(async () => (await nested(page)).sort()).toEqual(['/a(/b)', '/c(/d)']);
+  });
+  await test.step('undo the last change', async () => {
+    expect(await send(page, { type: 'undo' })).toMatchObject({ ok: true });
+    await expect.poll(() => nested(page)).toEqual(['/c(/d)']);
+  });
   expect(problems).toEqual([]);
 });
 

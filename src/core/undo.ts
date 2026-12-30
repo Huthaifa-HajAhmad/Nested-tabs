@@ -251,16 +251,22 @@ function collectCheckpointNodeIds(win: UndoWindowStateRecord): string[] {
   return [...win.groups.flatMap((g) => [g.nodeId, ...walk(g.children)]), ...walk(win.ungrouped)];
 }
 
-/** Pairs of saved and live windows with shared nodes, the most complete match first. */
+/**
+ * Pairs of saved and live windows with shared nodes, the most similar pair first. Nodes that only
+ * one side has count against a pair. So a one-tab window whose tab moved to a larger window does
+ * not take that window's place.
+ */
 function rankWindowPairs(saved: UndoWindowStateRecord[], liveWindows: UndoWindowStateRecord[]) {
   const pairs = saved.flatMap((win) => {
     const nodeIds = new Set(collectCheckpointNodeIds(win));
     return liveWindows.map((live) => {
-      const hits = collectCheckpointNodeIds(live).filter((id) => nodeIds.has(id)).length;
-      return { from: win.windowId, to: live.windowId, share: hits / Math.max(nodeIds.size, 1) };
+      const liveIds = collectCheckpointNodeIds(live);
+      const hits = liveIds.filter((id) => nodeIds.has(id)).length;
+      const similarity = hits / Math.max(nodeIds.size + liveIds.length - hits, 1);
+      return { from: win.windowId, to: live.windowId, similarity };
     });
   });
-  return pairs.filter((p) => p.share > 0).sort((x, y) => y.share - x.share);
+  return pairs.filter((p) => p.similarity > 0).sort((x, y) => y.similarity - x.similarity);
 }
 
 /**

@@ -101,7 +101,7 @@ export function createClosedWindows(ctx: ControllerContext) {
       (r) => !recordSharesNode(r, openNodeIds),
     );
     await remember(closed);
-    if (closed.length > 0) await markAsOther(knownTabs.map((t) => t.windowId));
+    await markAsOther(knownTabs.map((t) => t.windowId));
   }
 
   /** After a browser restart: keeps saved windows that no open window matched. */

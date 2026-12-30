@@ -178,6 +178,25 @@ describe('windows that come back later', () => {
     expect(treeOf(woken, 1)).toEqual(expectedTree('one'));
   });
 
+  it('protects an open window again after a session write failed once', async () => {
+    const { browser, memory, controller } = await twoFoldedWindows();
+    seedWindow(browser, 3, 'two');
+    await settleEvents(controller);
+    const write = browser.adapter.setSessionStorage;
+    browser.adapter.setSessionStorage = async (key, value) => {
+      if (key === 'nt_other_windows_v1') throw new Error('SessionQuotaExceeded');
+      await write(key, value);
+    };
+    browser.closeWindow(2);
+    await settleEvents(controller);
+    browser.adapter.setSessionStorage = write;
+
+    const woken = await startController(browser, memory);
+    await settleEvents(woken);
+
+    expect(treeOf(woken, 3)).not.toContain('Later/[https://two.test/2]');
+  });
+
   it('remembers a window that closed while the worker was stopped', async () => {
     const { browser, memory } = await twoFoldedWindows();
     const closed = browser.closeWindow(2);
