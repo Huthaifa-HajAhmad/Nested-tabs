@@ -7,6 +7,7 @@ import type {
 import { planSnapshotRestore, type RestorePlan } from '../core/restore-plan';
 import type { GroupNode, RestoreMode, TreeNode, WindowTreeSnapshot } from '../core/types';
 import { ungroupedSectionNodeId } from '../core/url-policy';
+import type { ClosedWindows } from './closed-windows';
 import type { ControllerContext } from './controller-context';
 import type { WorkspacePersistence } from './persistence';
 import { createTabUnloader } from './tab-unloader';
@@ -151,7 +152,11 @@ function createRestoreRun(ctx: ControllerContext) {
   };
 }
 
-export function createSnapshotRestore(ctx: ControllerContext, reconcile: WorkspaceReconcile) {
+export function createSnapshotRestore(
+  ctx: ControllerContext,
+  reconcile: WorkspaceReconcile,
+  closedWindows: ClosedWindows,
+) {
   const unloader = createTabUnloader(ctx);
   const fail = (code: string, message: string): CommandOutcome => ({
     ok: false,
@@ -192,6 +197,7 @@ export function createSnapshotRestore(ctx: ControllerContext, reconcile: Workspa
       await forgetRestartSnapshot(persistence, meta.id);
     }
     await Promise.all([ctx.persistBindings(), ctx.persistCollapsed()]);
+    await closedWindows.protectOpenWindows(windows.map((w) => w.windowId));
     await reconcile.reconcileFromChromeLocked(windows, false);
     await ctx.saveDurableNow();
     unloader.unloadWhenReady(tabIds);

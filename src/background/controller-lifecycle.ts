@@ -190,7 +190,7 @@ export function createControllerLifecycle(
 
           if (hasLiveBindingHit) {
             hydrateOutcome = 'warm';
-            await closedWindows.rememberClosedWhileStopped(latestDurable, tabs);
+            await closedWindows.rememberClosedWhileStopped(latestDurable, { tabs, groups });
             // Tier 1: Warm 30s SW wakeup — restore exact folders & nesting via live bindings
             const warmPrev = buildWarmSnapshots(latestDurable, ctx.data.bindings, {
               tabs,
@@ -254,8 +254,9 @@ export function createControllerLifecycle(
               ctx.persistFocusRoots(),
               ctx.persistSessionSummary(),
             ]);
-            await ctx.saveDurableNow();
+            // First, because the next save drops the windows that did not come back.
             await closedWindows.rememberUnmatched(latestDurable, recovered);
+            await ctx.saveDurableNow();
             if (
               (ctx.data.pendingFocusAllWindows || ctx.data.pendingFocusWindowIds.size > 0) &&
               ctx.data.state.preferences.focus.enabled

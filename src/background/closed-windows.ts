@@ -52,8 +52,9 @@ export function createClosedWindows(ctx: ControllerContext) {
     ({ id: browserSession, isNew: isNewSession } = await readBrowserSession(ctx));
   }
 
-  /** Older records name their windows by a session ID that is no longer valid. */
-  async function markAllRecords(openWindowIds: number[]): Promise<void> {
+  /** Makes sure that these windows never get the folders of a window closed before now. */
+  async function protectOpenWindows(openWindowIds: number[]): Promise<void> {
+    if (records.length === 0) return;
     records = records.map((r) => markOpenTogether(r, browserSession, openWindowIds));
     await ctx.persistence?.saveClosedWindows(records);
   }
@@ -93,16 +94,21 @@ export function createClosedWindows(ctx: ControllerContext) {
   /** After the browser started the worker again: finds windows that closed in the meantime. */
   async function rememberClosedWhileStopped(
     saved: PersistedWorkspaceSnapshot,
-    tabs: ChromeTabSnapshot[],
+    { tabs, groups }: Pick<LiveBrowserView, 'tabs' | 'groups'>,
   ): Promise<void> {
-    const { tabToNodeId } = ctx.data.bindings;
+    const { tabToNodeId, groupToNodeId } = ctx.data.bindings;
     const knownTabs = tabs.filter((t) => tabToNodeId[String(t.id)] !== undefined);
-    const openNodeIds = new Set(knownTabs.map((t) => tabToNodeId[String(t.id)]!));
+    // A window can keep a group while all tabs in it are replaced.
+    const knownGroups = groups.filter((g) => groupToNodeId[String(g.id)] !== undefined);
+    const openNodeIds = new Set([
+      ...knownTabs.map((t) => tabToNodeId[String(t.id)]!),
+      ...knownGroups.map((g) => groupToNodeId[String(g.id)]!),
+    ]);
     const closed = splitIntoWindowRecords(saved, [...saved.windows.keys()]).filter(
       (r) => !recordSharesNode(r, openNodeIds),
     );
-    const openWindowIds = knownTabs.map((t) => t.windowId);
-    if (isNewSession) await markAllRecords(openWindowIds);
+    const openWindowIds = [...knownTabs, ...knownGroups].map((x) => x.windowId);
+    if (isNewSession) await protectOpenWindows(openWindowIds);
     await remember(closed, openWindowIds);
   }
 
@@ -115,7 +121,7 @@ export function createClosedWindows(ctx: ControllerContext) {
       .filter((w) => recordSharesNode(saved, collectLiveNodeIds([w])))
       .map((w) => w.windowId);
     // Matched windows were open until the browser closed, so no older record belongs to them.
-    await markAllRecords(matchedIds);
+    await protectOpenWindows(matchedIds);
     await remember(splitIntoWindowRecords(saved, recovered.unmatchedWindowIndexes), matchedIds);
   }
 
@@ -179,6 +185,7 @@ export function createClosedWindows(ctx: ControllerContext) {
     rememberMissingWindows,
     rememberClosedWhileStopped,
     rememberUnmatched,
+    protectOpenWindows,
     reattach,
     hasRecords: () => records.length > 0,
   };

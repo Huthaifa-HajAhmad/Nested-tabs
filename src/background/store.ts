@@ -56,7 +56,7 @@ export function createWorkspaceController(
     scheduleSmartAuto: (tabId) => requireInit(refs.smartAuto, 'smartAuto').schedule(tabId),
   });
 
-  const history = createHistoryCommands(ctx, projection, reconcile, {
+  const history = createHistoryCommands(ctx, projection, reconcile, closedWindows, {
     applyPreferencePatch: (patch) =>
       requireInit(refs.grouping, 'grouping').applyPreferenceUpdateLocked(patch, true),
     recordLocalRuleEcho: (sig) => requireInit(refs.grouping, 'grouping').recordLocalRuleEcho(sig),
