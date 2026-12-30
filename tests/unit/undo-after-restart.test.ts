@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { mapCheckpointWindows, remapCheckpointWindows } from '../../src/core/undo';
+import { ungroupedSectionNodeId } from '../../src/core/url-policy';
 import {
   createFakeBrowser,
   createMemoryDriver,
@@ -96,6 +98,32 @@ describe('undo after a browser restart', () => {
     ]);
   });
 
+  it.each([
+    ['in the same session', false],
+    ['after a restart that reuses the window ID', true],
+  ])(
+    'does not touch the window that received a tab of a closed window %s',
+    async (_n, restarts) => {
+      const { browser, memory, controller } = await browserWithFolderInFirstWindow();
+      await browser.adapter.moveTabsToWindow!([1], 2);
+      browser.closeWindow(1);
+      await settleEvents(controller);
+      let current = controller;
+      if (restarts) {
+        const two = browser.closeWindow(2);
+        browser.session.clear();
+        browser.reopenWindow(two, 1);
+        current = await startController(browser, memory);
+      }
+
+      await current.executeCommand({ type: 'undo' });
+
+      expect(outline(current.getState().windows[0]!.ungrouped)).toContain(
+        'https://c.test/[https://d.test/]',
+      );
+    },
+  );
+
   it('keeps the structure of a window that was opened after the undone change', async () => {
     const { browser, controller } = await browserWithFolderInFirstWindow();
     browser.addTab({ id: 5, windowId: 3, url: 'https://e.test/', active: true });
@@ -107,5 +135,40 @@ describe('undo after a browser restart', () => {
 
     const third = controller.getState().windows.find((w) => w.windowId === 3)!;
     expect(outline(third.ungrouped)).toEqual(['https://e.test/[https://f.test/]']);
+  });
+});
+
+describe('finding the saved windows again', () => {
+  const win = (windowId: number, ids: string[]) => ({
+    windowId,
+    groups: [],
+    ungrouped: ids.map((nodeId) => ({
+      nodeId,
+      kind: 'tab' as const,
+      title: nodeId,
+      collapsed: false,
+      children: [],
+    })),
+  });
+
+  it('gives a live window to the saved window that is most completely in it', () => {
+    const saved = { windows: [win(1, ['a', 'b']), win(2, ['c', 'd'])], collapsedNodeIds: [] };
+    const mapped = mapCheckpointWindows([saved, saved], [win(1, ['a', 'c', 'd'])]);
+    expect([...mapped]).toEqual([[2, 1]]);
+  });
+
+  it('drops the collapsed state of the loose tabs of a closed window', () => {
+    const saved = {
+      windows: [win(1, ['a']), win(2, ['c'])],
+      collapsedNodeIds: [ungroupedSectionNodeId(1), ungroupedSectionNodeId(2), 'folder'],
+    };
+    expect(remapCheckpointWindows(saved, new Map([[2, 1]])).collapsedNodeIds).toEqual([
+      ungroupedSectionNodeId(1),
+      'folder',
+    ]);
+    expect(remapCheckpointWindows(saved, new Map([[2, 5]])).collapsedNodeIds).toEqual([
+      ungroupedSectionNodeId(5),
+      'folder',
+    ]);
   });
 });

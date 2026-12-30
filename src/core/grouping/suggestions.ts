@@ -171,9 +171,7 @@ function evaluateHeuristicTab(
 function evaluateSingleTab(tab: TabNode, ctx: SuggestionContext): AssistedSuggestion | null {
   if (ctx.lockedTabNodeIds?.has(tab.nodeId) || hasSplitViewTab(tab)) return null;
   const runtime = ctx.tabRuntimeById?.get(tab.tabId);
-  if (isTabDeferredByRuntime(tab.url, runtime, ctx.extractDomain, ctx.domainExtractorTag)) {
-    return null;
-  }
+  if (isTabDeferredByRuntime(runtime)) return null;
   const feat = analyzeUrl(tab.url, ctx.extractDomain, ctx.domainExtractorTag);
   if (feat.status !== 'ready') return null;
 

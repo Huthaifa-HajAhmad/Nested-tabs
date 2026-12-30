@@ -43,7 +43,7 @@ function hasVirtualStructure(win: WindowTreeSnapshot | undefined): boolean {
  */
 export function createClosedWindows(ctx: ControllerContext) {
   let records: PersistedWorkspaceSnapshot[] = [];
-  /** Windows that were open when another one closed. They cannot be the closed one. */
+  /** Open windows that cannot be one of the closed windows in `records`. */
   let otherWindowIds = new Set<number>();
 
   async function load(): Promise<void> {
@@ -53,20 +53,20 @@ export function createClosedWindows(ctx: ControllerContext) {
     otherWindowIds = new Set(v.is(WindowIdsSchema, saved) ? saved : []);
   }
 
-  async function remember(
-    closed: PersistedWorkspaceSnapshot[],
-    openWindowIds: number[],
-  ): Promise<void> {
+  async function remember(closed: PersistedWorkspaceSnapshot[]): Promise<void> {
     const useful = closed.filter(persistedSnapshotHasStructure);
     if (useful.length === 0) return;
     const nodeIds = new Set(useful.flatMap(collectRecordNodeIds));
     const older = records.filter((r) => !recordSharesNode(r, nodeIds));
     records = pruneClosedWindows([...useful, ...older], ctx.adapter.now());
-    for (const id of openWindowIds) otherWindowIds.add(id);
-    await Promise.all([
-      ctx.persistence?.saveClosedWindows(records),
-      ctx.adapter.setSessionStorage(SESSION_OTHER_WINDOWS_KEY, [...otherWindowIds]),
-    ]);
+    await ctx.persistence?.saveClosedWindows(records);
+  }
+
+  /** Marks windows that cannot be a window from the records, because both were open together. */
+  async function markAsOther(windowIds: number[]): Promise<void> {
+    if (records.length === 0 || windowIds.every((id) => otherWindowIds.has(id))) return;
+    otherWindowIds = new Set([...otherWindowIds, ...windowIds]);
+    await ctx.safeSetSession(SESSION_OTHER_WINDOWS_KEY, [...otherWindowIds]);
   }
 
   async function rememberMissingWindows(live: LiveBrowserView): Promise<void> {
@@ -83,8 +83,10 @@ export function createClosedWindows(ctx: ControllerContext) {
       closed.map((w) =>
         serializeWorkspaceForPersistence([w], ctx.data.collapsedNodeIds, ctx.adapter.now()),
       ),
-      known.map((w) => w.windowId).filter((id) => liveWindowIds.has(id)),
     );
+    if (closed.length > 0) {
+      await markAsOther(known.map((w) => w.windowId).filter((id) => liveWindowIds.has(id)));
+    }
   }
 
   /** After the browser started the worker again: finds windows that closed in the meantime. */
@@ -95,12 +97,11 @@ export function createClosedWindows(ctx: ControllerContext) {
     const { tabToNodeId } = ctx.data.bindings;
     const knownTabs = tabs.filter((t) => tabToNodeId[String(t.id)] !== undefined);
     const openNodeIds = new Set(knownTabs.map((t) => tabToNodeId[String(t.id)]!));
-    await remember(
-      splitIntoWindowRecords(saved, [...saved.windows.keys()]).filter(
-        (r) => !recordSharesNode(r, openNodeIds),
-      ),
-      knownTabs.map((t) => t.windowId),
+    const closed = splitIntoWindowRecords(saved, [...saved.windows.keys()]).filter(
+      (r) => !recordSharesNode(r, openNodeIds),
     );
+    await remember(closed);
+    if (closed.length > 0) await markAsOther(knownTabs.map((t) => t.windowId));
   }
 
   /** After a browser restart: keeps saved windows that no open window matched. */
@@ -111,10 +112,9 @@ export function createClosedWindows(ctx: ControllerContext) {
     const matched = recovered.windows.filter((w) =>
       recordSharesNode(saved, collectLiveNodeIds([w])),
     );
-    await remember(
-      splitIntoWindowRecords(saved, recovered.unmatchedWindowIndexes),
-      matched.map((w) => w.windowId),
-    );
+    await remember(splitIntoWindowRecords(saved, recovered.unmatchedWindowIndexes));
+    // They were open until the browser closed, so none of them was closed before that.
+    await markAsOther(matched.map((w) => w.windowId));
   }
 
   /** Returns `previous` with a recovered tree for every live window that was closed before. */

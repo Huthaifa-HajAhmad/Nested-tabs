@@ -1,12 +1,10 @@
 import type { CompiledGroupingRule } from '../rules';
 import type { AffinityRecord } from '../types';
 import { matchAffinityPointsForGroup } from './affinity';
-import { analyzeUrl } from './signals';
 import type {
   CachedTitleFeature,
   CachedUrlFeature,
   GroupProfile,
-  RegistrableDomainExtractor,
   TabRuntimeHint,
 } from './types';
 import { formatWorkspaceReason } from './url-classes';
@@ -47,17 +45,9 @@ export function bucketCompiledRules(compiledRules: CompiledGroupingRule[]): Rule
   return { exactRuleHosts, wildcardRules };
 }
 
-export function isTabDeferredByRuntime(
-  tabUrl: string,
-  runtime: TabRuntimeHint | undefined,
-  extractDomain: RegistrableDomainExtractor,
-  domainExtractorTag: string,
-): boolean {
-  if (runtime?.status !== 'loading' || !runtime.pendingUrl) return false;
-  const pendingTrimmed = runtime.pendingUrl.trim();
-  if (pendingTrimmed && pendingTrimmed !== tabUrl.trim()) return true;
-  const pendingFeat = analyzeUrl(pendingTrimmed, extractDomain, domainExtractorTag);
-  return pendingFeat.status === 'deferred-transit';
+/** Until the browser commits a navigation, a redirect can still change the address. */
+export function isTabDeferredByRuntime(runtime: TabRuntimeHint | undefined): boolean {
+  return runtime?.status === 'loading' && Boolean(runtime.pendingUrl);
 }
 
 function findMatchingWorkspaceKey(

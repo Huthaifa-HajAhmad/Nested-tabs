@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_DIAGNOSTICS_KEY } from '../../src/core/protocol';
+import { SESSION_DIAGNOSTICS_KEY, SESSION_SUMMARY_KEY } from '../../src/core/protocol';
 import { createFakeBrowser, createMemoryDriver, startController } from './helpers/fake-browser';
 
 async function startWithOneTab() {
@@ -58,5 +58,21 @@ describe('saving in the background', () => {
         }),
       ]),
     });
+  });
+
+  it('lists a failed save of session data in the diagnostics', async () => {
+    const { browser, controller } = await startWithOneTab();
+    const write = browser.adapter.setSessionStorage;
+    browser.adapter.setSessionStorage = async (key, value) => {
+      if (key === SESSION_SUMMARY_KEY) throw new Error('QuotaExceededError');
+      await write(key, value);
+    };
+
+    await controller.executeCommand({ type: 'createFolder', windowId: 1, title: 'New' });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(JSON.stringify(browser.session.get(SESSION_DIAGNOSTICS_KEY))).toContain(
+      'STORAGE_WRITE_FAILED',
+    );
   });
 });

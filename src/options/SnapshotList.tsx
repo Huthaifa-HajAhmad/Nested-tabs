@@ -17,8 +17,8 @@ interface SnapshotListProps {
   onExportSnapshot: (snapshotId: string) => Promise<void>;
 }
 
-function formatDate(createdAt: number): string {
-  return new Date(createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+function formatDate(createdAt: number, timeStyle: 'short' | 'medium' = 'short'): string {
+  return new Date(createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle });
 }
 
 function SnapshotRow({
@@ -81,7 +81,9 @@ export function SnapshotList({ snapshots, ...rowProps }: SnapshotListProps) {
   const names = snapshots.map((snapshot, idx) => snapshot.label || `Snapshot ${idx + 1}`);
   /** Snapshots can share a name. The date then tells their buttons apart in a screen reader. */
   const buttonNameOf = (name: string, createdAt: number) =>
-    names.filter((n) => n === name).length > 1 ? `${name}, ${formatDate(createdAt)}` : name;
+    names.filter((n) => n === name).length > 1
+      ? `${name}, ${formatDate(createdAt, 'medium')}`
+      : name;
   return (
     <div className={styles.subSection}>
       <h2 className={styles.subTitle}>Saved Snapshots</h2>

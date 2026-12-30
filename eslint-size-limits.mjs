@@ -13,7 +13,7 @@ const OLDER_FILES = {
   'scripts/strip-js.mjs': { complexity: 22 },
   'scripts/verify-build.mjs': { complexity: 22 },
   'src/background/chrome-adapter.ts': { complexity: 18 },
-  'src/background/controller-context.ts': { lines: 445 },
+  'src/background/controller-context.ts': { lines: 381 },
   'src/background/controller-lifecycle.ts': { lines: 567, complexity: 37 },
   'src/background/grouping-commands.ts': { lines: 821, complexity: 54 },
   'src/background/session-parsers.ts': { complexity: 12 },

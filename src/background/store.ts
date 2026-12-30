@@ -41,14 +41,7 @@ export function createWorkspaceController(
   options: WorkspaceControllerOptions = {},
 ): WorkspaceController {
   const ctx = createControllerContext(adapter, options);
-  if (ctx.persistence) {
-    ctx.persistence.onWriteFailed = () =>
-      ctx.recordDiagnostic({
-        kind: 'sw.storage',
-        outcome: 'error',
-        errorCode: 'STORAGE_WRITE_FAILED',
-      });
-  }
+  if (ctx.persistence) ctx.persistence.onWriteFailed = ctx.reportWriteFailure;
   const projection = createWorkspaceProjection(ctx);
   const closedWindows = createClosedWindows(ctx);
   const scheduledSnapshots = createScheduledSnapshots(ctx);

@@ -110,7 +110,7 @@ describe('settings', () => {
     const label = 'Scheduled snapshot';
     const { store } = setup([
       { ...meta, id: 'a', label, createdAt: Date.UTC(2026, 0, 2, 12) },
-      { ...meta, id: 'b', label, createdAt: Date.UTC(2026, 0, 1, 12) },
+      { ...meta, id: 'b', label, createdAt: Date.UTC(2026, 0, 2, 12, 0, 10) },
     ]);
     render(<OptionsApp store={store} />);
     openTab('Snapshots');

@@ -143,6 +143,41 @@ describe('windows that come back later', () => {
     expect(treeOf(woken, reopened)).toEqual(expectedTree('two'));
   });
 
+  it('leaves an open window with the same pages alone after a browser restart', async () => {
+    const { browser, memory, controller } = await twoFoldedWindows();
+    seedWindow(browser, 3, 'two');
+    await settleEvents(controller);
+    const two = browser.closeWindow(2);
+    await settleEvents(controller);
+    const [one, three] = [browser.closeWindow(1), browser.closeWindow(3)];
+    browser.session.clear();
+    browser.reopenWindow(one);
+    const flat = browser.reopenWindow(three);
+    const restarted = await startController(browser, memory);
+    await settleEvents(restarted);
+
+    expect(treeOf(restarted, flat)).toEqual([
+      'https://two.test/1',
+      'https://two.test/2',
+      'https://two.test/3',
+    ]);
+    const reopened = browser.reopenWindow(two);
+    await settleEvents(restarted);
+    expect(treeOf(restarted, reopened)).toEqual(expectedTree('two'));
+  });
+
+  it('keeps working when the browser refuses to store session data', async () => {
+    const { browser, memory } = await twoFoldedWindows();
+    browser.closeWindow(2);
+    browser.adapter.setSessionStorage = async () => {
+      throw new Error('SessionQuotaExceeded');
+    };
+
+    const woken = await startController(browser, memory);
+
+    expect(treeOf(woken, 1)).toEqual(expectedTree('one'));
+  });
+
   it('remembers a window that closed while the worker was stopped', async () => {
     const { browser, memory } = await twoFoldedWindows();
     const closed = browser.closeWindow(2);
