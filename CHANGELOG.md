@@ -3,7 +3,39 @@
 All notable changes to **Nested Tabs** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Chrome Web Store / SemVer versioning.
 
-## [1.2.1] — Unreleased
+## [1.3.0] — 2026-12-30
+
+### Added
+- **Restore choice:** open the saved windows with all tabs, or only the tabs that are not open now.
+- **Automatic snapshots** every 6, 12, 24 or 168 hours. The seven newest are kept, and so is the copy saved at installation.
+- **Group new tabs** (off by default): a new tab without a group gets its own group.
+- **Settings in exported files:** exporting and importing settings are separate choices.
+- **Welcome page** after installation, and the suggested shortcut `Alt+Shift+N`.
+- **Microsoft Edge tests** (`npm run test:e2e:edge`) and tests that restart the whole browser.
+- Privacy, security and contributing documents, project goals and design principles.
+- Lint limits for file length and complexity (`eslint-size-limits.mjs`).
+
+### Changed
+- The extension no longer runs in Incognito or InPrivate windows, so private tabs cannot end up in a snapshot.
+- Long commands such as restore may take up to 120 seconds before the popup reports a missing answer.
+- `src/core/tree.ts` and `src/core/grouping-intelligence.ts` are split into smaller modules.
+- Development tools: Vitest 5.1, jsdom 31.3. `npm audit` reports no known vulnerabilities. Node 22.22.2 or newer is required.
+
+### Fixed
+- Installing no longer moves existing tabs.
+- Undo and Redo work after a browser restart and do not change other windows. Undo no longer gives two groups the same identity.
+- Restoring a snapshot keeps windows, pinned tabs, groups and folders, skips pages the browser blocks, and unloads background tabs.
+- Folders of a closed window return when the window is reopened within 7 days.
+- Folders stay with tabs and groups that changed while the background worker was stopped.
+- Closing a branch no longer clears folders in other windows.
+- A snapshot that could not be saved or deleted is reported as an error.
+- New groups are created in the window of their tabs, and rules find nested folders.
+- Moving tabs between windows updates locks and suggestions. A failed move creates the source group again.
+
+### Known limits
+- Snapshots store groups before loose tabs. Restoring does not keep loose tabs between two groups in their exact place.
+
+## [1.2.1] — 2026-12-29
 
 ### Added
 - **RAM-only Session Diagnostics & Copy Diagnostics** (Phase 3B.2): Closed-schema Valibot diagnostic buffer in `chrome.storage.session` (`nt_diagnostics_v1`, capped at `200` records, coarse second-level timestamps, zero URLs/titles/hostnames) with cold-wakeup-safe SW instrumentation and an Options Studio inspector + clipboard-safe export.
